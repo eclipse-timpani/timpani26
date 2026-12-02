@@ -124,6 +124,13 @@ public:
     // caller keeps the gate closed until the boundary.
     bool select_staged_bank();
 
+    // Runs the BPF program timpani_replenish_kick once (LLD-008 4.4): it
+    // reports the state of one CBS server in `args` and asks the server's
+    // CPU to reschedule if a throttled task is due for promotion. Returns
+    // false if the program could not be run; `args` is then not valid.
+    // One syscall, no allocation: called from the Replenisher thread.
+    bool run_replenish_kick(::ReplenishKickArgs& args);
+
 private:
     // P0-T03: bank-routed FD accessors (route by the active bank).
     int tt_table_fd() const;

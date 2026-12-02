@@ -178,6 +178,29 @@ static __always_inline int cbs_on_enqueue(struct CbsState* c,
     return CBS_ENQ_THROTTLE_ENTER;
 }
 
+/* Backup replenishment (DDR-008 D-07): what the kick program reports about a
+ * server, and whether its CPU must be asked to reschedule. Returns 1 if a
+ * task waits in the throttled queue, its window has ended and no TT slot is
+ * active on the CPU, which is when the promotion scan of dispatch would
+ * promote it. Reads the server only. `c` may be NULL (unknown key): nothing
+ * is reported then. cbs_key and cpu of `a` are left as they are. */
+static __always_inline int cbs_replenish_kick(const struct CbsState* c,
+                                              __u64 now, int tt_active,
+                                              struct ReplenishKickArgs* a)
+{
+    a->throttled = 0;
+    a->remaining_us = 0;
+    a->kicked = 0;
+    a->replenish_at_ns = 0;
+    if (!c)
+        return 0;
+
+    a->throttled = c->throttled;
+    a->remaining_us = c->remaining_us;
+    a->replenish_at_ns = c->replenish_at_ns;
+    return c->throttled && !tt_active && cbs_promote_due(c, now);
+}
+
 /* Voluntary sleep. Returns 1 when an execution interval ended. No deadline
  * is judged here or anywhere else in BPF: the L2 deadline is arrival time +
  * D and belongs to the node-side deadline monitor (DDR-008 D-20, SRS-008

@@ -473,6 +473,11 @@ static __always_inline __u64 cbs_enqueue_flags(__u64 enq_flags)
     return enq_flags & ~(SCX_ENQ_PREEMPT | SCX_ENQ_HEAD);
 }
 
+static __always_inline bool cpu_is_isolated(__u32 cpu)
+{
+    return cpu < 64 && (isolated_cpu_mask & (1ULL << cpu));
+}
+
 /*
  * 2-bank lookup helpers (D-01 / DESIGN PHASE-4).
  *
@@ -935,6 +940,54 @@ int BPF_PROG(kick_tt_cpu)
     if (cpu < 64)
         scx_bpf_kick_cpu((__s32)cpu, SCX_KICK_PREEMPT);
     return 0;
+}
+
+/* Kick of the backup replenisher (LLD-008 4.4, DDR-008 D-07), run from user
+ * space with the context copied in and out. Reports the state of one server
+ * and asks its CPU to reschedule if a throttled task is due for promotion.
+ * Reads the server state, never writes it.
+ *
+ * Flag 0, not SCX_KICK_IDLE: a CPU that is just going idle must not miss
+ * the kick. Flag 0 does not preempt: on an idle CPU the kick leads to
+ * dispatch() and its promotion scan; on a CPU that runs a task with slice
+ * left, the kernel keeps that task and dispatch() runs only when its slice
+ * ends. The promotion then waits that long (at most the running server's
+ * remaining budget); the caller looks at the server again meanwhile.
+ *
+ * Result: 0, or 1 when the server is due on a CPU this scheduler does not
+ * manage. No kick is sent then, and the caller must see that as a failed
+ * run and not as a kick that a TT slot held back. */
+SEC("syscall")
+int timpani_replenish_kick(struct ReplenishKickArgs* args)
+{
+    struct ReplenishKickArgs out = {};
+    struct CbsState* cbs = NULL;
+    __u64 now = bpf_ktime_get_ns();
+    __u64 key = args->cbs_key;
+    __u32 cpu = args->cpu;
+    __u32 bank;
+    bool banked;
+    int due;
+    int unmanaged_cpu;
+
+    banked = acquire_current_bank(&bank);
+    if (banked)
+        cbs = lookup_cbs(key, bank);
+    due = cbs_replenish_kick(cbs, now, tt_active_on_cpu(cpu, now), &out);
+    if (banked)
+        release_bank_ref(bank);
+
+    unmanaged_cpu = due && !cpu_is_isolated(cpu);
+    if (due && !unmanaged_cpu) {
+        scx_bpf_kick_cpu((__s32)cpu, 0);
+        out.kicked = 1;
+    }
+
+    args->throttled = out.throttled;
+    args->remaining_us = out.remaining_us;
+    args->kicked = out.kicked;
+    args->replenish_at_ns = out.replenish_at_ns;
+    return unmanaged_cpu;
 }
 
 SEC("struct_ops.s/init")

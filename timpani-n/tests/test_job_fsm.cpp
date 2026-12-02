@@ -894,3 +894,161 @@ TEST(QueueOrderTest, StartIntervalWithoutServerStillStartsInterval)
     EXPECT_EQ(started, 1);
     EXPECT_EQ(meta.job_flags, 0u);
 }
+
+// The context of the kick program is copied in and out by the kernel, so the
+// layout is part of the interface between the BPF program and the daemon.
+TEST(MapLayoutTest, ReplenishKickArgsHasNoImplicitPadding)
+{
+    EXPECT_EQ(sizeof(ReplenishKickArgs), 32u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, cbs_key), 0u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, cpu), 8u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, throttled), 12u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, remaining_us), 16u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, kicked), 20u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, replenish_at_ns), 24u);
+}
+
+// ---- Replenish kick (LLD-008 4.4, DDR-008 D-07) ---------------------------
+
+namespace
+{
+
+constexpr int TT_IDLE = 0;
+constexpr int TT_ACTIVE = 1;
+
+// A server that used its whole budget in the window [0, 18 ms) and is still
+// runnable: it waits in the throttled queue for the window end.
+CbsState make_throttled_server()
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    cbs_on_enqueue(&server, &meta);
+    return server;
+}
+
+// Output fields hold values the helper must overwrite.
+ReplenishKickArgs make_dirty_args()
+{
+    ReplenishKickArgs args = {};
+    args.cbs_key = 0x1234;
+    args.cpu = 3;
+    args.throttled = 0xdead;
+    args.remaining_us = 0xdead;
+    args.kicked = 0xdead;
+    args.replenish_at_ns = 0xdead;
+    return args;
+}
+
+}  // namespace
+
+TEST(ReplenishKickTest, UnknownServerReportsNothingAndIsNotKicked)
+{
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(nullptr, at(30), TT_IDLE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 0u);
+    EXPECT_EQ(args.remaining_us, 0u);
+    EXPECT_EQ(args.replenish_at_ns, 0u);
+    EXPECT_EQ(args.kicked, 0u);
+}
+
+TEST(ReplenishKickTest, InputFieldsAreKept)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    cbs_replenish_kick(&server, at(30), TT_IDLE, &args);
+
+    EXPECT_EQ(args.cbs_key, 0x1234u);
+    EXPECT_EQ(args.cpu, 3u);
+}
+
+TEST(ReplenishKickTest, ThrottledServerAfterWindowEndIsKicked)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(18) + 1, TT_IDLE, &args);
+
+    EXPECT_EQ(due, 1);
+    EXPECT_EQ(args.throttled, 1u);
+    EXPECT_EQ(args.remaining_us, 0u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// Same boundary as rule 3: the window end itself already counts as ended.
+TEST(ReplenishKickTest, ThrottledServerExactlyAtWindowEndIsKicked)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    EXPECT_EQ(cbs_replenish_kick(&server, at(18), TT_IDLE, &args), 1);
+}
+
+TEST(ReplenishKickTest, ThrottledServerInsideWindowIsNotKicked)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(18) - 1, TT_IDLE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 1u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// A server that is not throttled has no task waiting for a promotion.
+TEST(ReplenishKickTest, ServerThatIsNotThrottledIsNotKicked)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), 500 * NS_PER_US);
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(30), TT_IDLE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 0u);
+    EXPECT_EQ(args.remaining_us, BUDGET_US - 500u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// During a TT slot dispatch returns at the TT gate, so a kick would promote
+// nothing. The state is still reported; the caller looks again soon.
+TEST(ReplenishKickTest, ActiveTtSlotSuppressesKickButStateIsReported)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(30), TT_ACTIVE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 1u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// The kick asks for exactly what the promotion scan will grant: no kick for
+// a server the scan would leave in the throttled queue, and none missing.
+TEST(ReplenishKickTest, KickIsDueExactlyWhenPromotionWouldSucceed)
+{
+    const __u64 window_end = at(0) + PERIOD_NS;
+    const __u64 times[] = {at(1), window_end - 1, window_end, window_end + 1,
+                           at(40)};
+
+    for (const __u64 now : times) {
+        const CbsState server = make_throttled_server();
+        CbsState promoted = server;
+        ReplenishKickArgs args = make_dirty_args();
+
+        const int due = cbs_replenish_kick(&server, now, TT_IDLE, &args);
+
+        EXPECT_EQ(due, cbs_try_promote(&promoted, now))
+            << "now - window_end = "
+            << static_cast<long long>(now - window_end);
+    }
+}

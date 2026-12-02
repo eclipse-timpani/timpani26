@@ -67,3 +67,31 @@ set_tests_properties(ReplenisherTest PROPERTIES
     TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# replenish_kicker.{h,cpp}, bpf_replenish_port.h: kick backend that runs the
+# BPF program timpani_replenish_kick, with a fake port in its place.
+add_executable(test_replenish_kicker
+    test_replenish_kicker.cpp
+    ../src/replenish_kicker.cpp
+    ../src/replenisher.cpp
+)
+target_include_directories(test_replenish_kicker PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+if(NOT TIMPANI_HAVE_LINUX_TYPES_H)
+    target_include_directories(test_replenish_kicker PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/compat
+    )
+endif()
+target_compile_options(test_replenish_kicker PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_replenish_kicker
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME ReplenishKickerTest COMMAND test_replenish_kicker)
+set_tests_properties(ReplenishKickerTest PROPERTIES
+    TIMEOUT 60
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)

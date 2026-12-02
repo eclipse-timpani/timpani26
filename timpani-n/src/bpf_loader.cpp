@@ -616,6 +616,20 @@ bool BpfLoader::kick_tt_cpu(uint32_t cpu) {
            options.retval == 0;
 }
 
+bool BpfLoader::run_replenish_kick(::ReplenishKickArgs& args) {
+    if (!skel_) return false;
+    const int program_fd =
+        bpf_program__fd(skel_->progs.timpani_replenish_kick);
+    if (program_fd < 0) return false;
+    // The kernel copies the context in, runs the program and copies the
+    // context back to the same buffer.
+    LIBBPF_OPTS(bpf_test_run_opts, options);
+    options.ctx_in = &args;
+    options.ctx_size_in = sizeof(args);
+    return bpf_prog_test_run_opts(program_fd, &options) == 0 &&
+           options.retval == 0;
+}
+
 bool BpfLoader::drain_tt_held() {
     constexpr auto timeout = std::chrono::milliseconds(100);
     constexpr auto poll = std::chrono::milliseconds(1);

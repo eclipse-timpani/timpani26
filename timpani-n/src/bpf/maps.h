@@ -112,6 +112,19 @@ struct FaultEvent {
     __u64 activation_ns;        /* t_act of the interval */
 };
 
+/* Context of the BPF program timpani_replenish_kick (LLD-008 4.4). User
+ * space fills cbs_key and cpu; the program fills the other fields and the
+ * kernel copies the context back. The program reads the server state and
+ * never writes it. */
+struct ReplenishKickArgs {
+    __u64 cbs_key;          /* in: key of the server in the CBS map */
+    __u32 cpu;              /* in: CPU the server is assigned to */
+    __u32 throttled;        /* out: 1 while the task waits for the window end */
+    __u32 remaining_us;     /* out */
+    __u32 kicked;           /* out: 1 if the CPU was asked to reschedule */
+    __u64 replenish_at_ns;  /* out: end of the current window; 0 = none */
+};
+
 /*
  * KernelControl — 2-bank handover state, placed in .bss by the BPF program
  * and written by BpfLoader (userspace) via the skeleton bss map.
