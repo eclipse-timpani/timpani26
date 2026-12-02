@@ -1052,3 +1052,96 @@ TEST(ReplenishKickTest, KickIsDueExactlyWhenPromotionWouldSucceed)
             << static_cast<long long>(now - window_end);
     }
 }
+
+// ---- Last runnable task on a CPU (SCX_ENQ_LAST, LLD-008 4.4) --------------
+
+// With SCX_OPS_ENQ_LAST the CPU goes idle after the enqueue of its last
+// task unless it is asked to schedule once more.
+
+namespace
+{
+
+constexpr int NOT_LAST = 0;
+constexpr int LAST = 1;
+
+}  // namespace
+
+TEST(EnqueueLastTest, ReadyLastTaskNeedsAnotherSchedulingCycle)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), 500 * NS_PER_US);
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_READY);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(1)), 1);
+}
+
+// A throttled server runs again only through replenishment: inside its
+// window the CPU may go idle, and the backup replenisher wakes it.
+TEST(EnqueueLastTest, ThrottledLastTaskInsideWindowWaitsForReplenishment)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(2)), 0);
+    EXPECT_EQ(
+        cbs_enqueue_needs_resched(&server, verdict, LAST, at(18) - 1), 0);
+}
+
+// The charge crosses the window end: the budget runs out at 19 ms, after
+// the window [0, 18 ms) has ended. Enqueue does not refill, so the CPU must
+// run the promotion scan itself.
+TEST(EnqueueLastTest, ThrottledLastTaskAfterWindowEndNeedsAnotherCycle)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(17), BUDGET_US * NS_PER_US);  // ends at 19 ms
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(18)), 1);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(19)), 1);
+    EXPECT_EQ(server.remaining_us, 0u);  // still no refill at enqueue
+}
+
+TEST(EnqueueLastTest, RequeueOfThrottledLastTaskFollowsTheSameRule)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    cbs_on_enqueue(&server, &meta);
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_THROTTLE_STAY);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(5)), 0);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(20)), 1);
+}
+
+// Another task is runnable on the CPU: it schedules anyway, and an extra
+// request would only cost a reschedule on every enqueue.
+TEST(EnqueueLastTest, TaskThatIsNotLastNeverNeedsAnExtraCycle)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), 500 * NS_PER_US);
+    const int ready = cbs_on_enqueue(&server, &meta);
+    run_and_charge(&server, at(1), BUDGET_US * NS_PER_US);
+    const int throttled = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(ready, CBS_ENQ_READY);
+    ASSERT_EQ(throttled, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, ready, NOT_LAST, at(1)), 0);
+    EXPECT_EQ(
+        cbs_enqueue_needs_resched(&server, throttled, NOT_LAST, at(5)), 0);
+    EXPECT_EQ(
+        cbs_enqueue_needs_resched(&server, throttled, NOT_LAST, at(30)), 0);
+}

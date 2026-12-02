@@ -201,6 +201,28 @@ static __always_inline int cbs_replenish_kick(const struct CbsState* c,
     return c->throttled && !tt_active && cbs_promote_due(c, now);
 }
 
+/* Whether the CPU must be asked to schedule once more after this enqueue.
+ * `verdict` is the result of cbs_on_enqueue() for it. `is_last` says that
+ * the task was the last one runnable on its CPU (SCX_ENQ_LAST): the CPU
+ * goes idle after the enqueue, and dispatch does not run on an idle CPU.
+ * Returns 1 only for a last task, and then:
+ * - ready task: dispatch must pick it up from the ready queue;
+ * - throttled task whose window has already ended: dispatch must run the
+ *   promotion scan now. The backup replenisher would find it only at its
+ *   next look at the server, up to one period later.
+ * A throttled task inside its window needs nothing here: the backup
+ * replenisher wakes the CPU at the window end. */
+static __always_inline int cbs_enqueue_needs_resched(const struct CbsState* c,
+                                                     int verdict, int is_last,
+                                                     __u64 now)
+{
+    if (!is_last)
+        return 0;
+    if (verdict == CBS_ENQ_READY)
+        return 1;
+    return cbs_promote_due(c, now);
+}
+
 /* Voluntary sleep. Returns 1 when an execution interval ended. No deadline
  * is judged here or anywhere else in BPF: the L2 deadline is arrival time +
  * D and belongs to the node-side deadline monitor (DDR-008 D-20, SRS-008

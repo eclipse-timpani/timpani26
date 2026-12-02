@@ -172,6 +172,12 @@ struct {
 // SCX helpers (kfuncs) usually predefined if correctly linked, or we can
 // declare them as extern
 extern s32 scx_bpf_create_dsq(__u64 dsq_id, __s32 node) __ksym;
+/* 1: a CBS task that is alone on its CPU is throttled too (see the note
+ * above emit_l2_fault()). Selected by the CMake option of the same name;
+ * off by default until it is verified on a target. */
+#ifndef TIMPANI_SCX_ENQ_LAST
+#define TIMPANI_SCX_ENQ_LAST 0
+#endif
 #ifndef TIMPANI_SCX_USE_NEW_DSQ_API
 #error "TIMPANI_SCX_USE_NEW_DSQ_API must be selected by CMake"
 #endif
@@ -210,15 +216,34 @@ static __always_inline __u64 cbs_key_from_meta(const struct TaskMeta* meta)
  * promotion (promotion scan of dispatch). Enqueue never refills.
  * User space writes the server state only when it registers the task.
  *
+ * A task that is alone on its CPU is kept running by the kernel without
+ * going through enqueue(), so by default it is neither throttled nor
+ * reported while it overruns. Built with TIMPANI_SCX_ENQ_LAST=1, the
+ * scheduler sets SCX_OPS_ENQ_LAST: the kernel then passes such a task to
+ * enqueue() when its slice ends, and it is throttled like any other task.
+ * Its CPU goes idle and dispatch() does not run there, so the daemon's
+ * backup replenisher runs timpani_replenish_kick at the window end to make
+ * the CPU schedule again (LLD-008 4.4, DDR-008 D-07).
+ *
+ * TIMPANI_SCX_ENQ_LAST=1 is not verified on a target. Open points, from
+ * the kernel sources:
+ * - From the kernel version that has SCX_OPS_ENQ_MIGRATION_DISABLED on
+ *   (6.18 has it, 6.12 does not), a migration-disabled task does not reach
+ *   enqueue(): the kernel puts it on the local DSQ, and with
+ *   SCX_OPS_ENQ_LAST nothing then asks the idle CPU to schedule. That flag
+ *   and a local dispatch of such tasks are needed before the option is
+ *   used there. Exiting tasks have the same bypass; SCX_OPS_ENQ_EXITING is
+ *   set together with SCX_OPS_ENQ_LAST for them.
+ * - The option applies to every SCHED_EXT task: a TT task that uses up its
+ *   slice while it is alone goes through enqueue() as well.
+ *
  * Known limits, until the per-CPU ordered queues of LLD-008 4.2 and 4.4:
- * - A task that is alone on its CPU is kept running by the kernel without
- *   going through enqueue(), so it is neither throttled nor reported while
- *   it overruns. Enforcing that case needs SCX_OPS_ENQ_LAST together with
- *   the backup replenisher.
- * - DSQ_THROTTLED is one FIFO queue for the node and the promotion scan
- *   looks at PROMOTE_BUDGET entries. With more throttled servers than that
- *   on a node, a server whose window has ended can wait behind servers
- *   that are not due yet. */
+ * - DSQ_CBS and DSQ_THROTTLED are one queue each for the node, so the CPU
+ *   that runs the promotion scan or consumes a ready task need not be the
+ *   assigned CPU of the task.
+ * - DSQ_THROTTLED is FIFO and the promotion scan looks at PROMOTE_BUDGET
+ *   entries. With more throttled servers than that on a node, a server
+ *   whose window has ended can wait behind servers that are not due yet. */
 
 static __always_inline void emit_l2_fault(const struct TaskMeta* meta,
                                           __u8 fault_type,
@@ -470,12 +495,32 @@ static __always_inline __u32 us_until_next_tt(__u32 cpu, __u64 now)
 
 static __always_inline __u64 cbs_enqueue_flags(__u64 enq_flags)
 {
-    return enq_flags & ~(SCX_ENQ_PREEMPT | SCX_ENQ_HEAD);
+    return enq_flags & ~(SCX_ENQ_PREEMPT | SCX_ENQ_HEAD | SCX_ENQ_LAST);
 }
 
 static __always_inline bool cpu_is_isolated(__u32 cpu)
 {
     return cpu < 64 && (isolated_cpu_mask & (1ULL << cpu));
+}
+
+/* SCX_ENQ_LAST (passed by the kernel only with TIMPANI_SCX_ENQ_LAST=1):
+ * the task was the last one runnable on this CPU, and the CPU goes idle
+ * after this enqueue. Ask it to schedule once more, so that it looks at
+ * its queues again. Flag 0: no preemption, also not idle-only, because the
+ * CPU is not idle yet. */
+static __always_inline void resched_this_cpu(void)
+{
+    scx_bpf_kick_cpu((__s32)bpf_get_smp_processor_id(), 0);
+}
+
+/* Tasks this scheduler has no queue for. The global DSQ is consumed by the
+ * kernel before dispatch(), on the next scheduling cycle. */
+static __always_inline void enqueue_global(struct task_struct* p,
+                                           __u64 enq_flags)
+{
+    scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, enq_flags);
+    if (enq_flags & SCX_ENQ_LAST)
+        resched_this_cpu();
 }
 
 /*
@@ -699,13 +744,13 @@ void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
     struct TaskMeta* meta;
 
     if (!acquire_current_bank(&bank)) {
-        scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, enq_flags);
+        enqueue_global(p, enq_flags);
         return;
     }
     meta = lookup_task_meta(pid, bank);
     if (!meta) {
         release_bank_ref(bank);
-        scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, enq_flags);
+        enqueue_global(p, enq_flags);
         return;
     }
 
@@ -720,8 +765,7 @@ void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
                                  enq_flags);
                 scx_bpf_kick_cpu(acpu, SCX_KICK_IDLE);
             } else {
-                scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL,
-                                 enq_flags);
+                enqueue_global(p, enq_flags);
             }
         } else {
             /* Dispatch directly to the assigned CPU's local DSQ, then kick
@@ -736,8 +780,7 @@ void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
             } else {
                 /* Fallback: global DSQ (should not happen in normal
                  * operation) */
-                scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL,
-                                 enq_flags);
+                enqueue_global(p, enq_flags);
             }
         }
     } else if (meta->scheduling_type == SCHED_TYPE_CBS) {
@@ -750,19 +793,31 @@ void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
              * waits in DSQ_THROTTLED; BUDGET_EXCEED is reported once per
              * throttle episode. No refill here, also when the window is
              * already over: the next promotion scan refills it (rule 3). */
+            __u64 now = bpf_ktime_get_ns();
             int verdict = cbs_on_enqueue(cbs, meta);
 
             if (verdict != CBS_ENQ_READY) {
                 if (verdict == CBS_ENQ_THROTTLE_ENTER)
                     emit_l2_fault(meta, FAULT_BUDGET_EXCEED,
-                                  cbs->replenish_at_ns, bpf_ktime_get_ns());
+                                  cbs->replenish_at_ns, now);
                 scx_bpf_dispatch(p, DSQ_THROTTLED, SCX_SLICE_DFL,
                                  cbs_flags);
             } else {
                 scx_bpf_dispatch(p, DSQ_CBS, SCX_SLICE_DFL, cbs_flags);
             }
+            /* The last task of this CPU: a ready one must be picked up
+             * again by dispatch(); a throttled one runs again only through
+             * replenishment, which this CPU does itself if the window has
+             * already ended and the backup replenisher triggers
+             * otherwise. */
+            if (cbs_enqueue_needs_resched(cbs, verdict,
+                                          (enq_flags & SCX_ENQ_LAST) != 0,
+                                          now))
+                resched_this_cpu();
         } else {
             scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, cbs_flags);
+            if (enq_flags & SCX_ENQ_LAST)
+                resched_this_cpu();
         }
     } else {
         scx_bpf_dispatch(p, DSQ_BE, SCX_SLICE_DFL, enq_flags);
@@ -1013,7 +1068,15 @@ void BPF_PROG(exit_task, struct task_struct* p,
 }
 
 SEC(".struct_ops.link")
-struct sched_ext_ops timpani_ops = {.flags = SCX_OPS_SWITCH_PARTIAL,
+/* See the note on a task that is alone on its CPU above emit_l2_fault(). */
+#if TIMPANI_SCX_ENQ_LAST
+#define TIMPANI_OPS_FLAGS \
+    (SCX_OPS_SWITCH_PARTIAL | SCX_OPS_ENQ_LAST | SCX_OPS_ENQ_EXITING)
+#else
+#define TIMPANI_OPS_FLAGS SCX_OPS_SWITCH_PARTIAL
+#endif
+
+struct sched_ext_ops timpani_ops = {.flags = TIMPANI_OPS_FLAGS,
                                     .init = (void*)init,
                                     .init_task = (void*)init_task,
                                     .exit_task = (void*)exit_task,
