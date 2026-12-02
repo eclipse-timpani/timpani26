@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <set>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@
 #include "phase0_attempt.h"
 #include "phase0_prepare.h"
 #include "replenish_kicker.h"
+#include "replenish_report.h"
 #include "replenisher.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "schedstat_monitor.h"
@@ -419,6 +421,9 @@ int main(int argc, char** argv)
                       << std::endl;
         } else {
             replenisher_running = true;
+            std::cout << "[main] Backup replenisher started: the kick "
+                         "program passed its probe."
+                      << std::endl;
         }
         if (!replenisher_running) {
             if (TIMPANI_SCX_ENQ_LAST) {
@@ -452,6 +457,45 @@ int main(int argc, char** argv)
                           << std::endl;
                 reported_slowed_down = slowed_down;
             }
+        };
+        // The counters of the backup replenishment and of the promotion
+        // scan in one line: while they change, at most once per
+        // REPLENISH_STATS_LOG_PERIOD, and once more at shutdown. The scan
+        // counts also when the Replenisher is not running. A target
+        // verification reads this line (scripts/target-verify).
+        constexpr auto REPLENISH_STATS_LOG_PERIOD = std::chrono::seconds(10);
+        std::string reported_stats_line;
+        auto last_stats_log = std::chrono::steady_clock::now();
+        auto report_replenish_stats = [&bpf_loader, &replenish_kicker,
+                                       &replenisher, &reported_stats_line,
+                                       &last_stats_log, replenisher_running,
+                                       REPLENISH_STATS_LOG_PERIOD](
+                                          bool is_final) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!is_final && now - last_stats_log < REPLENISH_STATS_LOG_PERIOD)
+                return;
+            last_stats_log = now;
+
+            timpani::node::ReplenishReport report;
+            report.is_running = replenisher_running;
+            report.runs = replenish_kicker.runs();
+            report.kicks = replenish_kicker.kicks_sent();
+            report.failed_runs = replenish_kicker.failed_runs();
+            report.slowed_down = replenisher.slowed_down_servers();
+            report.wake_late_max_ns = replenisher.max_wake_late_ns();
+            report.has_promote_stats =
+                bpf_loader.read_promote_stats(report.promote);
+
+            const std::string line =
+                timpani::node::format_replenish_report(report);
+            if (!is_final && line == reported_stats_line)
+                return;
+            reported_stats_line = line;
+            // One insertion for the whole line: the fault callback prints
+            // from its own thread, and a line put together from pieces
+            // could be torn by it.
+            std::cout << "[main] " + line + (is_final ? " final=1" : "") + "\n"
+                      << std::flush;
         };
 
         // Initialize Task Registry
@@ -1276,12 +1320,14 @@ int main(int argc, char** argv)
             while (!g_shutdown) {
                 sleep(1);
                 report_kick_failures();
+                report_replenish_stats(/*is_final=*/false);
             }
         } else {
             namespace phase0 = timpani::node::phase0;
             timpani::node::v1::HierarchicalScheduleTable phase0_table;
             while (!g_shutdown) {
                 report_kick_failures();
+                report_replenish_stats(/*is_final=*/false);
                 if (!phase0_attempt.wait_take(phase0_table,
                                               std::chrono::milliseconds(500))) {
                     continue;
@@ -1306,6 +1352,7 @@ int main(int argc, char** argv)
             while (!g_shutdown) {
                 sleep(1);
                 report_kick_failures();
+                report_replenish_stats(/*is_final=*/false);
             }
         }
 
@@ -1313,6 +1360,7 @@ int main(int argc, char** argv)
 
         timer_master.stop();
         replenisher.stop();
+        report_replenish_stats(/*is_final=*/true);
         fault_monitor.stop();
 #ifdef CONFIG_TRACE_BPF_EVENT
         schedstat_monitor.stop();

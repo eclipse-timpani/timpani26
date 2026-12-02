@@ -95,3 +95,30 @@ set_tests_properties(ReplenishKickerTest PROPERTIES
     TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# replenish_report.{h,cpp}: the log line with the counters of the backup
+# replenishment.
+add_executable(test_replenish_report
+    test_replenish_report.cpp
+    ../src/replenish_report.cpp
+)
+target_include_directories(test_replenish_report PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+if(NOT TIMPANI_HAVE_LINUX_TYPES_H)
+    target_include_directories(test_replenish_report PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/compat
+    )
+endif()
+target_compile_options(test_replenish_report PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_replenish_report
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME ReplenishReportTest COMMAND test_replenish_report)
+set_tests_properties(ReplenishReportTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)

@@ -111,6 +111,9 @@ uint32_t next_fruitless_checks(const ReplenishSnapshot& snapshot,
 uint64_t replenish_retry_ns(uint32_t fruitless_checks, uint64_t period_ns,
                             bool kick_held_back);
 
+/// How long after its due time a check started; 0 if it was not late.
+uint64_t wake_lateness_ns(uint64_t now_ns, uint64_t due_ns);
+
 /**
  * @brief Backup replenishment: wakes the CPU of a throttled server when its
  *        window ends.
@@ -166,6 +169,11 @@ public:
     /// period. The loop writes no log; another thread can report this.
     uint64_t slowed_down_servers() const;
 
+    /// Largest time between the due time of a check and its start, since
+    /// the object was made. It tells a late loop thread from a late
+    /// scheduler when a promotion is late.
+    uint64_t max_wake_late_ns() const;
+
 private:
     void loop();
     void apply_rt_priority() const;
@@ -189,6 +197,7 @@ private:
     bool running_ = false;
 
     std::atomic<uint64_t> slowed_down_servers_{0};
+    std::atomic<uint64_t> max_wake_late_ns_{0};  // written by the loop only
 
     std::thread thread_;  // guarded by control_mu_
 };

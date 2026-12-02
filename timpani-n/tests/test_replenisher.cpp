@@ -34,6 +34,7 @@ using timpani::node::Replenisher;
 using timpani::node::next_fruitless_checks;
 using timpani::node::next_replenish_check_ns;
 using timpani::node::replenish_retry_ns;
+using timpani::node::wake_lateness_ns;
 
 constexpr uint64_t NS_PER_MS = 1000000ULL;
 constexpr uint64_t RETRY_NS = Replenisher::REPLENISH_RETRY_NS;
@@ -793,6 +794,47 @@ TEST(ReplenisherTest, CanBeRestartedAfterStop)
 
     EXPECT_TRUE(restarted);
     EXPECT_TRUE(checked);
+}
+
+// ---- How late the loop thread wakes up ---------------------------------------
+
+TEST(WakeLatenessTest, TimeAfterTheDueTimeIsTheLateness)
+{
+    EXPECT_EQ(wake_lateness_ns(/*now_ns=*/1500, /*due_ns=*/1000), 500u);
+}
+
+TEST(WakeLatenessTest, WakeAtOrBeforeTheDueTimeIsNotLate)
+{
+    EXPECT_EQ(wake_lateness_ns(/*now_ns=*/1000, /*due_ns=*/1000), 0u);
+    EXPECT_EQ(wake_lateness_ns(/*now_ns=*/900, /*due_ns=*/1000), 0u);
+}
+
+TEST(ReplenisherTest, NoCheckMeansNoWakeLateness)
+{
+    FakeKicker kicker(
+        [](const ReplenishServer&) { return window_ending_in(NS_PER_MS); });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+
+    EXPECT_EQ(replenisher.max_wake_late_ns(), 0u);
+}
+
+// The value separates "the thread woke up late" from "the kernel promoted
+// late" when a target run shows a late promotion.
+TEST(ReplenisherTest, ReportsTheLargestWakeLatenessOfItsChecks)
+{
+    constexpr size_t CHECKS = 3;
+    FakeKicker kicker(
+        [](const ReplenishServer&) { return window_ending_in(NS_PER_MS); });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+    replenisher.start();
+
+    replenisher.set_servers({make_server(KEY_A)});
+    const bool seen = kicker.wait_for_kicks(CHECKS);
+    replenisher.stop();
+
+    ASSERT_TRUE(seen);
+    EXPECT_GT(replenisher.max_wake_late_ns(), 0u);
+    EXPECT_LT(replenisher.max_wake_late_ns(), 5000 * NS_PER_MS);
 }
 
 // ---- Slowing down retries without effect -----------------------------------

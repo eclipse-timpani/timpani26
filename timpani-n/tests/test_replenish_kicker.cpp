@@ -247,6 +247,53 @@ TEST(ProgramReplenishKickerTest, FailedRunsAreCounted)
 
 // ---- ProgramReplenishKicker::probe ----------------------------------------
 
+// What the daemon logs about the backend: how often the program ran and
+// how often it asked a CPU to reschedule.
+TEST(ProgramReplenishKickerTest, RunsAndSentKicksAreCounted)
+{
+    bool kicked = true;
+    FakePort port([&kicked](::ReplenishKickArgs& args) {
+        args.throttled = 1;
+        args.kicked = kicked ? 1 : 0;
+        return true;
+    });
+    ProgramReplenishKicker kicker(port);
+
+    kicker.kick(make_server());
+    kicked = false;
+    kicker.kick(make_server());
+    kicker.kick(make_server());
+
+    EXPECT_EQ(kicker.runs(), 3u);
+    EXPECT_EQ(kicker.kicks_sent(), 1u);
+}
+
+TEST(ProgramReplenishKickerTest, FailedRunIsARunWithoutAKick)
+{
+    FakePort port([](::ReplenishKickArgs& args) {
+        args.kicked = 1;  // not valid when the run fails
+        return false;
+    });
+    ProgramReplenishKicker kicker(port);
+
+    kicker.kick(make_server());
+
+    EXPECT_EQ(kicker.runs(), 1u);
+    EXPECT_EQ(kicker.kicks_sent(), 0u);
+    EXPECT_EQ(kicker.failed_runs(), 1u);
+}
+
+TEST(ProgramReplenishKickerTest, ProbeIsNotCountedAsARun)
+{
+    FakePort port([](::ReplenishKickArgs&) { return true; });
+    ProgramReplenishKicker kicker(port);
+
+    kicker.probe();
+
+    EXPECT_EQ(kicker.runs(), 0u);
+    EXPECT_EQ(kicker.kicks_sent(), 0u);
+}
+
 TEST(ProgramReplenishKickerTest, ProbeRunsProgramOnceForNoServer)
 {
     FakePort port(report_nothing);

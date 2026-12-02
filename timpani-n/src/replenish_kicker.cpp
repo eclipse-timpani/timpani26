@@ -30,10 +30,13 @@ ReplenishSnapshot ProgramReplenishKicker::kick(const ReplenishServer& server)
 {
     ::ReplenishKickArgs args = make_args(server.cbs_key, server.cpu);
 
+    runs_.fetch_add(1, std::memory_order_relaxed);
     if (!port_.run_replenish_kick(args)) {
         failed_runs_.fetch_add(1, std::memory_order_relaxed);
         return ReplenishSnapshot{false, false, 0, 0, false};
     }
+    if (args.kicked != 0)
+        kicks_sent_.fetch_add(1, std::memory_order_relaxed);
 
     return ReplenishSnapshot{true, args.throttled != 0, args.remaining_us,
                              args.replenish_at_ns, args.kicked != 0};
@@ -48,6 +51,16 @@ bool ProgramReplenishKicker::probe()
 uint64_t ProgramReplenishKicker::failed_runs() const
 {
     return failed_runs_.load(std::memory_order_relaxed);
+}
+
+uint64_t ProgramReplenishKicker::runs() const
+{
+    return runs_.load(std::memory_order_relaxed);
+}
+
+uint64_t ProgramReplenishKicker::kicks_sent() const
+{
+    return kicks_sent_.load(std::memory_order_relaxed);
 }
 
 std::optional<ReplenishServer> make_replenish_server(

@@ -55,9 +55,18 @@ public:
     /// tried again by the Replenisher after its retry time.
     uint64_t failed_runs() const;
 
+    /// Number of kick() calls, failed ones included. The probe is not one.
+    uint64_t runs() const;
+
+    /// Number of kick() calls in which the program asked a CPU to
+    /// reschedule.
+    uint64_t kicks_sent() const;
+
 private:
     ReplenishKickPort& port_;
     std::atomic<uint64_t> failed_runs_{0};
+    std::atomic<uint64_t> runs_{0};
+    std::atomic<uint64_t> kicks_sent_{0};
 };
 
 /**

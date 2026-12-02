@@ -145,6 +145,11 @@ bool replenish_kick_held_back(const ReplenishSnapshot& snapshot,
            snapshot.replenish_at_ns <= now_ns && !snapshot.kicked;
 }
 
+uint64_t wake_lateness_ns(uint64_t now_ns, uint64_t due_ns)
+{
+    return now_ns > due_ns ? now_ns - due_ns : 0;
+}
+
 uint32_t next_fruitless_checks(const ReplenishSnapshot& snapshot,
                                uint64_t now_ns, uint32_t previous)
 {
@@ -270,6 +275,11 @@ uint64_t Replenisher::slowed_down_servers() const
     return slowed_down_servers_.load(std::memory_order_relaxed);
 }
 
+uint64_t Replenisher::max_wake_late_ns() const
+{
+    return max_wake_late_ns_.load(std::memory_order_relaxed);
+}
+
 void Replenisher::apply_rt_priority() const
 {
     if (fifo_priority_ == NO_RT_PRIORITY)
@@ -300,7 +310,8 @@ void Replenisher::loop()
         }
 
         ReplenishServer server = heap_.front();
-        if (mono_now_ns() < server.next_ns) {
+        const uint64_t wake_ns = mono_now_ns();
+        if (wake_ns < server.next_ns) {
             // Until the earliest check, a table change, a removal or stop().
             const int rc = wait_until_mono(&cv_, &mu_, server.next_ns);
             if (rc != 0 && rc != ETIMEDOUT) {
@@ -314,6 +325,12 @@ void Replenisher::loop()
             }
             continue;
         }
+
+        // Only this thread writes the maximum, so load and store suffice.
+        const uint64_t wake_late_ns =
+            wake_lateness_ns(wake_ns, server.next_ns);
+        if (wake_late_ns > max_wake_late_ns_.load(std::memory_order_relaxed))
+            max_wake_late_ns_.store(wake_late_ns, std::memory_order_relaxed);
 
         std::pop_heap(heap_.begin(), heap_.end(), LaterCheckFirst{});
         heap_.pop_back();
