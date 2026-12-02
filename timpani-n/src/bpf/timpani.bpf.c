@@ -57,6 +57,10 @@ static __always_inline void count_fault_drop(void)
     __sync_fetch_and_add(&fault_drop_count, 1);
 }
 
+/* Counters of the promotion scan (maps.h). Read by the daemon for its log;
+ * no scheduling decision depends on them. */
+struct PromoteStats promote_stats = {};
+
 // SCX_DSQ_LOCAL and SCX_SLICE_DFL are enums in vmlinux.h
 // Removing incorrect macro fallbacks that redefine them to 0
 
@@ -678,7 +682,11 @@ static __always_inline void promote_throttled_if_replenished(
          * touches the server. */
         if (cbs_promote_due(cbs, now) &&
             scx_bpf_dispatch_from_dsq(&it, p, DSQ_CBS, 0)) {
+            __u64 late_ns;
+            int is_refill = cbs_promote_is_refill(cbs, now, &late_ns);
+
             cbs_try_promote(cbs, now);
+            promote_stats_add(&promote_stats, is_refill, late_ns);
             job_fsm_on_promote(meta, now);
             scx_bpf_kick_cpu(meta->assigned_cpu, SCX_KICK_IDLE);
         }

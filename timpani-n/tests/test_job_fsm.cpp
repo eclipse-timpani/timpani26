@@ -1145,3 +1145,178 @@ TEST(EnqueueLastTest, TaskThatIsNotLastNeverNeedsAnExtraCycle)
     EXPECT_EQ(
         cbs_enqueue_needs_resched(&server, throttled, NOT_LAST, at(30)), 0);
 }
+
+// ---- Promotion statistics (verification aid, SRS-008 TMG-003) -------------
+
+namespace
+{
+
+constexpr __u64 DIRTY_NS = 0xdead;
+
+__u64 bucket_total(const PromoteStats& stats)
+{
+    __u64 total = 0;
+    for (int i = 0; i < PROMOTE_LATE_BUCKETS; i++)
+        total += stats.late_bucket[i];
+    return total;
+}
+
+}  // namespace
+
+TEST(MapLayoutTest, PromoteStatsHasNoImplicitPadding)
+{
+    EXPECT_EQ(sizeof(PromoteStats),
+              (4 + PROMOTE_LATE_BUCKETS) * sizeof(__u64));
+}
+
+TEST(PromoteRefillTest, RefillAfterWindowEndReportsHowLateItIs)
+{
+    const CbsState server = make_throttled_server();
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill = cbs_promote_is_refill(
+        &server, server.replenish_at_ns + 70 * NS_PER_US, &late_ns);
+
+    EXPECT_EQ(refill, 1);
+    EXPECT_EQ(late_ns, 70 * NS_PER_US);
+}
+
+TEST(PromoteRefillTest, RefillExactlyAtWindowEndIsNotLate)
+{
+    const CbsState server = make_throttled_server();
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill =
+        cbs_promote_is_refill(&server, server.replenish_at_ns, &late_ns);
+
+    EXPECT_EQ(refill, 1);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+TEST(PromoteRefillTest, ServerInsideItsWindowIsNotRefilled)
+{
+    const CbsState server = make_throttled_server();
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill =
+        cbs_promote_is_refill(&server, server.replenish_at_ns - 1, &late_ns);
+
+    EXPECT_EQ(refill, 0);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+// A server that still has budget is promoted without a refill, also after
+// its window end: that promotion says nothing about the window end.
+TEST(PromoteRefillTest, ServerWithBudgetIsNotRefilled)
+{
+    CbsState server = make_throttled_server();
+    server.remaining_us = 500;
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill = cbs_promote_is_refill(
+        &server, server.replenish_at_ns + NS_PER_MS, &late_ns);
+
+    EXPECT_EQ(refill, 0);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+// Without a window there is no window end to be late for.
+TEST(PromoteRefillTest, ServerWithoutWindowIsNotCountedAsRefill)
+{
+    CbsState server = make_throttled_server();
+    server.replenish_at_ns = 0;
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill = cbs_promote_is_refill(&server, at(30), &late_ns);
+
+    EXPECT_EQ(refill, 0);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+// The verdict must agree with what cbs_try_promote() does to the server.
+TEST(PromoteRefillTest, VerdictAgreesWithThePromotionItself)
+{
+    const CbsState throttled = make_throttled_server();
+    const __u64 window_end = throttled.replenish_at_ns;
+
+    for (const __u64 now : {window_end - 1, window_end, window_end + 1,
+                            window_end + 5 * NS_PER_MS}) {
+        CbsState promoted = throttled;
+        __u64 late_ns = DIRTY_NS;
+
+        const int refill = cbs_promote_is_refill(&throttled, now, &late_ns);
+        cbs_try_promote(&promoted, now);
+
+        const bool was_refilled = promoted.replenish_at_ns != window_end;
+        EXPECT_EQ(refill != 0, was_refilled) << now - window_end;
+    }
+}
+
+TEST(PromoteLateBucketTest, LimitBelongsToItsOwnBucket)
+{
+    const __u64 limit0 = PROMOTE_LATE_LIMIT0_US * NS_PER_US;
+    const __u64 limit1 = PROMOTE_LATE_LIMIT1_US * NS_PER_US;
+    const __u64 limit2 = PROMOTE_LATE_LIMIT2_US * NS_PER_US;
+    const __u64 limit3 = PROMOTE_LATE_LIMIT3_US * NS_PER_US;
+    const __u64 limit4 = PROMOTE_LATE_LIMIT4_US * NS_PER_US;
+
+    EXPECT_EQ(promote_late_bucket(0), 0u);
+    EXPECT_EQ(promote_late_bucket(limit0), 0u);
+    EXPECT_EQ(promote_late_bucket(limit0 + 1), 1u);
+    EXPECT_EQ(promote_late_bucket(limit1), 1u);
+    EXPECT_EQ(promote_late_bucket(limit1 + 1), 2u);
+    EXPECT_EQ(promote_late_bucket(limit2), 2u);
+    EXPECT_EQ(promote_late_bucket(limit2 + 1), 3u);
+    EXPECT_EQ(promote_late_bucket(limit3), 3u);
+    EXPECT_EQ(promote_late_bucket(limit3 + 1), 4u);
+    EXPECT_EQ(promote_late_bucket(limit4), 4u);
+    EXPECT_EQ(promote_late_bucket(limit4 + 1), 5u);
+    EXPECT_EQ(promote_late_bucket(~0ULL), 5u);
+}
+
+// The candidate limit of SRS-008 TMG-003 is one of the bucket limits, so
+// that the share of promotions within it can be read off directly.
+TEST(PromoteLateBucketTest, CandidateLimitOfTheRequirementIsABucketLimit)
+{
+    EXPECT_EQ(PROMOTE_LATE_LIMIT1_US, 100);
+}
+
+TEST(PromoteStatsTest, PromotionWithoutRefillIsCountedOnly)
+{
+    PromoteStats stats = {};
+
+    promote_stats_add(&stats, /*is_refill=*/0, /*late_ns=*/0);
+    promote_stats_add(&stats, /*is_refill=*/0, /*late_ns=*/0);
+
+    EXPECT_EQ(stats.promotions, 2u);
+    EXPECT_EQ(stats.refills, 0u);
+    EXPECT_EQ(stats.late_sum_ns, 0u);
+    EXPECT_EQ(stats.late_max_ns, 0u);
+    EXPECT_EQ(bucket_total(stats), 0u);
+}
+
+TEST(PromoteStatsTest, RefillAddsItsLatenessToSumMaxAndOneBucket)
+{
+    PromoteStats stats = {};
+
+    promote_stats_add(&stats, /*is_refill=*/1, 70 * NS_PER_US);
+    promote_stats_add(&stats, /*is_refill=*/1, 2 * NS_PER_MS);
+
+    EXPECT_EQ(stats.promotions, 2u);
+    EXPECT_EQ(stats.refills, 2u);
+    EXPECT_EQ(stats.late_sum_ns, 70 * NS_PER_US + 2 * NS_PER_MS);
+    EXPECT_EQ(stats.late_max_ns, 2 * NS_PER_MS);
+    EXPECT_EQ(stats.late_bucket[1], 1u);
+    EXPECT_EQ(stats.late_bucket[4], 1u);
+    EXPECT_EQ(bucket_total(stats), 2u);
+}
+
+TEST(PromoteStatsTest, MaxKeepsTheLargestLateness)
+{
+    PromoteStats stats = {};
+
+    promote_stats_add(&stats, /*is_refill=*/1, 2 * NS_PER_MS);
+    promote_stats_add(&stats, /*is_refill=*/1, 70 * NS_PER_US);
+
+    EXPECT_EQ(stats.late_max_ns, 2 * NS_PER_MS);
+}

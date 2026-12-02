@@ -130,6 +130,10 @@ public:
     // false if the program could not be run; `args` is then not valid.
     // One syscall, no allocation: called from the Replenisher thread.
     bool run_replenish_kick(::ReplenishKickArgs& args);
+    // Copies the counters of the CBS promotion scan out of the BPF .bss.
+    // Returns false before load_programs(). The copy is not one atomic
+    // snapshot: the scheduler keeps counting while it is taken.
+    bool read_promote_stats(::PromoteStats& stats) const;
 
 private:
     // P0-T03: bank-routed FD accessors (route by the active bank).

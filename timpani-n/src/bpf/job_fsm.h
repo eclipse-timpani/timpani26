@@ -178,6 +178,59 @@ static __always_inline int cbs_on_enqueue(struct CbsState* c,
     return CBS_ENQ_THROTTLE_ENTER;
 }
 
+/* 1 if cbs_try_promote(c, now) refills the budget at a window end. Then
+ * *late_ns is the time since that window end, otherwise 0. A server that
+ * still has budget is promoted without a refill, and a server that never
+ * opened a window has no window end to be late for. Reads the server only;
+ * call it before cbs_try_promote(). */
+static __always_inline int cbs_promote_is_refill(const struct CbsState* c,
+                                                 __u64 now, __u64* late_ns)
+{
+    *late_ns = 0;
+    if (c->remaining_us != 0 || c->replenish_at_ns == 0 ||
+        now < c->replenish_at_ns)
+        return 0;
+    *late_ns = now - c->replenish_at_ns;
+    return 1;
+}
+
+/* Bucket of PromoteStats.late_bucket for one lateness. */
+static __always_inline __u32 promote_late_bucket(__u64 late_ns)
+{
+    if (late_ns <= PROMOTE_LATE_LIMIT0_US * CBS_NS_PER_US)
+        return 0;
+    if (late_ns <= PROMOTE_LATE_LIMIT1_US * CBS_NS_PER_US)
+        return 1;
+    if (late_ns <= PROMOTE_LATE_LIMIT2_US * CBS_NS_PER_US)
+        return 2;
+    if (late_ns <= PROMOTE_LATE_LIMIT3_US * CBS_NS_PER_US)
+        return 3;
+    if (late_ns <= PROMOTE_LATE_LIMIT4_US * CBS_NS_PER_US)
+        return 4;
+    return 5;
+}
+
+/* Counts one promotion. Several CPUs run the promotion scan, so the
+ * counters are added atomically; late_max_ns is a plain compare and store
+ * and can miss a value in a race, which a diagnostic value may. */
+static __always_inline void promote_stats_add(struct PromoteStats* s,
+                                              int is_refill, __u64 late_ns)
+{
+    __u32 bucket;
+
+    __sync_fetch_and_add(&s->promotions, 1);
+    if (!is_refill)
+        return;
+
+    __sync_fetch_and_add(&s->refills, 1);
+    __sync_fetch_and_add(&s->late_sum_ns, late_ns);
+    if (late_ns > s->late_max_ns)
+        s->late_max_ns = late_ns;
+    bucket = promote_late_bucket(late_ns);
+    if (bucket < PROMOTE_LATE_BUCKETS)
+        __sync_fetch_and_add(&s->late_bucket[bucket], 1);
+}
+
 /* Backup replenishment (DDR-008 D-07): what the kick program reports about a
  * server, and whether its CPU must be asked to reschedule. Returns 1 if a
  * task waits in the throttled queue, its window has ended and no TT slot is
