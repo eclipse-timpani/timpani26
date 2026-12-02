@@ -20,11 +20,13 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
 #include "bpf_loader.h"
+#include "bpf_replenish_port.h"
 #include "fault_monitor.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "gpdata_writer.h"
@@ -32,6 +34,8 @@
 #include "grpc/node_client.h"
 #include "phase0_attempt.h"
 #include "phase0_prepare.h"
+#include "replenish_kicker.h"
+#include "replenisher.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "schedstat_monitor.h"
 #endif
@@ -42,6 +46,11 @@
 volatile sig_atomic_t g_shutdown = 0;
 
 void signal_handler(int /* signum */) { g_shutdown = 1; }
+
+// Set by CMake (option TIMPANI_SCX_ENQ_LAST); 0 when built without it.
+#ifndef TIMPANI_SCX_ENQ_LAST
+#define TIMPANI_SCX_ENQ_LAST 0
+#endif
 
 #ifndef SCHED_EXT
 #define SCHED_EXT 7
@@ -386,6 +395,65 @@ int main(int argc, char** argv)
             return 1;
         }
 
+        // Backup replenishment (LLD-008 5.3, DDR-008 D-07): makes the CPU
+        // of a throttled CBS server schedule again at its window end.
+        // Declared after bpf_loader: the thread is joined before the BPF
+        // programs are unloaded.
+        //
+        // Built with TIMPANI_SCX_ENQ_LAST, a throttled task that is alone
+        // on its CPU leaves that CPU idle and only this thread makes it run
+        // again, so the daemon does not start without it. Otherwise it is
+        // an improvement only: throttled tasks are still promoted whenever
+        // a CPU schedules.
+        timpani::node::BpfReplenishKickPort replenish_port(bpf_loader);
+        timpani::node::ProgramReplenishKicker replenish_kicker(replenish_port);
+        timpani::node::Replenisher replenisher(replenish_kicker);
+        bool replenisher_running = false;
+        if (!replenish_kicker.probe()) {
+            std::cerr << "[main] The BPF program timpani_replenish_kick "
+                         "cannot be run on this kernel. The kicker-thread "
+                         "fallback of LLD-008 5.3 is not implemented."
+                      << std::endl;
+        } else if (!replenisher.start()) {
+            std::cerr << "[main] Failed to start the backup replenisher."
+                      << std::endl;
+        } else {
+            replenisher_running = true;
+        }
+        if (!replenisher_running) {
+            if (TIMPANI_SCX_ENQ_LAST) {
+                return 1;
+            }
+            std::cerr << "[main] Running without backup replenishment."
+                      << std::endl;
+        }
+        // The Replenisher thread writes no log. What it counts is reported
+        // here, from the main thread.
+        uint64_t reported_kick_failures = 0;
+        uint64_t reported_slowed_down = 0;
+        auto report_kick_failures = [&replenish_kicker, &replenisher,
+                                     &reported_kick_failures,
+                                     &reported_slowed_down]() {
+            const uint64_t failures = replenish_kicker.failed_runs();
+            if (failures != reported_kick_failures) {
+                std::cerr << "[main] Backup replenisher: " << failures
+                          << " kick run(s) failed since start" << std::endl;
+                reported_kick_failures = failures;
+            }
+            const uint64_t slowed_down = replenisher.slowed_down_servers();
+            if (slowed_down != reported_slowed_down) {
+                std::cerr << "[main] Backup replenisher: " << slowed_down
+                          << " time(s) since start a throttled CBS server "
+                             "was not promoted after "
+                          << timpani::node::Replenisher::REPLENISH_FAST_RETRIES
+                          << " retries of 1 ms; it is now checked once per "
+                             "period (its CPU runs a longer slice, the task "
+                             "left the queue, or the CPU does not schedule)"
+                          << std::endl;
+                reported_slowed_down = slowed_down;
+            }
+        };
+
         // Initialize Task Registry
         timpani::node::TaskRegistry task_registry(bpf_loader);
         task_registry.scan_cgroups();
@@ -522,7 +590,8 @@ int main(int argc, char** argv)
         } else {
             node_client.set_recovery_callback([&timer_master, &bpf_loader, &workload_to_pids, &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys, &workload_hash_to_id, &workload_map_mutex,
                                                &table_apply_mutex,
-                                               &fault_monitor](const auto& recovery_signal) {
+                                               &fault_monitor,
+                                               &replenisher](const auto& recovery_signal) {
                 std::cout << "[main] Received recovery signal for workload: " << recovery_signal.workload_id()
                           << " action: " << recovery_signal.action() << std::endl;
                 if (recovery_signal.action() == timpani::node::v1::RecoverySignal::ACTION_STOP) {
@@ -574,6 +643,8 @@ int main(int argc, char** argv)
                     auto cbs_it = workload_to_cbs_keys.find(wid);
                     if (cbs_it != workload_to_cbs_keys.end()) {
                         for (const auto& key : cbs_it->second) {
+                            // Stop watching the server before its state goes.
+                            replenisher.remove(key);
                             bpf_loader.delete_cbs_state(key);
                             std::cout << "[main] Deleted CBS state [key=0x" << std::hex << key << std::dec << "] from BPF." << std::endl;
                         }
@@ -625,7 +696,7 @@ int main(int argc, char** argv)
             [&timer_master, &bpf_loader, &runtime_options, &workload_to_pids,
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
              &workload_hash_to_id, &workload_map_mutex, &table_apply_mutex,
-             &fault_monitor
+             &fault_monitor, &replenisher
 #ifdef CONFIG_TRACE_BPF_EVENT
              ,
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
@@ -680,6 +751,9 @@ int main(int argc, char** argv)
                         bpf_loader.delete_tt_slot(key);
                     }
                 }
+                // No server of the old table is watched while its state is
+                // deleted; the new set is handed over after registration.
+                replenisher.set_servers({});
                 for (const auto& [wid, cbs_keys] : workload_to_cbs_keys) {
                     for (const auto& key : cbs_keys) {
                         bpf_loader.delete_cbs_state(key);
@@ -737,6 +811,8 @@ int main(int argc, char** argv)
             uint32_t slot_idx = 0;
             bool apply_success = true;
             std::string apply_error;
+            // CBS servers of this table, for the backup replenisher.
+            std::vector<timpani::node::ReplenishServer> replenish_servers;
 
             auto record_apply_error = [&](const std::string& error) {
                 apply_success = false;
@@ -894,6 +970,30 @@ int main(int argc, char** argv)
                                 "CBS budget or period is 0: " + task_id);
                             continue;
                         }
+                        const uint64_t cbs_key = cbs_entry.workload_id_hash() ^
+                                                 cbs_entry.task_id_hash();
+                        // The window-end kick is sent to isolated CPUs
+                        // only. Built with TIMPANI_SCX_ENQ_LAST, a server
+                        // elsewhere could wait for it for ever, so it is
+                        // rejected; otherwise it is registered as before
+                        // and only not watched.
+                        const std::optional<timpani::node::ReplenishServer>
+                            replenish_server =
+                                timpani::node::make_replenish_server(
+                                    cbs_key, partition_cpu,
+                                    cbs_entry.period_us(),
+                                    bpf_loader.isolated_cpu_mask());
+                        if (!replenish_server) {
+                            std::cerr << "[main] CBS cpu=" << partition_cpu
+                                      << " is not an isolated CPU, no "
+                                         "window-end kick for: "
+                                      << task_id << std::endl;
+                            if (TIMPANI_SCX_ENQ_LAST) {
+                                record_apply_error(
+                                    "CBS CPU is not isolated: " + task_id);
+                                continue;
+                            }
+                        }
                         bool is_thread = false;
                         pid_t pid = find_task_by_comm(task_id, is_thread);
                         const char* id_kind = is_thread ? "tid" : "pid";
@@ -941,8 +1041,6 @@ int main(int argc, char** argv)
                         cbs_state.replenish_at_ns = 0;
                         cbs_state.deadline_us = cbs_entry.deadline_us();
 
-                        uint64_t cbs_key = cbs_entry.workload_id_hash() ^
-                                           cbs_entry.task_id_hash();
                         if (!bpf_loader.update_cbs_state(cbs_key, cbs_state)) {
                             std::cerr << "[main] Failed to update CBS state: "
                                       << task_id << std::endl;
@@ -987,6 +1085,9 @@ int main(int argc, char** argv)
                             std::lock_guard<std::mutex> wl_lock(workload_map_mutex);
                             workload_to_pids[cbs_entry.workload_id()].push_back(pid);
                             workload_to_cbs_keys[cbs_entry.workload_id()].push_back(cbs_key);
+                            if (replenish_server) {
+                                replenish_servers.push_back(*replenish_server);
+                            }
                             workload_to_hash[cbs_entry.workload_id()] = cbs_entry.workload_id_hash();
                             workload_hash_to_id[cbs_entry.workload_id_hash()] = cbs_entry.workload_id();
                         }
@@ -1002,6 +1103,10 @@ int main(int argc, char** argv)
             std::cout << "[main] TimerMaster table updated: " << slots.size()
                       << " slots, hyperperiod=" << hyperperiod_us << "us"
                       << std::endl;
+            std::cout << "[main] Backup replenisher watches "
+                      << replenish_servers.size() << " CBS server(s)"
+                      << std::endl;
+            replenisher.set_servers(std::move(replenish_servers));
             return {apply_success, apply_error};
         };
 
@@ -1170,11 +1275,13 @@ int main(int argc, char** argv)
             // Daemon simply waits for shutdown signal
             while (!g_shutdown) {
                 sleep(1);
+                report_kick_failures();
             }
         } else {
             namespace phase0 = timpani::node::phase0;
             timpani::node::v1::HierarchicalScheduleTable phase0_table;
             while (!g_shutdown) {
+                report_kick_failures();
                 if (!phase0_attempt.wait_take(phase0_table,
                                               std::chrono::milliseconds(500))) {
                     continue;
@@ -1198,12 +1305,14 @@ int main(int argc, char** argv)
             }
             while (!g_shutdown) {
                 sleep(1);
+                report_kick_failures();
             }
         }
 
         std::cout << "\nShutting down..." << std::endl;
 
         timer_master.stop();
+        replenisher.stop();
         fault_monitor.stop();
 #ifdef CONFIG_TRACE_BPF_EVENT
         schedstat_monitor.stop();
