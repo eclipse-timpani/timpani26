@@ -18,9 +18,14 @@ cannot be compared or reproduced. The rules below remove those gaps:
 |:--|:--|:--|
 | `env_report.sh` | Writes one text report of the environment: kernel, CPU isolation, cgroups, IRQ affinity, the running processes with their threads, the source commit, build options, file hashes | No. It writes only its report file |
 | `gpdata_stats.py` | Computes the statistics of one timpani-n trace file (`<node>.gpdata`) | No |
+| `timpani_log_stats.py` | Counts the fixed lines of one timpani-n log and reads its last line with the counters of the backup replenishment | No |
+| `scx_watch.py` | Records the state of sched_ext once per second during a run, so that a lost scheduler is seen | No. It writes only its record file |
+| `recovery_stop.py` | Sends one recovery STOP for a workload to timpani-o, in place of Pullpiri | **Yes**: timpani-o removes the workload from the node. Use it only where a request says so |
+| `load_check.py` | Starts one timpani-n alone for a short time, stops it and keeps the record: does the kernel accept the BPF programs, does the backup replenisher start, does the scheduler attach and detach cleanly | **Yes**, while it runs: timpani-n attaches its BPF scheduler. Use it only where a request says so |
 
-The tools need `bash`, the usual Linux tools (`ps`, `ss`, `find`, `awk`, `git`) and Python 3.9 or
-later. They install nothing.
+The tools need `bash`, the usual Linux tools (`ps`, `ss`, `find`, `awk`, `git`, `dmesg`) and
+Python 3.9 or later. `recovery_stop.py` also needs the Python environment of
+`scripts/mock_pullpiri.py` (`scripts/requirements.txt`). They install nothing.
 
 ---
 
@@ -106,7 +111,7 @@ if it looks harmless: another directory, another order, an extra process, a rest
 ## 2. `env_report.sh`
 
 ```bash
-sudo env "PATH=$PATH" scripts/target-verify/env_report.sh -b timpani-n/build -b timpani-o/build -b examples/someip/build -c timpani-o/examples/node_configurations.yaml -c scripts/mock_pullpiri.yaml -f timpani-n/build/timpani-n -f timpani-o/build/timpani-o -f examples/someip/build/radar_based_fcw/fcw_consumer -f examples/someip/build/radar_based_fcw/mock_radar_producer -f scripts/mock_pullpiri.py -v scripts/.venv -o env_before.txt
+sudo env "PATH=$PATH" scripts/target-verify/env_report.sh -b timpani-n/build -b timpani-o/build -b examples/someip/build -c timpani-o/examples/node_configurations.yaml -c scripts/mock_pullpiri.yaml -f timpani-n/build/timpani-n -f timpani-o/build/timpani-o -f examples/someip/build/radar_based_fcw/fcw_consumer -f examples/someip/build/radar_based_fcw/mock_radar_producer -f scripts/mock_pullpiri.py -v .venv -o env_before.txt
 ```
 
 - Run it from the root of the source tree that was built, or give that tree with `-r`.
@@ -115,8 +120,8 @@ sudo env "PATH=$PATH" scripts/target-verify/env_report.sh -b timpani-n/build -b 
   script has no default for them: give the files that are really used in the run, and every
   workload file.
 - `-b` records the options of `CMakeCache.txt` that change the behaviour (`CMAKE_BUILD_TYPE`,
-  `CONFIG_TRACE_BPF`, `CONFIG_TRACE_BPF_EVENT`, `TIMPANI_SCX_API`, `TIMPANI_KERNEL_BTF_FILE`,
-  `BUILD_TESTS`). It does not record the `cmake` command line; that comes from the request.
+  `CONFIG_TRACE_BPF`, `CONFIG_TRACE_BPF_EVENT`, `TIMPANI_SCX_API`, `TIMPANI_SCX_ENQ_LAST`,
+  `TIMPANI_KERNEL_BTF_FILE`, `BUILD_TESTS`). It does not record the `cmake` command line; that comes from the request.
 - `-o` must name a new file. The script does not overwrite a report.
 - Use `sudo`: the program path and the working directory of timpani-n (a root process) are not
   readable otherwise, and the list of listening ports shows no process. Under `sudo`, the
@@ -145,6 +150,9 @@ What to look at first in a report:
 | `file contents`, key under `nodes:` | It must be the node name of timpani-n. If the name is not a key of the loaded file, timpani-o gives no error and uses CPUs 0 to 3 |
 | `threads on the isolated cpus` | Threads that are not registered tasks but run on the CPU of a task disturb the measurement |
 | `bpf_stats_enabled` | `1` adds cost to every BPF program and changes the timing |
+| `sched_ext_state`, `sched_ext_ops` | `enabled` and `timpani` while the scheduler of timpani-n is attached. `sched_ext_ops` is `(not available: ...)` when none is attached |
+| `sched_ext_events` | Counters of the attached scheduler. Only kernels that have the file show them (6.18 does, 6.12 does not). `SCX_EV_ENQ_SKIP_MIGRATION_DISABLED` counts tasks that the kernel queued without asking the scheduler |
+| section `kernel log` | The `sched_ext` lines of `dmesg`: when a scheduler was enabled and disabled, and why. A scheduler that the kernel ends, for example with `runnable task stall`, shows only here |
 | `modified_tracked_files` | The build is not the stated commit if this is not `(none)` |
 
 Tests: `python -m pytest scripts/tests/test_env_report.py` from the TIMPANI root (needs `pytest`).
@@ -201,3 +209,156 @@ Limits of the trace, to keep in mind when reading the numbers:
 
 Tests: `python -m pytest scripts/tests/test_gpdata_stats.py` from the TIMPANI root (needs
 `pytest`).
+
+---
+
+## 4. `timpani_log_stats.py`
+
+```bash
+python3 scripts/target-verify/timpani_log_stats.py <timpani-n log>
+```
+
+The log is the complete output of timpani-n, standard output and standard error in one file
+(`> n.log 2>&1`). The tool prints one fact per line and judges nothing.
+
+| Output line | Meaning |
+|:--|:--|
+| `bpf_isolated_mask` | The isolated CPUs that timpani-n found, as a bit mask |
+| `bpf_load_failed` | `1` if the BPF programs were not loaded (this includes a program that the verifier rejects) |
+| `replenisher_started` | `1` if the backup replenisher started. It starts only after the kick program ran once on this kernel |
+| `replenisher_probe_failed`, `replenisher_start_failed`, `replenisher_not_running`, `replenisher_fifo_not_applied` | Count of the matching failure line |
+| `tt_tasks_registered`, `cbs_tasks_registered` | Registration lines. A table that is applied twice counts twice |
+| `cbs_task <name> cpu= budget_us= period_us=` | One line per CBS task, without repeats |
+| `replenisher_watches_last` | CBS servers that the replenisher watches after the last table |
+| `faults_forwarded`, `faults_forwarded_without_dmiss` | Faults sent to timpani-o. A `BUDGET_EXCEED` has `dmiss_count=0`, so the second line counts it; the log does not name the fault type |
+| `kick_runs_failed_last`, `slowed_down_last` | The count of the last matching message, `-` if there is none |
+| `stats_<key>` | Every value of the last line `Backup replenisher stats:`. `stats_final=1` only if it is the line printed at shutdown |
+| `late_within_100us_pct`, `late_within_1000us_pct` | Share of the refills at a window end that came at most 100 µs and 1,000 µs after that end: `late_le_100us` and `late_le_1000us` over `refills`. `-` without a refill or without that key |
+
+The keys of the stats line, as timpani-n prints them:
+
+| Key | Meaning |
+|:--|:--|
+| `running` | `1` if the replenisher thread was started, `0` if timpani-n runs without it. With `0` the next four counters stay 0 |
+| `runs`, `kicks`, `failed` | Runs of the kick program, runs that asked a CPU to reschedule, runs that failed |
+| `slowed_down` | Times a server was put on one check per period because fast retries brought nothing |
+| `wake_late_max_us` | Largest lateness of the replenisher thread against the time it asked for |
+| `promotions`, `refills` | Tasks moved from the throttled to the ready queue, and how many of them got their budget refilled at a window end |
+| `late_avg_us`, `late_max_us` | Time from the window end to the promotion, over the refills. It contains everything that kept the CPU from scheduling: a TT slot, a task with slice left, a late kick. `late_max_us` can miss a value when two CPUs promote at the same moment |
+| `late_le_<n>us` | Refills that came at most n µs after the window end. Each key includes the smaller limits, so the values never fall from left to right, and `late_le_5000us` + `late_gt_5000us` = `refills`. timpani-n copies the counters while the scheduler keeps counting, so in a line printed during a run the sum can differ from `refills` by the promotions of that moment |
+| `late_gt_<n>us` | Refills that came later than n µs |
+| `promote_stats=unreadable` | In place of the keys from `promotions` on, when timpani-n could not read the counters of the scheduler. The counters are then not known; they are not 0 |
+
+Tests: `python -m pytest scripts/tests/test_timpani_log_stats.py` from the TIMPANI root.
+
+---
+
+## 5. `scx_watch.py`
+
+```bash
+python3 scripts/target-verify/scx_watch.py --out scx.txt
+```
+
+Start it before timpani-n and stop it with `SIGINT` (or `SIGTERM`) after timpani-n has stopped.
+It reads `/sys/kernel/sched_ext/state`, `root/ops`, `enable_seq` and `nr_rejected` once per
+second and writes a line at the start, at every change, every 10 s and at the end, then a
+`summary` line. It takes one more sample when it is told to stop, so a change just before the
+stop is in the record. `--out` must name a new file.
+
+A normal run of timpani-n shows `disabled` to `enabled` with `ops=timpani` at its start, and
+back to `disabled` at its end. A sample can also catch the kernel on the way (`enabling`,
+`disabling`), which adds a `change` line. A change to `disabled` while timpani-n is still running
+means that the kernel ended the scheduler; the reason is in the section `kernel log` of the
+environment report. That section lists the lines of the whole boot, so compare it with the
+report taken before the run to find the lines of this run.
+
+Tests: `python -m pytest scripts/tests/test_scx_watch.py` from the TIMPANI root. The loop is
+tested with a scripted reader and clock, and the files with a copy of `/sys`, so the real files
+of a kernel are not covered.
+
+---
+
+## 6. `recovery_stop.py`
+
+```bash
+.venv/bin/python scripts/target-verify/recovery_stop.py --workload-id verify_wl_cbs
+```
+
+Run it with the Python of the environment that runs `scripts/mock_pullpiri.py` (above: `.venv`
+in the TIMPANI root). Without the gRPC package it prints an error line and sends nothing.
+
+Sends one `EnforceRecoveryPolicy` request with `RECOVERY_STOP` to timpani-o (`--host`, default
+`localhost`; `--port`, default 50052, the port of option `-s` of timpani-o) and prints the
+time it was sent and the status of the answer. timpani-o then removes the workload and tells
+the nodes to stop it. Use it only in a run case whose request names it.
+
+Tests: `python -m pytest scripts/tests/test_recovery_stop.py` from the TIMPANI root. The request
+and the handling of the answer are tested with a stand-in for the gRPC stub; no request was
+sent to a timpani-o.
+
+---
+
+## 7. `load_check.py`
+
+```bash
+sudo env "PATH=$PATH" python3 scripts/target-verify/load_check.py --build <timpani-n build> --repo <source tree> --out <new directory>
+```
+
+Starts the `timpani-n` of the build alone, waits `--run-s` (default 30), stops it with `SIGINT`
+and waits until it has ended (`--stop-wait-s`, default 120; timpani-n needs up to about 30 s,
+because it finishes a reconnect wait first). No timpani-o, no example and no workload is
+needed: timpani-n is started as `timpani-n -n t26s2 -p 50069 127.0.0.1`, a local port where
+nothing listens, so it receives no table and registers no task.
+
+**The tool changes the machine while it runs.** timpani-n attaches its BPF scheduler and, as
+always without a table, runs one `SCHED_FIFO` 99 thread (the idle poll of its TimerMaster) that
+wakes every millisecond. Do not run it while a measurement runs on the same machine. It creates
+no cgroup: timpani-n itself needs an isolated CPU partition that exists already, and ends with
+`No isolated CPUs detected` without one.
+
+It starts nothing (`result=not_started`, exit status 3) unless `/sys/kernel/sched_ext/state`
+reads `disabled`, no process named `timpani-n` runs, nothing accepts a connection on the port,
+and `scx_watch.py` has written its first sample.
+
+Once timpani-n is started the tool always tries to stop it, also when one of its steps fails
+or when the tool itself gets `SIGINT`, `SIGTERM` or `SIGHUP`. It sends `SIGINT` once and never
+another signal. A timpani-n that does not end is left running and reported
+(`timpani_n_left_running=1`, exit status 4). The other tools it calls are given up after 120 s.
+
+| `result` | Exit status | Meaning |
+|:--|:--|:--|
+| `completed` | 0 | timpani-n ran `--run-s` and ended after `SIGINT` |
+| `exited_early` | 0 | timpani-n ended by itself with an exit status, for example because the BPF programs were not loaded. That is a result of the check |
+| `crashed` | 1 | timpani-n was ended by a signal that this tool did not send |
+| `interrupted`, `error` | 1 | The tool got a signal, or one of its steps failed. timpani-n was asked to stop |
+| `not_started` | 3 | Nothing was started; `reason=` says why |
+| `still_running` | 4 | timpani-n did not end within `--stop-wait-s` and is left running |
+
+Files in the new directory:
+
+| File | Content |
+|:--|:--|
+| `load_check.txt` | What the tool did, one `key=value` per line; the last line is `result=`. A record without that line is from a run that was killed. `tool_errors` counts the other tools that failed |
+| `n.log`, `n_stats.txt` | Output of timpani-n, and `timpani_log_stats.py` of it |
+| `scx.txt` | `scx_watch.py` record, started before timpani-n and stopped after it |
+| `env_before.txt`, `env_running.txt`, `env_after.txt` | `env_report.sh` before the start, before the stop and after the end |
+| `tools.log` | What the other tools printed |
+
+What a good run shows, per build option and kernel:
+
+| Where | Line | Expected |
+|:--|:--|:--|
+| `load_check.txt` | `result`, `tool_errors` | `completed`, `0` |
+| `load_check.txt` | `sched_ext_state_after_exit` | `disabled` |
+| `n_stats.txt` | `bpf_load_failed` | `0`: the verifier accepted every program |
+| `n_stats.txt` | `replenisher_started` | `1`: the kick program ran once on this kernel |
+| `n_stats.txt` | `replenisher_probe_failed`, `replenisher_start_failed`, `replenisher_not_running`, `replenisher_fifo_not_applied` | `0` |
+| `n_stats.txt` | `stats_final`, `stats_running` | `1`, `1` |
+| `n_stats.txt` | `stats_runs`, `stats_failed`, `stats_promotions` | `0`: no task is registered |
+| `scx.txt` | `change` lines | To `state=enabled ops=timpani`, later to `state=disabled` (`enabling` or `disabling` can show up between); `summary ... last_state=disabled` |
+| `env_running.txt` | `sched_ext_state`, `sched_ext_ops` | `enabled`, `timpani` |
+| `env_after.txt` | section `kernel log`, lines that `env_before.txt` does not have | `BPF scheduler "timpani" enabled (partial)`, then `disabled (unregistered from user space)` |
+
+Tests: `python -m pytest scripts/tests/test_load_check.py` from the TIMPANI root. A small
+program stands in for timpani-n, and `/proc` and `/sys` are a copy, so no scheduler is loaded:
+what a real timpani-n and a real kernel do is not covered.
