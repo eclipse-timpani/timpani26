@@ -31,12 +31,15 @@ using timpani::node::ReplenishKicker;
 using timpani::node::ReplenishServer;
 using timpani::node::ReplenishSnapshot;
 using timpani::node::Replenisher;
+using timpani::node::next_fruitless_checks;
 using timpani::node::next_replenish_check_ns;
+using timpani::node::replenish_retry_ns;
 
 constexpr uint64_t NS_PER_MS = 1000000ULL;
 constexpr uint64_t RETRY_NS = Replenisher::REPLENISH_RETRY_NS;
 constexpr uint64_t PERIOD_NS = 18 * NS_PER_MS;
 constexpr uint64_t LONG_PERIOD_NS = 10000 * NS_PER_MS;  // never due in a test
+constexpr uint32_t FAST_RETRIES = Replenisher::REPLENISH_FAST_RETRIES;
 constexpr auto WAIT_TIMEOUT = std::chrono::seconds(5);
 constexpr uint64_t KEY_A = 0xA;
 constexpr uint64_t KEY_B = 0xB;
@@ -52,19 +55,31 @@ uint64_t mono_now_ns()
 
 ReplenishServer make_server(uint64_t key, uint64_t period_ns = LONG_PERIOD_NS)
 {
-    return ReplenishServer{key, /*cpu=*/2, period_ns, /*next_ns=*/0};
+    return ReplenishServer{key, /*cpu=*/2, period_ns, /*next_ns=*/0,
+                           /*fruitless_checks=*/0};
 }
 
 // Snapshot of a server whose window ends `delay_ns` from now.
 ReplenishSnapshot window_ending_in(uint64_t delay_ns)
 {
-    return ReplenishSnapshot{true, false, 0, mono_now_ns() + delay_ns};
+    return ReplenishSnapshot{true, false, 0, mono_now_ns() + delay_ns,
+                             /*kicked=*/false};
 }
 
-// Snapshot of a throttled server whose window has already ended.
+// Snapshot of a throttled server whose window has already ended. No kick
+// was sent for it (a TT slot is active on its CPU).
 ReplenishSnapshot due_but_not_promoted()
 {
-    return ReplenishSnapshot{true, true, 0, mono_now_ns() - NS_PER_MS};
+    return ReplenishSnapshot{true, true, 0, mono_now_ns() - NS_PER_MS,
+                             /*kicked=*/false};
+}
+
+// The same, but the CPU was asked to reschedule and the task still waits.
+ReplenishSnapshot kicked_but_not_promoted()
+{
+    ReplenishSnapshot snapshot = due_but_not_promoted();
+    snapshot.kicked = true;
+    return snapshot;
 }
 
 struct KickRecord {
@@ -170,11 +185,134 @@ void settle(uint64_t ns)
 
 }  // namespace
 
+// ---- Retries without effect (pure) ----------------------------------------
+
+// A check is fruitless when it asks for a retry although nothing held the
+// kick back: the kick was sent and the task still waits, or the kick could
+// not be run at all.
+
+TEST(FruitlessChecksTest, KickWithoutPromotionCounts)
+{
+    const ReplenishSnapshot kicked{true, true, 0, 900, true};
+
+    EXPECT_EQ(next_fruitless_checks(kicked, 1000, 0), 1u);
+    EXPECT_EQ(next_fruitless_checks(kicked, 1000, 4), 5u);
+}
+
+TEST(FruitlessChecksTest, FailedKickCounts)
+{
+    const ReplenishSnapshot failed{false, false, 0, 0, /*kicked=*/false};
+
+    EXPECT_EQ(next_fruitless_checks(failed, 1000, 2), 3u);
+}
+
+// During a TT slot no kick is sent, and the retry is what promotes the
+// server when the slot ends (LLD-008 4.4): it must stay fast.
+TEST(FruitlessChecksTest, KickHeldBackByTtSlotDoesNotCount)
+{
+    const ReplenishSnapshot held_back{true, true, 0, 900, false};
+
+    EXPECT_EQ(next_fruitless_checks(held_back, 1000, 0), 0u);
+    EXPECT_EQ(next_fruitless_checks(held_back, 1000, 5), 5u);
+}
+
+TEST(FruitlessChecksTest, PromotedServerStartsAgainFromZero)
+{
+    const ReplenishSnapshot promoted{true, false, 2000, 5000,
+                                     /*kicked=*/false};
+
+    EXPECT_EQ(next_fruitless_checks(promoted, 1000, 7), 0u);
+}
+
+TEST(FruitlessChecksTest, ServerWithoutOpenWindowStartsAgainFromZero)
+{
+    const ReplenishSnapshot idle{true, false, 2000, 900, /*kicked=*/false};
+
+    EXPECT_EQ(next_fruitless_checks(idle, 1000, 7), 0u);
+}
+
+// Throttled inside its window: the next check is the window end, no retry.
+TEST(FruitlessChecksTest, ThrottledInsideWindowStartsAgainFromZero)
+{
+    const ReplenishSnapshot waiting{true, true, 0, 5000, /*kicked=*/false};
+
+    EXPECT_EQ(next_fruitless_checks(waiting, 1000, 7), 0u);
+}
+
+TEST(FruitlessChecksTest, CountSaturates)
+{
+    const ReplenishSnapshot kicked{true, true, 0, 900, true};
+    const uint32_t max = std::numeric_limits<uint32_t>::max();
+
+    EXPECT_EQ(next_fruitless_checks(kicked, 1000, max), max);
+}
+
+// ---- replenish_kick_held_back ----------------------------------------------
+
+TEST(KickHeldBackTest, DueServerWithoutKickWasHeldBack)
+{
+    const ReplenishSnapshot held_back{true, true, 0, 900, /*kicked=*/false};
+
+    EXPECT_TRUE(replenish_kick_held_back(held_back, 1000));
+}
+
+TEST(KickHeldBackTest, EveryOtherStateWasNotHeldBack)
+{
+    const ReplenishSnapshot kicked{true, true, 0, 900, /*kicked=*/true};
+    const ReplenishSnapshot failed{false, false, 0, 0, /*kicked=*/false};
+    const ReplenishSnapshot promoted{true, false, 2000, 900,
+                                     /*kicked=*/false};
+    const ReplenishSnapshot waiting{true, true, 0, 5000, /*kicked=*/false};
+
+    EXPECT_FALSE(replenish_kick_held_back(kicked, 1000));
+    EXPECT_FALSE(replenish_kick_held_back(failed, 1000));
+    EXPECT_FALSE(replenish_kick_held_back(promoted, 1000));
+    EXPECT_FALSE(replenish_kick_held_back(waiting, 1000));
+}
+
+// ---- replenish_retry_ns ----------------------------------------------------
+
+TEST(RetryTimeTest, FirstRetriesAreFast)
+{
+    EXPECT_EQ(replenish_retry_ns(0, PERIOD_NS, false), RETRY_NS);
+    EXPECT_EQ(replenish_retry_ns(1, PERIOD_NS, false), RETRY_NS);
+    EXPECT_EQ(replenish_retry_ns(FAST_RETRIES, PERIOD_NS, false), RETRY_NS);
+}
+
+// A kick that a TT slot held back is retried fast whatever the count: this
+// retry is what promotes the server when the slot ends, also for a server
+// that was slowed down before.
+TEST(RetryTimeTest, HeldBackKickIsRetriedFastWhateverTheCount)
+{
+    const uint32_t max = std::numeric_limits<uint32_t>::max();
+
+    EXPECT_EQ(replenish_retry_ns(FAST_RETRIES + 1, PERIOD_NS, true), RETRY_NS);
+    EXPECT_EQ(replenish_retry_ns(max, PERIOD_NS, true), RETRY_NS);
+}
+
+// The task is gone or its CPU does not schedule: one look per period is
+// enough, instead of a kick every millisecond for as long as the server is
+// registered.
+TEST(RetryTimeTest, AfterTheFastRetriesOneCheckPerPeriod)
+{
+    EXPECT_EQ(replenish_retry_ns(FAST_RETRIES + 1, PERIOD_NS, false),
+              PERIOD_NS);
+    EXPECT_EQ(replenish_retry_ns(std::numeric_limits<uint32_t>::max(),
+                                 PERIOD_NS, false),
+              PERIOD_NS);
+}
+
+TEST(RetryTimeTest, SlowRetryIsNeverFasterThanTheFastOne)
+{
+    EXPECT_EQ(replenish_retry_ns(FAST_RETRIES + 1, RETRY_NS / 2, false),
+              RETRY_NS);
+}
+
 // ---- Next check time (pure) -----------------------------------------------
 
 TEST(NextCheckTest, FailedKickIsRetriedSoon)
 {
-    const ReplenishSnapshot failed{false, false, 0, 0};
+    const ReplenishSnapshot failed{false, false, 0, 0, /*kicked=*/false};
 
     const uint64_t next =
         next_replenish_check_ns(failed, 1000, LONG_PERIOD_NS, RETRY_NS);
@@ -184,10 +322,11 @@ TEST(NextCheckTest, FailedKickIsRetriedSoon)
 
 TEST(NextCheckTest, DueButNotPromotedIsRetriedSoon)
 {
-    const ReplenishSnapshot due{true, true, 0, 900};
+    const ReplenishSnapshot due{true, true, 0, 900, /*kicked=*/false};
+    const ReplenishSnapshot ending{true, true, 0, 1000, /*kicked=*/false};
 
     const uint64_t at_end =
-        next_replenish_check_ns({true, true, 0, 1000}, 1000, 500, RETRY_NS);
+        next_replenish_check_ns(ending, 1000, 500, RETRY_NS);
     const uint64_t after_end =
         next_replenish_check_ns(due, 1000, 500, RETRY_NS);
 
@@ -197,8 +336,8 @@ TEST(NextCheckTest, DueButNotPromotedIsRetriedSoon)
 
 TEST(NextCheckTest, OpenWindowIsCheckedAtItsEnd)
 {
-    const ReplenishSnapshot running{true, false, 700, 5000};
-    const ReplenishSnapshot throttled{true, true, 0, 5000};
+    const ReplenishSnapshot running{true, false, 700, 5000, /*kicked=*/false};
+    const ReplenishSnapshot throttled{true, true, 0, 5000, /*kicked=*/false};
 
     const uint64_t next_running =
         next_replenish_check_ns(running, 1000, 500, RETRY_NS);
@@ -211,8 +350,8 @@ TEST(NextCheckTest, OpenWindowIsCheckedAtItsEnd)
 
 TEST(NextCheckTest, NoOpenWindowIsCheckedAfterOnePeriod)
 {
-    const ReplenishSnapshot never_ran{true, false, 2000, 0};
-    const ReplenishSnapshot ended{true, false, 300, 900};
+    const ReplenishSnapshot never_ran{true, false, 2000, 0, /*kicked=*/false};
+    const ReplenishSnapshot ended{true, false, 300, 900, /*kicked=*/false};
 
     const uint64_t next_never_ran =
         next_replenish_check_ns(never_ran, 1000, PERIOD_NS, RETRY_NS);
@@ -225,7 +364,7 @@ TEST(NextCheckTest, NoOpenWindowIsCheckedAfterOnePeriod)
 
 TEST(NextCheckTest, WindowEndingNowWithoutThrottleCountsAsNoOpenWindow)
 {
-    const ReplenishSnapshot ending_now{true, false, 0, 1000};
+    const ReplenishSnapshot ending_now{true, false, 0, 1000, /*kicked=*/false};
 
     const uint64_t next =
         next_replenish_check_ns(ending_now, 1000, 500, RETRY_NS);
@@ -237,7 +376,7 @@ TEST(NextCheckTest, WindowEndingNowWithoutThrottleCountsAsNoOpenWindow)
 // spin on one server.
 TEST(NextCheckTest, ResultIsAlwaysLaterThanNow)
 {
-    const ReplenishSnapshot no_window{true, false, 2000, 0};
+    const ReplenishSnapshot no_window{true, false, 2000, 0, /*kicked=*/false};
 
     const uint64_t zero_period =
         next_replenish_check_ns(no_window, 1000, 0, RETRY_NS);
@@ -251,8 +390,8 @@ TEST(NextCheckTest, ResultIsAlwaysLaterThanNow)
 TEST(NextCheckTest, HugeValuesSaturateInsteadOfWrapping)
 {
     constexpr uint64_t MAX = std::numeric_limits<uint64_t>::max();
-    const ReplenishSnapshot no_window{true, false, 2000, 0};
-    const ReplenishSnapshot failed{false, false, 0, 0};
+    const ReplenishSnapshot no_window{true, false, 2000, 0, /*kicked=*/false};
+    const ReplenishSnapshot failed{false, false, 0, 0, /*kicked=*/false};
 
     const uint64_t huge_period =
         next_replenish_check_ns(no_window, 1000, MAX - 10, RETRY_NS);
@@ -654,4 +793,131 @@ TEST(ReplenisherTest, CanBeRestartedAfterStop)
 
     EXPECT_TRUE(restarted);
     EXPECT_TRUE(checked);
+}
+
+// ---- Slowing down retries without effect -----------------------------------
+
+TEST(ReplenisherTest, UnansweredKicksSlowDownToOneCheckPerPeriod)
+{
+    constexpr uint64_t SLOW_PERIOD_NS = 300 * NS_PER_MS;
+    constexpr size_t FAST_CHECKS = FAST_RETRIES + 1;  // first check + retries
+    FakeKicker kicker(
+        [](const ReplenishServer&) { return kicked_but_not_promoted(); });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+    replenisher.start();
+
+    replenisher.set_servers({make_server(KEY_A, SLOW_PERIOD_NS)});
+    const bool fast_checks_seen = kicker.wait_for_kicks(FAST_CHECKS);
+    const bool slow_check_seen = kicker.wait_for_kicks(FAST_CHECKS + 1);
+    replenisher.stop();
+
+    ASSERT_TRUE(fast_checks_seen);
+    ASSERT_TRUE(slow_check_seen);
+    const std::vector<KickRecord> records = kicker.records();
+    for (size_t i = 1; i < FAST_CHECKS; i++)
+        EXPECT_GE(records[i].at_ns - records[i - 1].at_ns, RETRY_NS) << i;
+    const uint64_t slow_gap_ns =
+        records[FAST_CHECKS].at_ns - records[FAST_CHECKS - 1].at_ns;
+    EXPECT_GE(slow_gap_ns, SLOW_PERIOD_NS);
+    // Upper bound with room for a loaded machine. The exact value is pinned
+    // by RetryTimeTest.AfterTheFastRetriesOneCheckPerPeriod.
+    EXPECT_LT(slow_gap_ns, 3 * SLOW_PERIOD_NS);
+    EXPECT_EQ(replenisher.slowed_down_servers(), 1u);
+}
+
+TEST(ReplenisherTest, KicksHeldBackByTtSlotNeverSlowDown)
+{
+    constexpr size_t CHECKS = FAST_RETRIES + 5;
+    FakeKicker kicker(
+        [](const ReplenishServer&) { return due_but_not_promoted(); });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+    replenisher.start();
+
+    replenisher.set_servers({make_server(KEY_A)});  // period: 10 s
+    const bool all_fast = kicker.wait_for_kicks(CHECKS);
+    replenisher.stop();
+
+    EXPECT_TRUE(all_fast);  // a slow check would come after 10 s
+    EXPECT_EQ(replenisher.slowed_down_servers(), 0u);
+}
+
+// A server that was slowed down gets its fast retries back once it has been
+// promoted: the next throttle episode is a new one.
+TEST(ReplenisherTest, PromotionGivesTheFastRetriesBack)
+{
+    constexpr uint64_t SLOW_PERIOD_NS = 400 * NS_PER_MS;
+    constexpr size_t SLOW_CHECK = FAST_RETRIES + 2;  // 1-based index
+    std::mutex mutex;
+    size_t checks = 0;
+    FakeKicker kicker([&](const ReplenishServer&) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++checks;
+        if (checks == SLOW_CHECK)
+            return window_ending_in(20 * NS_PER_MS);  // promoted meanwhile
+        return kicked_but_not_promoted();
+    });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+    replenisher.start();
+
+    replenisher.set_servers({make_server(KEY_A, SLOW_PERIOD_NS)});
+    const bool seen = kicker.wait_for_kicks(SLOW_CHECK + 2);
+    replenisher.stop();
+
+    ASSERT_TRUE(seen);
+    const std::vector<KickRecord> records = kicker.records();
+    // records[SLOW_CHECK] is the check at the new window end; the one after
+    // it is a fast retry again, not a check one period later.
+    EXPECT_LT(records[SLOW_CHECK + 1].at_ns - records[SLOW_CHECK].at_ns,
+              SLOW_PERIOD_NS / 2);
+}
+
+// A server that was slowed down and whose window then ends during a TT
+// slot: the retry is what promotes it when the slot ends, so it comes after
+// REPLENISH_RETRY_NS and not after one period.
+TEST(ReplenisherTest, SlowedServerHeldBackByTtSlotIsRetriedFast)
+{
+    constexpr uint64_t SLOW_PERIOD_NS = 400 * NS_PER_MS;
+    constexpr size_t SLOW_CHECK = FAST_RETRIES + 2;  // 1-based index
+    std::mutex mutex;
+    size_t checks = 0;
+    FakeKicker kicker([&](const ReplenishServer&) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++checks;
+        if (checks >= SLOW_CHECK)
+            return due_but_not_promoted();  // a TT slot holds the kick back
+        return kicked_but_not_promoted();
+    });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+    replenisher.start();
+
+    replenisher.set_servers({make_server(KEY_A, SLOW_PERIOD_NS)});
+    const bool seen = kicker.wait_for_kicks(SLOW_CHECK + 1);
+    replenisher.stop();
+
+    ASSERT_TRUE(seen);
+    const std::vector<KickRecord> records = kicker.records();
+    // records[SLOW_CHECK - 1] is the held-back check of the slowed server.
+    EXPECT_LT(records[SLOW_CHECK].at_ns - records[SLOW_CHECK - 1].at_ns,
+              SLOW_PERIOD_NS / 2);
+    EXPECT_EQ(replenisher.slowed_down_servers(), 1u);
+}
+
+// The count belongs to the loop, like the next check time: whatever a
+// caller passes in is replaced.
+TEST(ReplenisherTest, NewTableStartsEveryServerWithFastRetries)
+{
+    constexpr uint64_t SLOW_PERIOD_NS = 10000 * NS_PER_MS;
+    constexpr size_t FAST_CHECKS = FAST_RETRIES + 1;
+    FakeKicker kicker(
+        [](const ReplenishServer&) { return kicked_but_not_promoted(); });
+    Replenisher replenisher(kicker, Replenisher::NO_RT_PRIORITY);
+    replenisher.start();
+    ReplenishServer server = make_server(KEY_A, SLOW_PERIOD_NS);
+    server.fruitless_checks = FAST_RETRIES + 5;
+
+    replenisher.set_servers({server});
+    const bool fast = kicker.wait_for_kicks(FAST_CHECKS);
+    replenisher.stop();
+
+    EXPECT_TRUE(fast);  // a slow check would come after 10 s
 }

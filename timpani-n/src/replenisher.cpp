@@ -138,6 +138,35 @@ uint64_t next_replenish_check_ns(const ReplenishSnapshot& snapshot,
     return std::max(saturating_add(now_ns, period_ns), soon_ns);
 }
 
+bool replenish_kick_held_back(const ReplenishSnapshot& snapshot,
+                              uint64_t now_ns)
+{
+    return snapshot.valid && snapshot.throttled &&
+           snapshot.replenish_at_ns <= now_ns && !snapshot.kicked;
+}
+
+uint32_t next_fruitless_checks(const ReplenishSnapshot& snapshot,
+                               uint64_t now_ns, uint32_t previous)
+{
+    const uint32_t max = std::numeric_limits<uint32_t>::max();
+    const uint32_t counted = previous == max ? max : previous + 1;
+
+    if (!snapshot.valid)
+        return counted;
+    if (!snapshot.throttled || snapshot.replenish_at_ns > now_ns)
+        return 0;
+    return snapshot.kicked ? counted : previous;
+}
+
+uint64_t replenish_retry_ns(uint32_t fruitless_checks, uint64_t period_ns,
+                            bool kick_held_back)
+{
+    if (kick_held_back ||
+        fruitless_checks <= Replenisher::REPLENISH_FAST_RETRIES)
+        return Replenisher::REPLENISH_RETRY_NS;
+    return std::max(period_ns, Replenisher::REPLENISH_RETRY_NS);
+}
+
 Replenisher::Replenisher(ReplenishKicker& kicker, int fifo_priority)
     : kicker_(kicker), fifo_priority_(fifo_priority)
 {
@@ -160,8 +189,10 @@ void Replenisher::set_servers(std::vector<ReplenishServer> servers)
         return;
     // Allocation and ordering happen here, outside the lock.
     const uint64_t now_ns = mono_now_ns();
-    for (ReplenishServer& server : servers)
+    for (ReplenishServer& server : servers) {
         server.next_ns = now_ns;
+        server.fruitless_checks = 0;
+    }
     std::make_heap(servers.begin(), servers.end(), LaterCheckFirst{});
 
     pthread_mutex_lock(&mu_);
@@ -234,6 +265,11 @@ void Replenisher::stop()
         thread_.join();
 }
 
+uint64_t Replenisher::slowed_down_servers() const
+{
+    return slowed_down_servers_.load(std::memory_order_relaxed);
+}
+
 void Replenisher::apply_rt_priority() const
 {
     if (fifo_priority_ == NO_RT_PRIORITY)
@@ -288,8 +324,17 @@ void Replenisher::loop()
         pthread_mutex_unlock(&mu_);
 
         const ReplenishSnapshot snapshot = kicker_.kick(server);
+        const uint64_t now_ns = mono_now_ns();
+        const uint32_t fruitless =
+            next_fruitless_checks(snapshot, now_ns, server.fruitless_checks);
+        if (fruitless > REPLENISH_FAST_RETRIES &&
+            server.fruitless_checks <= REPLENISH_FAST_RETRIES)
+            slowed_down_servers_.fetch_add(1, std::memory_order_relaxed);
+        server.fruitless_checks = fruitless;
         server.next_ns = next_replenish_check_ns(
-            snapshot, mono_now_ns(), server.period_ns, REPLENISH_RETRY_NS);
+            snapshot, now_ns, server.period_ns,
+            replenish_retry_ns(fruitless, server.period_ns,
+                               replenish_kick_held_back(snapshot, now_ns)));
 
         pthread_mutex_lock(&mu_);
         // Put the server back unless the whole set was replaced or the
