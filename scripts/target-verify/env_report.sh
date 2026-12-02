@@ -67,7 +67,9 @@ STATUS_LINE_LIMIT=40
 THREAD_LINE_LIMIT=200
 ARGV_SCAN_LIMIT=8
 KERNEL_OPTIONS='CONFIG_PREEMPT_RT|CONFIG_SCHED_CLASS_EXT|CONFIG_DEBUG_INFO_BTF|CONFIG_BPF_SYSCALL|CONFIG_BPF_JIT|CONFIG_HZ|CONFIG_NO_HZ_FULL|CONFIG_IRQ_TIME_ACCOUNTING|CONFIG_CPUSETS'
-CMAKE_OPTIONS='CMAKE_BUILD_TYPE|CONFIG_TRACE_BPF|CONFIG_TRACE_BPF_EVENT|TIMPANI_SCX_API|TIMPANI_KERNEL_BTF_FILE|BUILD_TESTS'
+CMAKE_OPTIONS='CMAKE_BUILD_TYPE|CONFIG_TRACE_BPF|CONFIG_TRACE_BPF_EVENT|TIMPANI_SCX_API|TIMPANI_SCX_ENQ_LAST|TIMPANI_KERNEL_BTF_FILE|BUILD_TESTS'
+# Lines of the kernel log that are kept in the section "kernel log".
+DMESG_LINE_LIMIT=60
 # Variables of a process that select the libraries and Python modules it uses.
 PROCESS_ENV_NAMES='LD_LIBRARY_PATH|PYTHONPATH|VIRTUAL_ENV'
 # timpani-o 50052 and 50060, Pullpiri fault service 50053, the SOME/IP mock
@@ -132,6 +134,17 @@ show_file() {
     if [ -r "${path}" ]; then
         printf '%s: %s\n' "${label}" \
             "$(tr -d '\0' < "${path}" | tr '\n' ' ' | sed 's/ *$//')"
+    else
+        printf '%s: (not available: %s)\n' "${label}" "${path#"${SYSROOT}"}"
+    fi
+}
+
+# Print "label:" and the lines of a file, indented, or "(not available)".
+show_file_lines() {
+    local label="$1" path="$2"
+    if [ -r "${path}" ]; then
+        printf '%s:\n' "${label}"
+        tr -d '\0' < "${path}" | sed 's/^/  /'
     else
         printf '%s: (not available: %s)\n' "${label}" "${path#"${SYSROOT}"}"
     fi
@@ -297,7 +310,45 @@ report_settings() {
     show_file "timer_migration" "${PROC}/sys/kernel/timer_migration"
     show_file "sched_ext_state" "${SYS}/kernel/sched_ext/state"
     show_file "sched_ext_enable_seq" "${SYS}/kernel/sched_ext/enable_seq"
+    show_file "sched_ext_nr_rejected" "${SYS}/kernel/sched_ext/nr_rejected"
+    show_file "sched_ext_switch_all" "${SYS}/kernel/sched_ext/switch_all"
     show_file "sched_ext_ops" "${SYS}/kernel/sched_ext/root/ops"
+    # Counters of the attached scheduler. The file exists only on kernels
+    # that have it (6.18 does, 6.12 does not) and only while a scheduler is
+    # attached.
+    show_file_lines "sched_ext_events" "${SYS}/kernel/sched_ext/root/events"
+}
+
+# The sched_ext lines of the kernel log: when a BPF scheduler was enabled
+# and disabled, and why. A scheduler that the kernel ends (for example
+# "runnable task stall") leaves its reason here and nowhere in the logs of
+# timpani-n. dmesg is asked directly, also under ENV_REPORT_SYSROOT.
+report_kernel_log() {
+    section "kernel log"
+    printf 'sched_ext lines of dmesg (the latest %s at most):\n' \
+        "${DMESG_LINE_LIMIT}"
+    if ! command -v dmesg > /dev/null 2>&1; then
+        printf '  (not available: dmesg not found)\n'
+        return 0
+    fi
+    local output status lines total
+    output="$(dmesg 2>&1)"
+    status=$?
+    if [ "${status}" -ne 0 ]; then
+        printf '  (failed, exit %s) %s\n' "${status}" \
+            "$(printf '%s' "${output}" | head -n 3 | tr '\n' ' ')"
+        return 0
+    fi
+    lines="$(printf '%s\n' "${output}" | grep -i 'sched_ext' || true)"
+    if [ -z "${lines}" ]; then
+        printf '  (no sched_ext line)\n'
+        return 0
+    fi
+    total="$(printf '%s\n' "${lines}" | wc -l | tr -d ' ')"
+    if [ "${total}" -gt "${DMESG_LINE_LIMIT}" ]; then
+        printf '  (%s earlier not listed)\n' "$((total - DMESG_LINE_LIMIT))"
+    fi
+    printf '%s\n' "${lines}" | tail -n "${DMESG_LINE_LIMIT}" | sed 's/^/  /'
 }
 
 # The processes of one cgroup as "pid name", at most CGROUP_MEMBER_LIMIT.
@@ -648,6 +699,7 @@ main() {
     report_kernel_config
     report_cpus
     report_settings
+    report_kernel_log
     report_cgroups
     report_irqs
     report_processes

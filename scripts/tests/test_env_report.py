@@ -44,6 +44,15 @@ case " $* " in
 esac
 """
 
+FAKE_DMESG = """#!/usr/bin/env bash
+cat << 'LINES'
+[    1.000000] Linux version 6.12.87-rt
+[   90.100000] sched_ext: BPF scheduler "timpani" enabled (partial)
+[   95.000000] usb 1-1: new high-speed USB device
+[  140.200000] sched_ext: BPF scheduler "timpani" disabled (unregistered from user space)
+LINES
+"""
+
 FAKE_SS = """#!/usr/bin/env bash
 cat << 'LINES'
 tcp LISTEN 0 4096 0.0.0.0:50052  0.0.0.0:* users:(("timpani-o",pid=900,fd=7))
@@ -91,6 +100,7 @@ def sysroot(tmp_path) -> Path:
     root = tmp_path / "sysroot"
     write_program(tmp_path / "bin" / "ps", FAKE_PS)
     write_program(tmp_path / "bin" / "ss", FAKE_SS)
+    write_program(tmp_path / "bin" / "dmesg", FAKE_DMESG)
     write(root / "proc/cmdline", "console=ttyAMA0 isolcpus=2-3\n")
     write(root / "proc/sys/kernel/bpf_stats_enabled", "0\n")
     write(root / "proc/sys/kernel/sched_rt_runtime_us", "950000\n")
@@ -391,6 +401,97 @@ def test_b_option_prints_the_listed_cmake_options(sysroot, tmp_path):
     assert "CONFIG_TRACE_BPF_EVENT:BOOL=ON" in builds
     assert "CMAKE_BUILD_TYPE:STRING=Release" in builds
     assert "CMAKE_INSTALL_PREFIX" not in builds
+
+
+def test_b_option_prints_the_enq_last_option(sysroot, tmp_path):
+    build = tmp_path / "build"
+    write(build / "CMakeCache.txt", "TIMPANI_SCX_ENQ_LAST:BOOL=ON\n")
+
+    builds = section(run_report(sysroot, "-b", str(build)).stdout,
+                     "build directories")
+
+    assert "TIMPANI_SCX_ENQ_LAST:BOOL=ON" in builds
+
+
+# -------------------------------------------------------------- sched_ext
+
+def test_kernel_settings_list_the_sched_ext_counters(sysroot):
+    write(sysroot / "sys/kernel/sched_ext/enable_seq", "5\n")
+    write(sysroot / "sys/kernel/sched_ext/nr_rejected", "0\n")
+    write(sysroot / "sys/kernel/sched_ext/switch_all", "0\n")
+    write(sysroot / "sys/kernel/sched_ext/root/ops", "timpani\n")
+
+    settings = section(run_report(sysroot).stdout, "kernel settings")
+
+    assert "sched_ext_enable_seq: 5" in settings
+    assert "sched_ext_nr_rejected: 0" in settings
+    assert "sched_ext_switch_all: 0" in settings
+    assert "sched_ext_ops: timpani" in settings
+
+
+def test_sched_ext_events_are_listed_when_the_kernel_has_them(sysroot):
+    write(sysroot / "sys/kernel/sched_ext/root/events",
+          "SCX_EV_DISPATCH_KEEP_LAST 12\n"
+          "SCX_EV_ENQ_SKIP_MIGRATION_DISABLED 3\n")
+
+    settings = section(run_report(sysroot).stdout, "kernel settings")
+
+    assert ("sched_ext_events:\n"
+            "  SCX_EV_DISPATCH_KEEP_LAST 12\n"
+            "  SCX_EV_ENQ_SKIP_MIGRATION_DISABLED 3\n") in settings
+
+
+def test_sched_ext_events_of_an_older_kernel_are_reported_as_missing(sysroot):
+    settings = section(run_report(sysroot).stdout, "kernel settings")
+
+    assert ("sched_ext_events: (not available: "
+            "/sys/kernel/sched_ext/root/events)") in settings
+
+
+def test_kernel_log_lists_only_the_sched_ext_lines(sysroot):
+    log = section(run_report(sysroot).stdout, "kernel log")
+
+    assert 'sched_ext: BPF scheduler "timpani" enabled (partial)' in log
+    assert "disabled (unregistered from user space)" in log
+    assert "usb 1-1" not in log
+    assert "Linux version" not in log
+
+
+def test_kernel_log_without_a_sched_ext_line_says_so(sysroot, tmp_path):
+    write_program(tmp_path / "bin" / "dmesg",
+                  "#!/usr/bin/env bash\necho '[ 1.0] usb 1-1: new device'\n")
+
+    log = section(run_report(sysroot).stdout, "kernel log")
+
+    assert "  (no sched_ext line)" in log
+    assert "usb 1-1" not in log
+
+
+def test_kernel_log_reports_a_dmesg_that_fails(sysroot, tmp_path):
+    write_program(tmp_path / "bin" / "dmesg",
+                  "#!/usr/bin/env bash\n"
+                  "echo 'dmesg: read kernel buffer failed' >&2\nexit 1\n")
+
+    log = section(run_report(sysroot).stdout, "kernel log")
+
+    assert "(failed, exit 1) dmesg: read kernel buffer failed" in log
+
+
+def test_kernel_log_keeps_the_latest_lines_when_there_are_too_many(
+        sysroot, tmp_path):
+    limit = 60
+    extra = 5
+    write_program(tmp_path / "bin" / "dmesg",
+                  "#!/usr/bin/env bash\n"
+                  f"for i in $(seq 1 {limit + extra}); do\n"
+                  "    echo \"[ $i.0] sched_ext: line $i end\"\ndone\n")
+
+    log = section(run_report(sysroot).stdout, "kernel log")
+
+    assert f"sched_ext: line {limit + extra} end" in log
+    assert f"sched_ext: line {extra + 1} end" in log
+    assert f"sched_ext: line {extra} end" not in log
+    assert f"({extra} earlier not listed)" in log
 
 
 # ----------------------------------------------------------------- output
