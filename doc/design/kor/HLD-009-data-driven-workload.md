@@ -112,9 +112,9 @@ stateDiagram-v2
 - 전체 fan-out은 **preflight failure atomicity**만 보장한다. 첫 CAS 이후 Source process가 종료하면 일부 destination에만 bit가 남을 수 있다. Phase 0은 해당 chain run을 실패·전제 이탈로 처리하며 crash transaction, rollback, idempotent retry는 Phase 2 recovery 범위다.
 - `ALL`은 ready sequence만 만든다. L1 Successor는 Timer Master가 자신의 TT slot에서 `next_tt_start` 갱신 후 내부 경량 guard로 `pending`을 확인한 경우에만 `update_current_slot()`·`dispatch_counter` 1 증가·`FUTEX_WAKE`를 수행하며(이후 커널 BPF `ops.enqueue()`가 `SCX_DSQ_LOCAL_ON` 삽입 및 `scx_bpf_kick_cpu` 수행), L2 Successor는 모든 outgoing-edge CAS가 완료된 `ALL` commit에서 1 증가시킨다. `dispatch_counter`만 futex word다.
 - L1 slot 시 `pending ready`가 없으면 `update_current_slot()`과 `FUTEX_WAKE`를 모두 생략하며 `SLOT_NONE`을 능동 덮어쓰기하지 않는다(`wake 0`, 커널 enqueue/kick 0건). slot을 지난 ready는 다음 TT slot까지 pending으로 유지하며, Phase 0 정상 시험은 pending 1개까지만 포함한다.
-- `ttsched_init()`은 미게시 정상 기동 attach(`g_attached_before_publish = 1`, cursor `0`) 또는 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`) 부착만 허용하고, 활성 세대 late attach는 Phase 0에서 `ENOTSUP`으로 거절한다. `ttsched_wait_data()`는 읽기 전용 seqlock(`O_RDONLY` 지원)으로 FIFO 순차(`g_last_dispatch_counter++`) `job_token`을 반환하며 `cur - token > 1U`는 Phase 0 전제 이탈/fail-stop 진단으로 분류한다.
+- `ttsched_init()`은 미게시 정상 기동 attach(`g_attached_before_publish = 1`, cursor `0`) 또는 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`) 부착만 허용하고, 활성 세대 late attach는 `publication_guard` 획득 전에 4개 Pipeline API 모두 `ENOTSUP`으로 거절한다(재초기화 시 전체 TLS 리셋에 `g_late_attach` 포함). `ttsched_wait_data()`는 읽기 전용 seqlock(`O_RDONLY` 지원)을 사용하며 cursor/output 갱신 전에 unsigned `(uint32_t)(cur - token) <= 1U`를 검증해(`> 1U` 시 무변경 `EOVERFLOW` fail-stop) FIFO 순차(`g_last_dispatch_counter++`)로 `job_token`을 반환한다.
 - futex wake 후 Task가 Runnable이 되어야 기존 BPF 경로가 실행한다. L1은 TT slot에서, L2는 CBS budget/Gap에서 실제 CPU dispatch를 받는다.
-- 게시·종료·세대 전환이 동반된 제어 wake, 무효화·교체된 SHM(`magic=0`/`instance_id` 불일치), writer-pending/ABI 불일치는 `ESTALE`로 거절된다. `ttsched_wait_data()`는 5 ms `FUTEX_WAIT` 재검증 timeout을 사용해 놓친 control wake를 탐지하며, 상태 불변 timeout/spurious wake는 실행 `0`회로 재대기한다. pending ready가 없는 gate는 wake를 생성하지 않는다.
+- 게시·종료·세대 전환이 동반된 제어 wake, 무효화·교체된 SHM(`magic=0`/`instance_id` 불일치), writer-pending/ABI 불일치는 `ESTALE`로 거절된다. 주기 timer wakeup에 의한 L1 TT의 slot 외 CBS 선점을 막기 위해 `ttsched_wait_data()`는 무제한 `FUTEX_WAIT`과 무효화 구세대 **control kick**(인계·게시는 `tt_handover_gate = 1`, 종료는 scheduler stop/hold 경계 확정 후 `magic=0` → `dispatch_counter++` → `FUTEX_WAKE(..., INT_MAX)`)을 사용한다. waiter는 counter 증가를 해석하기 전에 안정 상태를 먼저 재검증하므로 control kick은 실행 `0`회·slot 외 TT dispatch `0`건으로 `ESTALE` 종료하며, 상태 불변 spurious wake는 실행 `0`회로 재대기한다.
 
 ### 3.4 H-DD-P0-04 — 종단 간(E2E) 실행 시퀀스
 
@@ -164,13 +164,14 @@ sequenceDiagram
     participant FUSION as fusion_all (ALL)
     participant PLAN as plan_all (ALL)
 
-    TM->>CAM: token k의 L1 Source slot 또는 L2 Source release
-    CAM->>SHM: signal_ready(k) -> Successor ready_state mask = 0b01
+    TM->>CAM: token k의 L1 Source slot 또는 L2 Source release (FREE -> PUBLISHED)
+    CAM->>SHM: current_job_token() (O_RDWR CLAIMED) -> signal_ready(k) -> mask = 0b01, Source -> FREE(k)
     Note over LIDAR: 다른 선행의 signal_ready(k) 없음
     Note over SHM,FUSION: ALL 미충족이므로 TT/CBS dispatch gate를 열지 않음
-    CAM->>SHM: 중복 signal_ready(k) -> EALREADY, mask = 0b01 유지
+    CAM->>SHM: Source FREE(k) 이후 반복 signal_ready(k) -> ESTALE, mask = 0b01 유지
+    Note over SHM: 중복 release_source(k) 또는 활성 선행 비트 중복 -> EALREADY, 상태 불변
     CAM->>SHM: 미래 signal_ready(k+1) -> ESTALE, 상태 불변
-    Note over SHM,FUSION: 제어 wake로는 ready/dispatch 순번이 변하지 않음
+    Note over SHM,FUSION: tt_handover_gate = 1 하 무효화 구세대 control kick은 ESTALE 반환
     Note over FUSION,PLAN: token-k ALL 미충족 -> 클래스와 무관하게 실행 0회
 ```
 

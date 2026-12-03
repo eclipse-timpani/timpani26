@@ -113,9 +113,9 @@ stateDiagram-v2
 - The complete fan-out guarantees **preflight failure atomicity** only. If the Source process terminates after the first CAS, only part of a destination's bit may remain. Phase 0 classifies that chain run as failed/a test-assumption departure; crash transactions, rollback, and idempotent retry belong to Phase 2 recovery.
 - `ALL` creates only a ready sequence. For an L1 Successor, only when `Timer Master` updates `next_tt_start` at its own TT slot and then checks `pending` through its internal lightweight guard does it perform `update_current_slot()`, increment `dispatch_counter` by 1, and `FUTEX_WAKE` (then kernel BPF `ops.enqueue()` inserts `SCX_DSQ_LOCAL_ON` and performs `scx_bpf_kick_cpu`). An L2 Successor increments by 1 in an `ALL` commit after all outgoing-edge CAS operations are complete. Only `dispatch_counter` is a futex word.
 - If there is no `pending ready` at an L1 slot, omit both `update_current_slot()` and `FUTEX_WAKE` and do not actively overwrite `SLOT_NONE` (`wake 0`, zero kernel enqueue/kick operations). Ready that arrives after the slot remains pending until the next TT slot, and a normal Phase 0 test includes at most one pending item.
-- `ttsched_init()` permits attachment during pre-publication startup (`g_attached_before_publish = 1`, cursor `0`) or before any activation (`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`), and rejects active-generation late attach with `ENOTSUP` in Phase 0. `ttsched_wait_data()` uses a read-only seqlock (`O_RDONLY` supported), returns `job_token` sequentially in FIFO order (`g_last_dispatch_counter++`), and classifies `cur - token > 1U` as a Phase 0 precondition violation/fail-stop diagnostic.
+- `ttsched_init()` permits attachment during pre-publication startup (`g_attached_before_publish = 1`, cursor `0`) or before any activation (`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`), and rejects active-generation late attach with `ENOTSUP` across all four Pipeline APIs before acquiring `publication_guard` (resetting `g_late_attach` in full TLS bulk reset on reinitialization). `ttsched_wait_data()` uses a read-only seqlock (`O_RDONLY` supported), verifies unsigned `(uint32_t)(cur - token) <= 1U` before updating cursor/output (returning `EOVERFLOW` without mutation on backlog `> 1U`), and returns `job_token` sequentially in FIFO order (`g_last_dispatch_counter++`).
 - The existing BPF path runs only after a futex wake makes the Task Runnable. L1 receives actual CPU dispatch at its TT slot, and L2 at the CBS budget/Gap gate.
-- A control wake accompanying publication, shutdown, or generation transition; invalidated/replaced SHM (`magic=0`/`instance_id` mismatch); or writer-pending/ABI mismatch is rejected with `ESTALE`. `ttsched_wait_data()` uses a 5 ms `FUTEX_WAIT` revalidation timeout so a missed control wake cannot sleep indefinitely; a stable-state timeout or spurious wake waits again with `0` executions, and a gate with no pending ready creates no wake.
+- A control wake accompanying publication, shutdown, or generation transition; invalidated/replaced SHM (`magic=0`/`instance_id` mismatch); or writer-pending/ABI mismatch is rejected with `ESTALE`. To avoid out-of-slot L1 TT preemption of CBS from periodic timer wakeups, `ttsched_wait_data()` uses an untimed `FUTEX_WAIT` paired with an invalidated-old-generation **control kick** (`magic=0` under `tt_handover_gate = 1` for handover/publication or after the shutdown hold/stop boundary, followed by `dispatch_counter++` and `FUTEX_WAKE(..., INT_MAX)`). Waiters always revalidate stable state before interpreting any counter advance, so control kicks yield `ESTALE` with `0` executions and `0` out-of-slot TT dispatches; stable-state spurious wakes wait again with `0` executions.
 
 ### 3.4 H-DD-P0-04 — End-to-End (E2E) Execution Sequence
 
@@ -165,13 +165,14 @@ sequenceDiagram
     participant FUSION as fusion_all (ALL)
     participant PLAN as plan_all (ALL)
 
-    TM->>CAM: L1 Source slot or L2 Source release for token k
-    CAM->>SHM: signal_ready(k) -> Successor ready_state mask = 0b01
+    TM->>CAM: L1 Source slot or L2 Source release for token k (FREE -> PUBLISHED)
+    CAM->>SHM: current_job_token() (O_RDWR CLAIMED) -> signal_ready(k) -> mask = 0b01, Source -> FREE(k)
     Note over LIDAR: no signal_ready(k) from other predecessor
     Note over SHM,FUSION: ALL is not satisfied, so do not open TT/CBS dispatch gate
-    CAM->>SHM: duplicate signal_ready(k) -> EALREADY, mask remains 0b01
+    CAM->>SHM: repeat signal_ready(k) after Source FREE(k) -> ESTALE, mask remains 0b01
+    Note over SHM: duplicate release_source(k) or active predecessor-bit duplicate -> EALREADY, state unchanged
     CAM->>SHM: future signal_ready(k+1) -> ESTALE, state unchanged
-    Note over SHM,FUSION: a control wake does not change ready/dispatch sequence
+    Note over SHM,FUSION: invalidated-generation control kick yields ESTALE under tt_handover_gate = 1
     Note over FUSION,PLAN: token-k ALL incomplete -> execution count remains 0 regardless of class
 ```
 

@@ -59,7 +59,6 @@ extension header and the `pipeline[TIMPANI_MAX_TASKS]` region at byte `1296`.
 #define TIMPANI_PUB_DRAIN_TIMEOUT_US  5000U /* Normal publication/update drain limit: effective_pub_drain_timeout_us(H) = min(5 ms, H/4) */
 #define TIMPANI_PUB_MAX_DEFERS        2U    /* Phase 1+ limit for consecutive drain-timeout deferrals */
 #define TIMPANI_PUB_SHUTDOWN_DRAIN_MS 50U   /* Forced-invalidation limit during shutdown/replacement (Safe Abandonment) */
-#define TIMPANI_DATA_WAIT_RECHECK_US  5000U /* Periodic revalidation when a shutdown/control wake is missed */
 
 #define TIMPANI_TRIG_ALL 0U /* Sole valid trigger in Phase 0 */
 #define TIMPANI_TRIG_ANY 1U /* Reserved extension value for Phase 1+; publication is prohibited in Phase 0 */
@@ -203,12 +202,12 @@ The `publication_guard` in the extension header closes the TOCTOU window between
 ### 3.1 SHM Mapping, Deployment Permission Model, and Public API Contract
 
 - Preserve the existing public APIs: retain the `void ttsched_init(void)` signature and the `O_RDONLY` fallback for the existing TT path, and do not change the signature or meaning of `ttsched_wait_next_period()` (however, the remapping/shutdown `munmap` size inside `ttsched_wait_next_period()` SHALL use `g_shm_map_size` rather than a fixed structure size and SHALL also update `g_shm_mapping = {NULL, 0}` to prevent a double `munmap` for legacy mappings and the thread destructor).
-- At the start of `void ttsched_init(void)`, if `g_shm_mapping.addr != NULL` from an existing mapping, call `munmap(g_shm_mapping.addr, g_shm_mapping.size)`, then **bulk-reset the entire TLS cache** (`g_shm`, `g_shm_mapping`, `g_shm_map_size`, `g_shm_pipeline_capable`, `g_has_releases`, `g_shm_writable`, `g_shm_instance_id`, `g_shm_generation`, `g_task_idx`, `g_last_dispatch_counter`, `g_dispatch_counter_synced`, `g_attached_before_publish`, and `g_shm_init_errno`). The non-RT path then calls `shm_open()` → `fstat()` once to verify the actual object size. If `st_size < TIMPANI_TTSCHED_TASKS_ONLY_SIZE` (784B), record the failure with `close(fd); g_shm_init_errno = EINVAL; errno = EINVAL; return;` (guaranteeing `g_shm_mapping.addr == NULL`). Otherwise map `min(st_size, sizeof(struct timpani_ttsched_shm))` and **immediately `close()` the SHM file descriptor after `mmap()`**. Set `g_has_releases = 1` only when `st_size >= TIMPANI_TTSCHED_LEGACY_SIZE` (1296B); set `g_shm_pipeline_capable = 1` only when `st_size >= sizeof(struct timpani_ttsched_shm)` (3640B) and the extension ABI validates. The 784B and 1296B legacy mappings remain usable by `ttsched_wait_next_period()`, without any Pipeline-extension access.
+- At the start of `void ttsched_init(void)`, if `g_shm_mapping.addr != NULL` from an existing mapping, call `munmap(g_shm_mapping.addr, g_shm_mapping.size)`, then **bulk-reset the entire TLS cache** (`g_shm`, `g_shm_mapping`, `g_shm_map_size`, `g_shm_pipeline_capable`, `g_has_releases`, `g_shm_writable`, `g_shm_instance_id`, `g_shm_generation`, `g_task_idx`, `g_last_dispatch_counter`, `g_dispatch_counter_synced`, `g_attached_before_publish`, `g_late_attach`, `g_adapter_authorized`, and `g_shm_init_errno`). The non-RT path then calls `shm_open()` → `fstat()` once to verify the actual object size. If `st_size < TIMPANI_TTSCHED_TASKS_ONLY_SIZE` (784B), record the failure with `close(fd); g_shm_init_errno = EINVAL; errno = EINVAL; return;` (guaranteeing `g_shm_mapping.addr == NULL`). Otherwise map `min(st_size, sizeof(struct timpani_ttsched_shm))` and **immediately `close()` the SHM file descriptor after `mmap()`**. Set `g_has_releases = 1` only when `st_size >= TIMPANI_TTSCHED_LEGACY_SIZE` (1296B); set `g_shm_pipeline_capable = 1` only when `st_size >= sizeof(struct timpani_ttsched_shm)` (3640B) and the extension ABI validates. The 784B and 1296B legacy mappings remain usable by `ttsched_wait_next_period()`, without any Pipeline-extension access.
 - A Pipeline-capable `ttsched_init()` enforces strict Phase 0 attach admission:
-  - If the SHM is not yet published (`magic != TIMP`, `version != 2U`, or an odd/0 `generation`) or the caller's slot does not yet exist (normal `/proc` startup order), set `g_shm_generation = 0U`, `g_last_dispatch_counter = 0U`, `g_dispatch_counter_synced = 0`, `g_late_attach = 0`, and **`g_attached_before_publish = 1`** so entry into the first valid generation starts at cursor `0`.
-  - If a stable publication already exists and the caller's slot is present, permit attachment only before any activation (`dispatch_counter == 0 && ready_state == 0` for a Successor; `(ready_state & TIMPANI_SOURCE_HAS_TOKEN) == 0` for a Source). If the slot is already active (`dispatch_counter > 0 || ready_state != 0`), set **`g_late_attach = 1`** so Pipeline APIs return **`ENOTSUP`** (Phase 0 does not support active-generation late attach; chain-level resynchronization is Phase 1/2).
+  - If the SHM is not yet published (`magic != TIMP`, `version != 2U`, or an odd/0 `generation`) or the caller's slot does not yet exist (normal `/proc` startup order or external L2 event adapter without its own SHM slot), set `g_shm_generation = 0U`, `g_last_dispatch_counter = 0U`, `g_dispatch_counter_synced = 0`, `g_late_attach = 0`, `g_adapter_authorized = 0`, and **`g_attached_before_publish = 1`** when SHM was unpublished (or `0` when a stable publication already existed), so entry into the first valid generation starts at cursor `0` while late-attached external adapters are still checked against target Source `HAS_TOKEN`.
+  - If a stable publication already exists and the caller's slot is present, permit attachment only before any activation (`dispatch_counter == 0 && ready_state == 0` for a Successor; `(ready_state & TIMPANI_SOURCE_HAS_TOKEN) == 0` for a Source). If the slot is already active (`dispatch_counter > 0 || ready_state != 0`), set **`g_late_attach = 1`** so all four Pipeline APIs reject via `pipeline_api_precheck()` with **`ENOTSUP`** before acquiring `publication_guard` (Phase 0 does not support active-generation late attach; chain-level resynchronization is Phase 1/2).
 - **Resource release at thread termination**: Connect the thread-local mapping state (`g_shm`, `g_shm_map_size`) to a `pthread_key_create()` destructor registered once per process with `pthread_once`, so worker-thread termination automatically calls `munmap(g_shm, g_shm_map_size)` and prevents VMA/fd leaks from repeated thread creation and termination.
-- The RT paths (`ttsched_release_source()`, `ttsched_signal_ready()`, `ttsched_wait_data()`, and `ttsched_current_job_token()`) SHALL NOT call `shm_open`/`fstat`/`close`. Their entry guards immediately return `errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP` for `!g_shm`, or `errno = ENOTSUP` for `!g_shm_pipeline_capable` or `g_late_attach`. They then validate `WRITER_PENDING` in `publication_guard`, `shm->magic`, **`shm->version == TIMPANI_TTSCHED_VERSION (2U)`** (version skew logs once and returns `ENOTSUP`), an even `generation`, and `pipeline_header.{magic, abi_version, abi_size, instance_id}` through pure atomic loads and `atomic_name_equals`.
+- The RT paths (`ttsched_release_source()`, `ttsched_signal_ready()`, `ttsched_wait_data()`, and `ttsched_current_job_token()`) SHALL NOT call `shm_open`/`fstat`/`close`. Every one of the four APIs first calls the common **`pipeline_api_precheck(requires_write)`** helper before acquiring `publication_guard`, returning `errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP` for `!g_shm`, `errno = ENOTSUP` for `!g_shm_pipeline_capable || g_late_attach`, and `errno = EACCES` for `requires_write && !g_shm_writable` (`0` guard entry, `0` state mutation). In addition, `ttsched_release_source()` checks target Source `HAS_TOKEN` against `g_attached_before_publish` on first external-adapter authorization and rejects an already-active target generation with `ENOTSUP`. They then validate `WRITER_PENDING` in `publication_guard`, `shm->magic`, **`shm->version == TIMPANI_TTSCHED_VERSION (2U)`** (version skew logs once and returns `ENOTSUP`), an even `generation`, and `pipeline_header.{magic, abi_version, abi_size, instance_id}` through pure atomic loads and `atomic_name_equals`.
 - A failed Pipeline call SHALL NOT silently remap/reopen on the RT path or implicitly adopt a new generation different from the bound generation (`g_shm_generation != 0U`). A caller receiving `ESTALE` calls `ttsched_init()` again on its non-RT control path to unmap (`g_shm_map_size`), reset all TLS, and reopen `/timpani_ttsched`.
 - **Read-only (`O_RDONLY`) versus write (`O_RDWR`) permissions and the deployment model**:
   - A Pipeline Source (`num_out_edges > 0`), L2 Source event adapter/test generator, or intermediate Successor maps with `O_RDWR` + `PROT_READ|PROT_WRITE`; if write permission is unavailable, it falls back to `O_RDONLY` with `g_shm_writable = 0`.
@@ -233,12 +232,14 @@ The `publication_guard` in the extension header closes the TOCTOU window between
   extension magic/ABI size, caller-name/slot identity mismatch,
   Source-role/L1 `release_source` misuse, or invalid outgoing-edge metadata);
   `ESTALE` (`magic=0`/`WRITER_PENDING`/`instance_id` change, control wake,
-  bound-generation mismatch, regression/discontinuous Source token, or
-  nonactive Successor token); `EALREADY` (duplicate Source release token or
-  already-committed predecessor bit); `EAGAIN` (commit contention, Source
-  unreleased/already claimed, or unconsumed/in-flight Source release);
-  `EOVERFLOW` (L1 Successor target already has `pending >= 1` in `signal_ready()`
-  preflight); and `ENOENT` (absent Task slot).
+  bound-generation mismatch, regression/discontinuous Source token, completed
+  Source repeat `signal_ready(k)` after `CLAIMED(k) -> FREE(k)`, or
+  nonactive Successor token); `EALREADY` (duplicate `release_source(k)` or
+  active duplicate predecessor bit while caller holds valid state); `EAGAIN`
+  (commit contention, Source unreleased/already claimed, or unconsumed/in-flight
+  Source release); `EOVERFLOW` (L1 Successor target already has `pending >= 1`
+  in `signal_ready()` preflight, or `wait_data()` backlog `(uint32_t)(cur - token) > 1U`
+  before cursor/output update); and `ENOENT` (absent Task slot).
 - **Calling convention for `ttsched_signal_ready()` from a Sink Task**: If a Sink Task with `num_out_edges == 0` conventionally calls `ttsched_signal_ready(job_token)` immediately after completion, return `0` (a safe no-op) after normally validating write permission, SHM ABI/generation, `n_tasks`, and the caller's own slot identity (`atomic_name_equals(tasks[g_task_idx].name, g_my_name)`), without changing any outgoing edge. A Sink mapped as `O_RDONLY`, however, SHALL NOT call `signal_ready()`; if it does, return `EACCES`.
 - Before the first `ready_state` modification, `ttsched_signal_ready()` snapshots and validates the entire outgoing-edge list in a bounded stack plan. Validation covers `n_tasks`, `num_out_edges`, `dst_slot_idx`, self/duplicate destinations, `bit_idx`, validity and membership of the lower 16 bits of `required_mask`, `trigger_mode`, `execution_model`, and each destination's token/duplicate-bit state. A failure in any edge returns `-1` with no predecessor mask, dispatch counter, or futex wake changed; the CBS dispatch counter and wake are performed only after all edge CAS operations have completed or have been completed by an identical concurrent call.
 - **Common `job_token` domain and calling-time convention**: In Phase 0, `job_token` is the 32-bit logical activation ordinal corresponding to the current `ready_sequence`; it is neither a timestamp nor a Task-local call count. An L1 Source is stamped with a Source-specific activation ordinal `k` (`0, 1, 2, ...`, `+1` per slot firing) for its pipeline cycle after `Timer Master` establishes the single `base_cycle_start` shared by all CPU threads at `start()`. For an L2 CBS Source, an event adapter/test generator with `O_RDWR` (`timpani-pub`) permission stamps `k` through `ttsched_release_source(task_name, k)` (validated as `required_mask == 0 && num_out_edges > 0 && execution_model == TIMPANI_EXEC_CBS`) and then wakes the Task through the existing event path. **Immediately after activation**, each L1/L2 Source in the same fixed-period `H` Pipeline calls `ttsched_current_job_token(&token)` once to read this release snapshot and, after processing completes, passes it to `ttsched_signal_ready(token)` (assuming `wake_delay < Source_period`). The token SHALL NOT be recomputed from `origin_epoch_ns`, `hyperperiod_us`, `CLOCK_REALTIME`, or an app-local counter; calling `current_job_token()` without a release marker returns `EAGAIN` without changing state. A Successor passes the `token` returned in FIFO order by `ttsched_wait_data(&token)` unchanged to the next `ttsched_signal_ready(token)`. Harmonic period-to-token mapping is defined in Phase 1.
@@ -280,6 +281,7 @@ static void ttsched_tls_key_init(void)
 static __thread volatile struct timpani_ttsched_shm* g_shm = NULL;
 static __thread struct ttsched_tls_mapping g_shm_mapping = { NULL, 0 };
 static __thread size_t   g_shm_map_size = 0;
+static __thread int      g_has_releases = 0;
 static __thread int      g_shm_pipeline_capable = 0;
 static __thread int      g_shm_writable = 0;
 static __thread uint64_t g_shm_instance_id = 0;
@@ -291,32 +293,38 @@ static __thread uint32_t g_last_dispatch_counter = 0;
 static __thread int      g_dispatch_counter_synced = 0;
 static __thread int      g_attached_before_publish = 0;
 static __thread int      g_late_attach = 0;
+static __thread int      g_adapter_authorized = 0;
 static __thread int      g_shm_init_errno = 0;
 
 /* Note: At entry, void ttsched_init(void) checks whether
  * g_shm_mapping.addr != NULL; if so, it calls
  * munmap(g_shm_mapping.addr, g_shm_mapping.size) and then bulk-resets all TLS
- * (g_shm, g_shm_mapping, g_shm_map_size, g_shm_pipeline_capable,
- * g_shm_writable, g_shm_instance_id, g_shm_generation, g_task_idx,
- * g_last_dispatch_counter, g_dispatch_counter_synced,
- * g_attached_before_publish, g_shm_init_errno).
+ * (g_shm, g_shm_mapping, g_shm_map_size, g_has_releases,
+ * g_shm_pipeline_capable, g_shm_writable, g_shm_instance_id,
+ * g_shm_generation, g_task_idx, g_last_dispatch_counter,
+ * g_dispatch_counter_synced, g_attached_before_publish, g_late_attach,
+ * g_adapter_authorized, g_shm_init_errno).
  * On the non-RT path, shm_open() -> fstat() validates the size once.
- * If st_size < TIMPANI_TTSCHED_PREFIX_SIZE, perform close(fd);
+ * If st_size < TIMPANI_TTSCHED_TASKS_ONLY_SIZE (784B), perform close(fd);
  * g_shm_init_errno = EINVAL; errno = EINVAL; return;
  * (guaranteeing g_shm_mapping.addr == NULL to prevent a double munmap).
- * On success, close the fd immediately after mmap() and register thread-
- * termination release through pthread_once/pthread_setspecific.
- * If g_shm_map_size >= sizeof(struct timpani_ttsched_shm), set
- * g_shm_pipeline_capable = 1 and:
- *  - on pipeline_read_dispatch_snapshot() success (stable publication already
- *    exists and the slot is present):
- *    g_shm_generation = gen; g_shm_instance_id = inst; g_task_idx = idx;
- *    g_last_dispatch_counter = cur; g_dispatch_counter_synced = 1;
- *    g_attached_before_publish = 0;
- *  - when the SHM is unpublished (magic != TIMP, odd/0 generation) or the slot
- *    is absent (the startup order has a preceding /proc lookup):
+ * Otherwise map min(st_size, sizeof(struct timpani_ttsched_shm)), close fd
+ * immediately after mmap(), and register thread-termination release through
+ * pthread_once/pthread_setspecific.
+ * Set g_has_releases = (g_shm_map_size >= TIMPANI_TTSCHED_LEGACY_SIZE);
+ * if g_shm_map_size >= sizeof(struct timpani_ttsched_shm) (3640B) and ABI
+ * validates, set g_shm_pipeline_capable = 1 and enforce Phase 0 admission:
+ *  - when SHM is unpublished (magic != TIMP, version != 2U, or odd/0 gen):
  *    g_shm_generation = 0U; g_last_dispatch_counter = 0U;
  *    g_dispatch_counter_synced = 0; g_attached_before_publish = 1;
+ *    g_late_attach = 0; g_adapter_authorized = 0;
+ *  - when a stable publication exists and caller's slot is present:
+ *    permit attach only if pre-activation (Successor: cur == 0 && ready_state == 0;
+ *    Source: (ready_state & TIMPANI_SOURCE_HAS_TOKEN) == 0); otherwise set
+ *    g_late_attach = 1 so all 4 Pipeline APIs return ENOTSUP before guard entry.
+ *  - when a stable publication exists and caller has no own slot (external
+ *    L2 adapter or delayed /proc registration): keep g_attached_before_publish = 0;
+ *    release_source() checks target Source HAS_TOKEN on first authorization.
  * The existing ttsched_wait_next_period() also uses g_shm_map_size for
  * munmap and updates g_shm_mapping = { NULL, 0 }. */
 
@@ -517,7 +525,25 @@ static inline void pipeline_commit_exit(
     }
 }
 
-/* Commit-guard entry for the write path (ttsched_signal_ready only; O_RDWR required) */
+/* Common entry precheck for all four Pipeline APIs before publication_guard acquisition */
+static inline int pipeline_api_precheck(int requires_write)
+{
+    if (!g_shm) {
+        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+        return -1;
+    }
+    if (!g_shm_pipeline_capable || g_late_attach) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (requires_write && !g_shm_writable) {
+        errno = EACCES;
+        return -1;
+    }
+    return 0;
+}
+
+/* Commit-guard entry for the write paths (release_source, current_job_token, signal_ready; O_RDWR required) */
 static inline int pipeline_commit_enter(
     const volatile struct timpani_ttsched_shm* shm,
     uint32_t* out_gen, uint64_t* out_inst)
@@ -580,18 +606,8 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
         errno = EINVAL;
         return -1;
     }
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(1) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable) {
-        errno = ENOTSUP;
-        return -1;
-    }
-    if (!g_shm_writable) {
-        errno = EACCES;
-        return -1;
-    }
 
     uint32_t gen = 0U;
     uint64_t inst = 0ULL;
@@ -639,6 +655,16 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
     /* R-01: 64-bit CAS FREE -> PUBLISHED(job_token); reject duplicate/regression/unconsumed */
     uint64_t old_state = __atomic_load_n(
         (const uint64_t*)&src->ready_state, __ATOMIC_ACQUIRE);
+    /* External-adapter late-attach admission check before any mutation */
+    if (!g_adapter_authorized) {
+        if (!g_attached_before_publish && source_has_token(old_state)) {
+            g_late_attach = 1;
+            errno = ENOTSUP;
+            goto out;
+        }
+        g_adapter_authorized = 1;
+        g_attached_before_publish = 0;
+    }
     for (;;) {
         if (!source_has_token(old_state)) {
             if (old_state != 0ULL) {
@@ -694,18 +720,8 @@ int ttsched_current_job_token(uint32_t* job_token)
         errno = EINVAL;
         return -1;
     }
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(1) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable || g_late_attach) {
-        errno = ENOTSUP;
-        return -1;
-    }
-    if (!g_shm_writable) {
-        errno = EACCES; /* Destructive CLAIMED CAS requires O_RDWR */
-        return -1;
-    }
 
     uint32_t gen = 0U;
     uint64_t inst = 0ULL;
@@ -866,14 +882,8 @@ int ttsched_wait_data(uint32_t* job_token)
         errno = EINVAL;
         return -1;
     }
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(0) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable || g_late_attach) {
-        errno = ENOTSUP;
-        return -1;
-    }
     if (!g_name_cached) {
         prctl(PR_GET_NAME, g_my_name, 0, 0, 0);
         g_name_cached = 1;
@@ -925,8 +935,12 @@ int ttsched_wait_data(uint32_t* job_token)
 
         if (counter_ahead(cur, g_last_dispatch_counter)) {
             uint32_t token = g_last_dispatch_counter;
-            /* R-02: cur - token > 1U violates Phase 0 pending<=1 and is classified as
-             * an explicit precondition violation / fail-stop diagnostic (no SHM write). */
+            uint32_t gap = (uint32_t)(cur - token);
+            /* R-02: reject Phase 0 pending > 1 backlog before mutating cursor/output */
+            if (gap > 1U) {
+                errno = EOVERFLOW;
+                return -1; /* cursor, *job_token, and SHM remain unchanged */
+            }
             g_last_dispatch_counter = token + 1U;
             *job_token = token;
             return 0;
@@ -934,20 +948,18 @@ int ttsched_wait_data(uint32_t* job_token)
 
         wait_gen = gen;
         has_waited = 1;
-        /* A control wake is paired with magic=0, odd gen, WRITER_PENDING, or a
-         * generation change. If it is lost before FUTEX_WAIT enters, ETIMEDOUT
-         * still revalidates at the loop head. A stable-state spurious wake or
-         * timeout safely waits again with 0 executions. */
-        struct timespec recheck = {
-            .tv_sec = 0,
-            .tv_nsec = TIMPANI_DATA_WAIT_RECHECK_US * 1000,
-        };
+        /* Untimed FUTEX_WAIT avoids periodic out-of-slot L1 TT wakeups/CBS preemption.
+         * Every publication/handover/replacement/shutdown first writes magic=0 (under
+         * tt_handover_gate = 1 or post-stop hold) and then emits an invalidated-old-
+         * generation control kick (dispatch_counter++ + FUTEX_WAKE(..., INT_MAX)):
+         * a kick before FUTEX_WAIT returns EAGAIN, and a kick after wakes immediately;
+         * loop-head revalidation always checks magic/version/gen/instance_id first
+         * and returns ESTALE without interpreting the control kick as execution. */
         long rc = syscall(
             SYS_futex,
             (uint32_t*)&g_shm->pipeline[idx].dispatch_counter,
-            FUTEX_WAIT, cur, &recheck, NULL, 0);
-        if (rc < 0 && errno != EAGAIN && errno != EINTR &&
-            errno != ETIMEDOUT) {
+            FUTEX_WAIT, cur, NULL, NULL, 0);
+        if (rc < 0 && errno != EAGAIN && errno != EINTR) {
             return -1;
         }
     }
@@ -957,18 +969,8 @@ int ttsched_signal_ready(uint32_t job_token)
 {
     uint32_t gen;
     uint64_t inst;
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(1) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable) {
-        errno = ENOTSUP;
-        return -1;
-    }
-    if (!g_shm_writable) {
-        errno = EACCES;
-        return -1;
-    }
     if (pipeline_commit_enter(g_shm, &gen, &inst) != 0)
         return -1;
 
@@ -1187,8 +1189,8 @@ out:
 
 - **Summary of the `ttsched_wait_data()` consumer contract**:
   1. A **read-only seqlock** (`pipeline_read_dispatch_snapshot()`) that does not write `publication_guard` verifies that `read_stable_pipeline_gen()` (even `generation > 0`, `magic`, ABI, `instance_id`, and `WRITER_PENDING == 0`) and the 16-byte atomic name comparison (`atomic_name_equals()`, including the preceding `n_tasks` validation) agree before and after the snapshot. It therefore operates on `O_RDONLY` (`PROT_READ`) mappings without `SIGSEGV` or C11 data races, and a consumer crash (`SIGKILL`) cannot permanently occupy `publication_guard`.
-  2. `ttsched_init()` records `g_attached_before_publish = 1` for the normal startup path in which the SHM is not yet published or the slot is absent (with the `/proc` lookup occurring first), thereby preserving token `0` from cursor `0` on entry into the first valid generation. If attachment occurs at `cur = N > 0` after an SHM has already been published stably, it snapshots `g_last_dispatch_counter = N` so `0..N-1` is not replayed. When `counter_ahead(cur, g_last_dispatch_counter)` is true, the API does not jump to `current - 1U`; it instead performs **FIFO-sequential consumption (`token = g_last_dispatch_counter; g_last_dispatch_counter = token + 1U; *job_token = token`)** to prevent a permanent `ESTALE` deadlock with the downstream `ready_sequence`. If `cur - token > 1U`, this is observed and warned as a departure from the Phase 0 normal-acceptance assumption (`pending <= 1`). Downstream resynchronization and payload restoration on restart/recovery are Phase 2 (`REQ-DD-014`) scope.
-  3. When no progress is available, it waits in `PROT_READ` mode using `FUTEX_WAIT(&dispatch_counter, cur, &recheck)`, where `recheck` is a `timespec` derived from `TIMPANI_DATA_WAIT_RECHECK_US`, rather than an unbounded wait. After `0`, `EAGAIN`, `EINTR`, or `ETIMEDOUT`, it reevaluates the snapshot and generation at the top of the loop. This closes the window in which invalidation and an unincremented futex wake occur after validation but before the syscall: a missed control wake is detected no later than the revalidation timeout and returns `ESTALE`. A timeout or spurious wake with no generation/validity change safely waits again with 0 executions.
+  2. `ttsched_init()` records `g_attached_before_publish = 1` for the normal startup path in which the SHM is not yet published, preserving token `0` from cursor `0` on entry into the first valid generation. If a stable publication already exists, Phase 0 permits attachment only before any activation (`cur == 0 && ready_state == 0`, or Source `HAS_TOKEN == 0`); attaching to an already-active generation sets `g_late_attach = 1` and returns `ENOTSUP` across all four Pipeline APIs before acquiring `publication_guard`. When `counter_ahead(cur, g_last_dispatch_counter)` is true, `wait_data()` first verifies `uint32_t gap = (uint32_t)(cur - token); if (gap > 1U)` and rejects with `-1` / `errno = EOVERFLOW` without modifying `g_last_dispatch_counter`, `*job_token`, or SHM. Otherwise it performs **FIFO-sequential consumption (`token = g_last_dispatch_counter; g_last_dispatch_counter = token + 1U; *job_token = token`)** to prevent a permanent `ESTALE` deadlock with the downstream `ready_sequence`. Chain-level late-attach resynchronization and payload restoration on restart/recovery are Phase 1/2 (`REQ-DD-014`) scope.
+  3. When no progress is available, it waits in `PROT_READ` mode using untimed `FUTEX_WAIT(&dispatch_counter, cur, NULL, NULL, 0)` so idle L1 TT waiters incur `0` periodic out-of-slot wakeups or `SCX_KICK_PREEMPT` CBS preemptions (`timpani.bpf.c`). Every publication, handover, replacement, or shutdown first writes `magic = 0` / `pipeline_header.magic = 0` (under `tt_handover_gate = 1` for handover/publication, or after the shutdown hold/stop boundary) and then emits an **invalidated-old-generation control kick** (`__atomic_add_fetch(&pipeline[i].dispatch_counter, 1U, __ATOMIC_RELEASE)` + `FUTEX_WAKE(..., INT_MAX)`). A kick before `FUTEX_WAIT` exits immediately with `EAGAIN`, and a kick after wakes immediately; after `0`, `EAGAIN`, or `EINTR`, the loop head revalidates `magic`/`version`/`generation`/`instance_id` before interpreting any counter change and returns `ESTALE` (`0` jobs consumed, `0` `SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatches under `tt_handover_gate = 1`). A spurious wake with unchanged state and generation safely waits again with `0` executions. *(Abrupt owner crash without control-transition recording belongs to Phase 2 recovery; a separate `wake_epoch` field is reserved as an ABI-expanding alternative requiring `OI-DD-02` re-approval.)*
   4. An L2 CBS Task performs the packed `ready_state` CAS and the `dispatch_counter` increment/futex wake inside the `pipeline_commit_enter()` guard of `ttsched_signal_ready()` (during a normal `WRITER_PENDING=1` drain, it completes commit+wake through `pipeline_commit_alive()`). For an L1 TT Task, `Timer Master` checks `ready_sequence > dispatch_counter` with its internal lightweight guard (`tm_pipeline_commit_enter()`), then performs `update_current_slot()`, increments `dispatch_counter` by 1, and invokes `FUTEX_WAKE` in an allowed slot.
 
 Success from `signal_ready` means that the complete outgoing-edge list passed preflight, the supplied token matched every destination, and every predecessor bit was committed by this call or had already been completed by an identical concurrent call. If a CAS retry sees that the same bit is already set or that the destination sequence has advanced, that edge is treated as converged. Every failure rollback branch in `pipeline_commit_enter()` invokes `pipeline_commit_exit()` to prevent a Lost Wakeup for a publisher waiting for drain. The publication guard keeps static metadata and the generation stable, while the per-edge CAS protects competing predecessor updates. Every static/preflight failure occurs mutation-free before the first CAS, and the CBS `dispatch_counter` and futex wake remain unchanged until all edge CAS operations have completed.
@@ -1293,11 +1295,23 @@ Before applying a table, perform **(a) validation of the O→N wire input** and 
    Copy-assigning the entire `struct timpani_pipeline_header` would overwrite the `WRITER_PENDING` bit with `0` before validation is complete, allowing a reader to enter an incomplete table. The following **per-field `__atomic_store_n(..., __ATOMIC_RELEASE)`** order MUST therefore be followed.
 
    ```c
-   /* active_count == 0 is confirmed and TIMPANI_PUB_WRITER_PENDING remains set */
+   /* active_count == 0 is confirmed, tt_handover_gate == 1 (for handover/update),
+    * and TIMPANI_PUB_WRITER_PENDING remains set */
    __atomic_store_n(&shm->magic, 0U, __ATOMIC_RELEASE);
    __atomic_store_n(&shm->pipeline_header.magic, 0U, __ATOMIC_RELEASE);
    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION, __ATOMIC_RELEASE);
    __atomic_store_n(&shm->generation, odd_gen, __ATOMIC_RELEASE);
+
+   /* Invalidated-old-generation control kick: closes snapshot-to-FUTEX_WAIT race
+    * without periodic L1 timeouts; held in DSQ_TT_HELD_BASE under tt_handover_gate = 1. */
+   for (uint32_t i = 0; i < TIMPANI_MAX_TASKS; i++) {
+       __atomic_add_fetch((uint32_t*)&shm->pipeline[i].dispatch_counter, 1U,
+                          __ATOMIC_RELEASE);
+       syscall(SYS_futex, (uint32_t*)&shm->pipeline[i].dispatch_counter,
+               FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+       syscall(SYS_futex, (uint32_t*)&shm->tasks[i].counter,
+               FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+   }
 
    /* Update tasks[] (names via atomic_name_store), n_tasks, and pipeline[] (ready_state=0, dispatch_counter=0) */
    write_tasks_and_pipeline_slots(shm, candidate);
@@ -1326,15 +1340,15 @@ Before applying a table, perform **(a) validation of the O→N wire input** and 
 
 7. **Forced Invalidation Procedure During Shutdown/Replacement (Safe Abandonment)**:
    In daemon-shutdown, SHM-object-replacement, and startup cleanup paths for residual SHM, if `active_count > 0` remains after `TIMPANI_PUB_SHUTDOWN_DRAIN_MS` (`50 ms`) has elapsed (for example, a writer process exits with `SIGKILL` between `pipeline_commit_enter` and `exit`), log the remaining `active_count` as a warning and force invalidation in the following order:
-   1. While **retaining** `TIMPANI_PUB_WRITER_PENDING`, store `shm->magic = 0` and `shm->pipeline_header.magic = 0` (`__ATOMIC_RELEASE`).
-   2. **Never perform** `ftruncate()` or an in-place `pipeline[]` overwrite on the old SHM object (preventing `SIGBUS` and state corruption for surviving readers).
-   3. To wake every waiting TT/Pipeline consumer, call `FUTEX_WAKE(..., INT_MAX)` on **both** `tasks[i].counter` and `pipeline[i].dispatch_counter` in every slot (`for (uint32_t i = 0; i < TIMPANI_MAX_TASKS; i++)`) without incrementing either counter, then reclaim only the name namespace with `shm_unlink(TIMPANI_TTSCHED_NAME)`. On replacement/restart, create a full-size SHM object with a new inode and new `instance_id` using `O_CREAT | O_EXCL`.
+   1. Establish the scheduler hold/stop boundary (`tt_handover_gate = 1` for replacement/handover, or scheduler stop/hold for daemon shutdown) and, while **retaining** `TIMPANI_PUB_WRITER_PENDING`, store `shm->magic = 0` and `shm->pipeline_header.magic = 0` (`__ATOMIC_RELEASE`).
+   2. **Never perform** `ftruncate()` or an in-place `pipeline[]` metadata overwrite on the old SHM object (preventing `SIGBUS` and state corruption for surviving readers).
+   3. Perform an **invalidated-old-generation control kick** on every slot (`for (uint32_t i = 0; i < TIMPANI_MAX_TASKS; i++)`): atomically increment `pipeline[i].dispatch_counter` by `1U` (`__ATOMIC_RELEASE`) as a wake-only kick (never interpreted as execution because `magic == 0` fails stable-state validation first), call `FUTEX_WAKE(..., INT_MAX)` on **both** `pipeline[i].dispatch_counter` and `tasks[i].counter`, and then reclaim only the name namespace with `shm_unlink(TIMPANI_TTSCHED_NAME)`. On replacement/restart, create a full-size SHM object with a new inode, new `instance_id`, and `dispatch_counter = 0` using `O_CREAT | O_EXCL`. *(On an invalidated old generation, this control increment is strictly a wake-only kick; during a stable generation `dispatch_counter` remains the exact execution-permission sequence.)*
 
    Safe Abandonment is not an operation that atomically cancels an active writer or stops a running thread. Because a writer that has already entered the old mapping can resume after 50 ms, the writer rechecks invalidation through `pipeline_commit_alive()` (`shm->magic`, `pipeline_header.magic`, `generation`, and `instance_id`) immediately before every destination CAS and every wake; if invalidation is detected, it stops with `ESTALE` after `pipeline_commit_exit()`. Phase 0 provides no cancellation guarantee that eliminates even the short race between the final recheck and the subsequent CAS/wake.
 
-   A late CAS/wake after invalidation+unlink **cannot propagate to the new SHM object**; a consumer retaining the old object also observes `magic=0` or an `instance_id` mismatch during stable-state revalidation after the wake and returns `ESTALE`. The Phase 0 guarantee is therefore not "every operation on the old mapping is unconditionally canceled," but rather "the old object is not reused and a late operation is not consumed as execution in the active generation." Safe Abandonment does not cancel a Job that is already executing after receiving a token from `ttsched_wait_data()` before invalidation. During normal operation, an active-count leak from a stalled writer without publisher shutdown/replacement is not an automatic Safe Abandonment trigger; it is a departure from assumptions/Phase 2 recovery scope.
+   A late CAS/wake after invalidation+unlink **cannot propagate to the new SHM object**; a consumer retaining the old object also observes `magic=0` or an `instance_id` mismatch during stable-state revalidation after the wake and returns `ESTALE`. The Phase 0 guarantee is therefore not "every operation on the old mapping is unconditionally canceled," but rather "the old object is not reused and a late operation is not consumed as execution in the active generation." Safe Abandonment does not cancel a Job that is already executing after receiving a token from `ttsched_wait_data()` before invalidation. During normal operation, an active-count leak from a stalled writer or an abrupt publisher crash that never records a control transition is not an automatic Phase 0 timeout/Safe Abandonment trigger; it is a departure from assumptions/Phase 2 recovery scope.
 
-Publication itself does not increment `ready_state` or `dispatch_counter`. A Source release stamp is made only in the actual L1/L2 release path, not during publication. This ordering removes the concurrent interval in which `pipeline_commit_enter()` or the read-only seqlock can observe an incomplete state during initial publication or shutdown/invalidation in Phase 0. A normal Phase 1 runtime update containing a Pipeline reuses the same guard and `TIMPANI_PUB_DRAIN_TIMEOUT_US` / `TIMPANI_PUB_MAX_DEFERS` for a boundary commit, while Phase 2 adds a residual-state initialization policy for publication failure, rollback, and restart.
+During stable operation, publication itself does not emit execution dispatches (`dispatch_counter` starts at `0` in every newly published generation; the wake-only control increment occurs exclusively on an already-invalidated `magic=0` old generation before reset or unlink). A Source release stamp is made only in the actual L1/L2 release path, not during publication. This ordering removes the concurrent interval in which `pipeline_commit_enter()` or the read-only seqlock can observe an incomplete state during initial publication or shutdown/invalidation in Phase 0. A normal Phase 1 runtime update containing a Pipeline reuses the same guard and `TIMPANI_PUB_DRAIN_TIMEOUT_US` / `TIMPANI_PUB_MAX_DEFERS` for a boundary commit, while Phase 2 adds a residual-state initialization policy for publication failure, rollback, and restart.
 
 ### 4.3 RT TT/CBS Execution Adapters
 
@@ -1389,9 +1403,9 @@ Publication itself does not increment `ready_state` or `dispatch_counter`. A Sou
   - When **`pending == false` after successful acquisition**, omit dispatch and release once; when **guard acquisition fails**, omit dispatch and do **not** call `pipeline_commit_exit(shm_)`. Never actively overwrite `SLOT_NONE`.
 - **Joint `WRITER_PENDING` ↔ `tt_handover_gate` State Transition (`C-06`):**
   1. `kIdle → kCommitting`: Coordinator sets `WRITER_PENDING = 1` in `pipeline_header.publication_guard` and drains `active_count == 0` within `effective_pub_drain_timeout_us(H) = min(5 ms, H/4)` (blocking new `pipeline_commit_enter` / `tm_pipeline_commit_enter` while in-flight commits complete under `pipeline_commit_alive()`).
-  2. `kCommitting → kReady`: Coordinator closes `tt_handover_gate = 1`, calls `ttsched_shm_begin_publish()` (`magic = 0`, `version = 2U`, odd `gen`), and writes the inactive BPF bank and SHM image.
+  2. `kCommitting → kReady`: Coordinator closes `tt_handover_gate = 1`, calls `ttsched_shm_begin_publish()` (`magic = 0`, `pipeline_header.magic = 0`, `version = 2U`, odd `gen`), emits the invalidated-old-generation control kick (`dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)` so any woken L1 waiter is held in `DSQ_TT_HELD_BASE + acpu` with `0` `SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatches), and writes the inactive BPF bank and SHM image (resetting `dispatch_counter = 0`).
   3. `kReady → kApplying` (at boundary `T`): `RtEngine::apply()` flips the BPF bank, calls `ttsched_shm_end_publish()` (even `gen`, `magic = "TIMP"`), clears `WRITER_PENDING = 0`, and calls `open_tt_gate()` (`tt_handover_gate = 0`).
-  4. Any old-generation consumer woken by control wake observes `gen != g_shm_generation` and returns `ESTALE`. In Phase 0, `prepare_table()` rejects runtime updates containing `pipeline_tasks` (Phase 1 `REQ-DD-016`), while ordinary non-Pipeline `011` TT updates pass with zero regression.
+  4. Any old-generation consumer woken by the control kick observes `magic = 0` or `gen != g_shm_generation` before interpreting `dispatch_counter` and returns `ESTALE` (`0` jobs consumed). In Phase 0, `prepare_table()` rejects runtime updates containing `pipeline_tasks` (Phase 1 `REQ-DD-016`), while ordinary non-Pipeline `011` TT updates pass with zero regression.
 - **L2 CBS Source or ordinary CBS:** Do not add a separate L2 release daemon/IPC to `Timpani-N`; retain the existing event path. For an L2 CBS Pipeline Source (`required_mask == 0 && num_out_edges > 0 && execution_model == TIMPANI_EXEC_CBS`), an application-side event adapter/test generator with `O_RDWR` (`timpani-pub`) permission calls `ttsched_release_source(task_name, k)` immediately before the existing event wake (socket/pipe/eventfd/futex) used to wake the L2 Source, stamping activation ordinal `k` into `pipeline[i].ready_state`. The awakened L2 Source then calls `ttsched_current_job_token(&token)` → `ttsched_signal_ready(token)` exactly as an L1 Source does. In the Phase 0 mixed fan-in `CAM(L1) + LIDAR(L2) → FUSION`, both sources publish `k = 0, 1, 2, ...` sequentially from the common start phase immediately after publication.
 - **L2 CBS Successor:** Finalize `ALL` through the packed `ready_state` CAS inside the `signal_ready` commit guard. After all outgoing-edge CAS operations have completed, increment `dispatch_counter` by 1 and perform the corresponding futex wake. Once the awakened thread becomes Runnable, BPF applies only the existing CBS CPU, budget, and Gap rules; OI-DD-03 adds neither a separate CBS DSQ nor a BPF release API.
 
@@ -1532,14 +1546,14 @@ Unit tests SHALL verify that the DAG is processed without inferring an execution
 | N-internal builder bijection (fault injection) | Immediately before publication, accept a normal N-internal builder output for a Successor with two predecessors represented by bits `0` and `1` and `required_mask=0b11`. In separate fault-injection unit tests, inject an out-of-range `n_tasks`, `dst == src`, two incoming edges both on bit `0`, mask `0b111` without a third edge, an edge bit outside the mask, and upper-16-bit contamination (`0x10003`); verify rejection and immutability of the committed execution candidate/active SHM. |
 | SHM ABI and initialization | Retain `void ttsched_init()`. Non-RT `fstat() < 784B` skips `mmap()` and sets `g_shm_init_errno = EINVAL` (Pipeline APIs return `EINVAL`; `g_shm_mapping = {NULL, 0}` prevents double `munmap`). A 784B object maps `784B` (`g_has_releases = 0`), a 1296B `011` object maps `1296B` (`g_has_releases = 1`, preserving `releases[32]`), and both return `ENOTSUP` for Pipeline APIs with no `SIGBUS`. `shm->version != 2U` reports skew once and returns `ENOTSUP`. Only `>= 3640B` maps `3640B` and enables the extension (`pipeline_header` at 1296, ABI size `3640`, `version = 2U`). Verify `unmap_shm()` and `pthread_key` destructor use `g_shm_map_size` with 0 leaks. |
 | Exact Task-name identity | Given distinct slots named `task` and `task2`, `find_task_slot("task")` selects only `task`, and `find_task_slot("task3")` returns `-1` rather than binding the `task`/`task2` prefix. If a previously bound slot is replaced by another valid name, the `atomic_name_equals()` recheck returns `EINVAL`. A slot with no NUL in 16 bytes, an empty name, or nonzero bytes after the terminating NUL is malformed and cannot match a valid expected name. |
-| VFS-free replacement/shutdown detection | Verify 0 calls to `shm_open`/`fstat`/`close` on the RT paths (`release_source`, `signal_ready`, `wait_data`, `current_job_token`, and `Timer Master`) and the 16-byte atomic name comparisons (`atomic_name_equals`/`atomic_name_store`, with 0 TSAN races). On a generation transition within the same SHM (`g → g+2`), every one of `signal_ready`/`wait_data`/`current_job_token`/`release_source` returns `ESTALE` immediately without implicit adoption. Pause after dispatch snapshot validation but before `FUTEX_WAIT`, invalidate and suppress the uncounted control wake, then verify the 5 ms timeout rechecks and returns `ESTALE` instead of sleeping indefinitely. For Safe Abandonment or an `instance_id` change, RT calls through the old mapping return `ESTALE` without accessing the new `pipeline[]`; verify normal reconnection after non-RT `ttsched_init()`, 0 new-object modifications and 0 old executions on late resume, and an old-API `ESTALE`. |
+| VFS-free replacement/shutdown detection | Verify 0 calls to `shm_open`/`fstat`/`close` on the RT paths (`release_source`, `signal_ready`, `wait_data`, `current_job_token`, and `Timer Master`) and the 16-byte atomic name comparisons (`atomic_name_equals`/`atomic_name_store`, with 0 TSAN races). On a generation transition within the same SHM (`g → g+2`), every one of `signal_ready`/`wait_data`/`current_job_token`/`release_source` returns `ESTALE` immediately without implicit adoption. During `>= 50 ms` idle L1 `wait_data()` in a stable generation, verify `0` timeout wakeups, `0` TT enqueues, and `0` preemptive kicks. Pause after dispatch snapshot validation but before `FUTEX_WAIT`, invalidate (`magic=0` under `tt_handover_gate = 1` or post-stop hold) and emit the invalidated-old-generation control kick (`dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)`), then verify `FUTEX_WAIT` exits via `EAGAIN` or wake and returns `ESTALE` with `0` job tokens consumed and `0` `SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatches under `tt_handover_gate = 1`. For Safe Abandonment or an `instance_id` change, RT calls through the old mapping return `ESTALE` without accessing the new `pipeline[]`; verify normal reconnection after non-RT `ttsched_init()`, 0 new-object modifications and 0 old executions on late resume, and an old-API `ESTALE`. |
 | Permissions and read-only seqlock | `O_RDWR` Source `ttsched_current_job_token()` succeeds once (`PUBLISHED -> CLAIMED` CAS, `EAGAIN` on repeat); `O_RDONLY` Successor `ttsched_wait_data()` succeeds via read-only seqlock without a `publication_guard` write or `SIGSEGV`. A Successor call to `ttsched_current_job_token()` returns `EINVAL`; ordinary TT uses `ttsched_wait_next_period()`. `O_RDONLY` calls to `ttsched_current_job_token()`, `ttsched_signal_ready()`, or `ttsched_release_source()` return `EACCES`. After identity validation, `signal_ready()` from an `O_RDWR` Sink (`num_out_edges == 0`) returns no-op `0`. Verify `timpani-pub` allowlist and `timpani-sub` RO group membership in deployment manifests. |
-| Common `job_token` acquisition | L1 Source (`Phase0RtPort::fire()`, per-logical-Task `src_ordinal[shm_idx]++`, `R-01` CAS, preserving `ttsched_shm_publish_release()`) and L2 CBS Source (`ttsched_release_source()`, `TIMPANI_EXEC_CBS` only, `EINVAL` on L1) transition `FREE -> PUBLISHED(k)`, rejecting duplicate (`EALREADY`), regression/discontinuous (`ESTALE`), and unconsumed/in-flight (`EAGAIN`). `O_RDWR` `ttsched_current_job_token()` destructively claims `PUBLISHED -> CLAIMED` once (`EAGAIN` on `FREE`/repeat `CLAIMED`), and `ttsched_signal_ready(k)` transitions `CLAIMED -> FREE` on success. Repeated TtSlots for `period < H` share one ordinal stream (`0..9`); `< 1`-period delay, `CLOCK_REALTIME` steps, and `0xFFFFFFFF → 0` wrap remain consistent. |
+| Common `job_token` acquisition | L1 Source (`Phase0RtPort::fire()`, per-logical-Task `src_ordinal[shm_idx]++`, `R-01` CAS, preserving `ttsched_shm_publish_release()`) and L2 CBS Source (`ttsched_release_source()`, `TIMPANI_EXEC_CBS` only, `EINVAL` on L1) transition `FREE -> PUBLISHED(k)`, rejecting duplicate (`EALREADY`), regression/discontinuous (`ESTALE`), and unconsumed/in-flight (`EAGAIN`). `O_RDWR` `ttsched_current_job_token()` destructively claims `PUBLISHED -> CLAIMED` once (`EAGAIN` on `FREE`/repeat `CLAIMED`), and `ttsched_signal_ready(k)` transitions `CLAIMED -> FREE` on success (any repeat `signal_ready(k)` after `FREE(k)` returns `ESTALE`). Repeated TtSlots for `period < H` share one ordinal stream (`0..9`); `< 1`-period delay, `CLOCK_REALTIME` steps, and `0xFFFFFFFF → 0` wrap remain consistent. |
 | Fan-out preflight | On a Source with multiple edges, contaminate `n_tasks` and corrupt a later edge (`dst_idx`, `bit_idx`, upper bits/membership of `required_mask`, `trigger_mode`, `execution_model`, duplicate destination, `num_out_edges` overflow, or L1 Successor `pending >= 1` → `EOVERFLOW`), then call `signal_ready`. Require `-1` with exact `errno` (`EINVAL`/`EOVERFLOW`/`ESTALE`/`EALREADY`) and 0 changes across the complete fan-out before the first CAS. For a valid fan-out, the first CBS wake occurs only after all CAS operations finish. On a Source crash failpoint after the first CAS, Phase 0 records the chain run as failed/partial-state observation (cooperative-only; recovery is Phase 2). |
 | Payload visibility/retention | *(PoC application precondition diagnostic `BM-DD-P0-04`, separated from system `AC-DD-P0-01`)* Verify with a minimum 2-slot PoC that Producer publish-before-signal and Consumer read-after-`wait_data(token)` match without overwrite; payload location, acknowledgement, and byte integrity are application contracts not owned by TIMPANI. |
 | Concurrency and drain/Lost Wakeup | Verify that the 64-bit `ready_state` CAS is lock-free on the target, the final predecessor CAS atomically resets the mask and increments the sequence, and concurrent predecessor contention produces 1 dispatch in cooperative execution. Normal `WRITER_PENDING=1` drain completes in-flight commit+wake via `pipeline_commit_alive()` (`0` Lost Wakeup) and synchronizes cleanly with `DDR-011` `tt_handover_gate`. `pipeline_commit_enter()` failure rollback wakes drain waiters; failed `tm_pipeline_commit_enter()` performs 0 caller releases. Verify `min(5 ms, H/4)` deferral and 50 ms shutdown Safe Abandonment. |
-| Cycle identity and FIFO consumption | With active token `k`, valid partial completion A records bit A without advancing ready sequence, dispatch, or wake. Duplicate `(A,k)` returns `EALREADY`; `A(k+1)`/`B(k+1)` return `ESTALE`; rejected calls leave fan-out unchanged. Attachment while SHM is unpublished (`g_attached_before_publish=1`) or pre-activation (`dispatch_counter == 0 && ready_state == 0`) consumes token `0` via FIFO; active-generation late attach (`dispatch_counter > 0 || ready_state != 0`, or Source `HAS_TOKEN != 0`) returns `ENOTSUP` with 0 replay and unchanged state. `cur - cursor > 1` is classified as a Phase 0 precondition violation/fail-stop diagnostic. |
-| Wake contract | Treat only an increment of `dispatch_counter` as an execution wake. A control wake accompanying publication/shutdown/generation change returns `ESTALE`. A spurious wakeup or 5 ms `ETIMEDOUT` with unchanged state and generation safely waits again with 0 executions and without non-RT remapping. Inject invalidation after snapshot validation and before the syscall, suppress the uncounted control wake, and require timeout revalidation to return `ESTALE`. Modulo comparison at the `0x7fffffff` boundary has no duplication or loss. |
+| Cycle identity and FIFO consumption | With active token `k`, valid partial completion A records bit A without advancing ready sequence, dispatch, or wake. Separately verify: completed Source A repeat `signal_ready(k)` (after `CLAIMED(k) -> FREE(k)`) returns `ESTALE`; duplicate `release_source(k)` and active duplicate predecessor bit (while caller holds valid state) return `EALREADY`; `A(k+1)`/`B(k+1)` return `ESTALE`; rejected calls leave fan-out unchanged. Attachment while SHM is unpublished (`g_attached_before_publish=1`) or pre-activation (`dispatch_counter == 0 && ready_state == 0`) consumes token `0` via FIFO; active-generation late attach (`dispatch_counter > 0 || ready_state != 0`, or Source `HAS_TOKEN != 0`) returns `ENOTSUP` across all four Pipeline APIs before acquiring `publication_guard` (`0` guard entry, `0` replay, unchanged state), including external-adapter target-Source admission in `release_source()` and full `g_late_attach` reset on valid `ttsched_init()`. In `wait_data()`, verify boundary cases `(cur=1, cursor=0) -> 0`, `(cur=2, cursor=0) -> EOVERFLOW`, `(cur=0, cursor=0xFFFFFFFF) -> 0xFFFFFFFF`, and `(cur=1, cursor=0xFFFFFFFF) -> EOVERFLOW` with cursor/output/SHM unchanged on `EOVERFLOW`. |
+| Wake contract | Treat only a stable-generation increment of `dispatch_counter` as an execution wake. An invalidated-old-generation control kick (`magic=0` under `tt_handover_gate = 1` or post-stop hold, then `dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)`) exits untimed `FUTEX_WAIT` via `EAGAIN` or wake and returns `ESTALE` (`0` jobs consumed, `0` `SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatches under `tt_handover_gate = 1`), and new-generation publication resets `dispatch_counter = 0`. A spurious wakeup with unchanged state and generation safely waits again with `0` executions and without non-RT remapping. Idle L1 wait for `>= 50 ms` incurs `0` timeout wakes/TT enqueues/kicks. Modulo comparison at the `0x7fffffff` boundary has no duplication or loss. |
 | L1 gate | On `Phase0RtPort::fire()`, always update `next_tt_start` first; before `ALL` or when `pending ready == false`, omit `update_current_slot()`, `dispatch_counter++`, and `FUTEX_WAKE` (no `SLOT_NONE` overwrite, 0 Runnable transitions/BPF kicks). Release the guard once only after `tm_pipeline_commit_enter()` succeeds; failed acquisition performs 0 caller releases. When ready is present before the slot, dispatch once; a second L1 `signal_ready()` while `pending == 1` returns `EOVERFLOW`. |
 | L2 gate | Immediately after the packed `ALL` CAS, increment `dispatch_counter` by 1 and perform 1 futex wake; actual CPU execution may be delayed by CBS budget/Gap. Same-Task mixing of `008` `ttsched_evt_wait()` and `009` `ttsched_wait_data()` is prohibited in Phase 0. |
 | CBS BPF boundary | Under TT active or runtime budget exhaustion (throttled state; `budget_us > 0 && period_us > 0` per PR `#75`), the CBS Task is not dispatched immediately, its release is retained, and execution resumes after promotion (recording PR `#75` `BUDGET_EXCEED`-only L2 fault reporting, `SCX_OPS_ENQ_LAST`/replenisher prerequisites, and `CBS_ACT_TOL_US = 50 µs` `JOB_FLAG_CARRYOVER`). |

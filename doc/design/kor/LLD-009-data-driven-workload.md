@@ -59,7 +59,6 @@ layout 전체를 바이트 단위로 그대로 보존한다: 기존 헤더와
 #define TIMPANI_PUB_DRAIN_TIMEOUT_US  5000U /* 정상 게시/갱신 drain 상한: effective_pub_drain_timeout_us(H) = min(5 ms, H/4) */
 #define TIMPANI_PUB_MAX_DEFERS        2U    /* Phase 1+ 연속 drain 타임아웃 이연 상한 */
 #define TIMPANI_PUB_SHUTDOWN_DRAIN_MS 50U   /* 종료/교체 강제 무효화(Safe Abandonment) 상한 */
-#define TIMPANI_DATA_WAIT_RECHECK_US  5000U /* shutdown/control wake 누락 후 주기 재검증 */
 
 #define TIMPANI_TRIG_ALL 0U /* Phase 0 유일한 유효 trigger */
 #define TIMPANI_TRIG_ANY 1U /* Phase 1 이후 확장 예약값; Phase 0 게시 금지 */
@@ -197,12 +196,12 @@ live SHM object는 수명 동안 고정 크기다. `Timpani-N`은 full-layout ma
 ### 3.1 SHM 매핑, 배포 권한 모델 및 공개 API 계약
 
 - 기존 공개 API는 유지한다: `void ttsched_init(void)` 시그니처와 기존 TT 경로용 `O_RDONLY` fallback을 보존하고 `ttsched_wait_next_period()`의 시그니처와 의미를 바꾸지 않는다(단, `ttsched_wait_next_period()` 내부의 재매핑/종료 `munmap` 크기는 고정 구조체 크기 대신 `g_shm_map_size`를 사용하고 `g_shm_mapping = {NULL, 0}`을 함께 갱신해 legacy mapping과 스레드 destructor의 double-`munmap`을 방지한다).
-- `void ttsched_init(void)` 시작 시 기존 `g_shm_mapping.addr != NULL`이면 `munmap(g_shm_mapping.addr, g_shm_mapping.size)`를 수행한 뒤 **전체 TLS 캐시를 일괄 리셋**한다(`g_shm`, `g_shm_mapping`, `g_shm_map_size`, `g_shm_pipeline_capable`, `g_has_releases`, `g_shm_writable`, `g_shm_instance_id`, `g_shm_generation`, `g_task_idx`, `g_last_dispatch_counter`, `g_dispatch_counter_synced`, `g_attached_before_publish`, `g_shm_init_errno`). 이후 비RT 경로에서 `shm_open()` → `fstat()`로 실제 객체 크기를 1회 확인한다. `st_size < TIMPANI_TTSCHED_TASKS_ONLY_SIZE`(`784B`)이면 `close(fd); g_shm_init_errno = EINVAL; errno = EINVAL; return;`으로 실패를 기록한다(`g_shm_mapping.addr == NULL` 보장). 그 외에는 `min(st_size, sizeof(struct timpani_ttsched_shm))` 크기로 `mmap()`하고 **`mmap()` 직후 SHM 파일 디스크립터를 즉시 `close()`** 한다. `st_size >= TIMPANI_TTSCHED_LEGACY_SIZE`(`1296B`)일 때만 `g_has_releases = 1`, `st_size >= sizeof(struct timpani_ttsched_shm)`(`3640B`)이고 extension ABI 검증 성공일 때만 `g_shm_pipeline_capable = 1`로 설정한다. 784B/1296B legacy mapping은 Pipeline extension에 접근하지 않는다.
+- `void ttsched_init(void)` 시작 시 기존 `g_shm_mapping.addr != NULL`이면 `munmap(g_shm_mapping.addr, g_shm_mapping.size)`를 수행한 뒤 **전체 TLS 캐시를 일괄 리셋**한다(`g_shm`, `g_shm_mapping`, `g_shm_map_size`, `g_shm_pipeline_capable`, `g_has_releases`, `g_shm_writable`, `g_shm_instance_id`, `g_shm_generation`, `g_task_idx`, `g_last_dispatch_counter`, `g_dispatch_counter_synced`, `g_attached_before_publish`, `g_late_attach`, `g_adapter_authorized`, `g_shm_init_errno`). 이후 비RT 경로에서 `shm_open()` → `fstat()`로 실제 객체 크기를 1회 확인한다. `st_size < TIMPANI_TTSCHED_TASKS_ONLY_SIZE`(`784B`)이면 `close(fd); g_shm_init_errno = EINVAL; errno = EINVAL; return;`으로 실패를 기록한다(`g_shm_mapping.addr == NULL` 보장). 그 외에는 `min(st_size, sizeof(struct timpani_ttsched_shm))` 크기로 `mmap()`하고 **`mmap()` 직후 SHM 파일 디스크립터를 즉시 `close()`** 한다. `st_size >= TIMPANI_TTSCHED_LEGACY_SIZE`(`1296B`)일 때만 `g_has_releases = 1`, `st_size >= sizeof(struct timpani_ttsched_shm)`(`3640B`)이고 extension ABI 검증 성공일 때만 `g_shm_pipeline_capable = 1`로 설정한다. 784B/1296B legacy mapping은 Pipeline extension에 접근하지 않는다.
 - Pipeline-capable `ttsched_init()`은 엄격한 Phase 0 attach admission을 적용한다:
-  - SHM이 아직 미게시(`magic != TIMP`, `version != 2U`, 또는 홀수/0 `generation`)이거나 자기 슬롯이 아직 없는 상태(`/proc` 선행 기동 순서)면 `g_shm_generation = 0U`, `g_last_dispatch_counter = 0U`, `g_dispatch_counter_synced = 0`, `g_late_attach = 0`, **`g_attached_before_publish = 1`**로 설정해 최초 유효 세대 진입 시 cursor `0`에서 시작한다.
-  - 이미 안정 게시된 SHM에서 자기 슬롯이 존재할 때는 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `(ready_state & TIMPANI_SOURCE_HAS_TOKEN) == 0`) 상태에서만 부착을 허용한다. 이미 활성 상태(`dispatch_counter > 0 || ready_state != 0`)이면 **`g_late_attach = 1`**을 기록해 Pipeline API가 **`ENOTSUP`**을 반환한다(Phase 0 활성 세대 late attach 미지원; chain-level resync는 Phase 1/2).
+  - SHM이 아직 미게시(`magic != TIMP`, `version != 2U`, 또는 홀수/0 `generation`)이거나 자기 슬롯이 아직 없는 상태(`/proc` 선행 기동 순서 또는 자체 SHM 슬롯이 없는 외부 L2 이벤트 어댑터)면 `g_shm_generation = 0U`, `g_last_dispatch_counter = 0U`, `g_dispatch_counter_synced = 0`, `g_late_attach = 0`, `g_adapter_authorized = 0`으로 초기화하고, SHM이 미게시였을 때만 **`g_attached_before_publish = 1`**(이미 안정 게시되어 있었으면 `0`)로 설정해 최초 유효 세대 진입 시 cursor `0`에서 시작하면서 late-attached 외부 어댑터도 대상 Source `HAS_TOKEN` 검증을 거치게 한다.
+  - 이미 안정 게시된 SHM에서 자기 슬롯이 존재할 때는 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `(ready_state & TIMPANI_SOURCE_HAS_TOKEN) == 0`) 상태에서만 부착을 허용한다. 이미 활성 상태(`dispatch_counter > 0 || ready_state != 0`)이면 **`g_late_attach = 1`**을 기록해 4개 Pipeline API 모두가 `publication_guard` 획득 전 `pipeline_api_precheck()`에서 **`ENOTSUP`**을 반환한다(Phase 0 활성 세대 late attach 미지원; chain-level resync는 Phase 1/2).
 - **스레드 종료 시 리소스 해제**: thread-local 매핑 상태(`g_shm`, `g_shm_map_size`)는 프로세스당 1회 `pthread_once`로 등록한 `pthread_key_create()` destructor에 연결해, 워커 스레드 종료 시 자동으로 `munmap(g_shm, g_shm_map_size)`를 수행함으로써 VMA/fd 누수를 차단한다.
-- RT 경로(`ttsched_release_source()`, `ttsched_signal_ready()`, `ttsched_wait_data()`, `ttsched_current_job_token()`)에서는 `shm_open`/`fstat`/`close`를 호출하지 않는다. 진입 가드에서 `!g_shm`이면 `errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP`, `!g_shm_pipeline_capable || g_late_attach`이면 `errno = ENOTSUP`을 즉시 반환한다. 이어서 순수 원자 로드와 `atomic_name_equals`로 `publication_guard`의 `WRITER_PENDING`, `shm->magic`, **`shm->version == TIMPANI_TTSCHED_VERSION (2U)`**(skew 시 1회 진단 로그 후 `ENOTSUP`), 짝수 `generation`, `pipeline_header.{magic, abi_version, abi_size, instance_id}`를 검증한다.
+- RT 경로(`ttsched_release_source()`, `ttsched_signal_ready()`, `ttsched_wait_data()`, `ttsched_current_job_token()`)에서는 `shm_open`/`fstat`/`close`를 호출하지 않는다. 4개 API 모두 `publication_guard` 획득 전에 공통 **`pipeline_api_precheck(requires_write)`** 헬퍼를 호출해 `!g_shm`이면 `errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP`, `!g_shm_pipeline_capable || g_late_attach`이면 `errno = ENOTSUP`, `requires_write && !g_shm_writable`이면 `errno = EACCES`를 guard 진입 `0`회·상태 불변으로 즉시 반환한다. 또한 `ttsched_release_source()`는 외부 어댑터 최초 authorization 시 대상 Source `HAS_TOKEN`과 `g_attached_before_publish`를 확인해 이미 활성 세대인 대상이면 `ENOTSUP`으로 거절한다. 이어서 순수 원자 로드와 `atomic_name_equals`로 `publication_guard`의 `WRITER_PENDING`, `shm->magic`, **`shm->version == TIMPANI_TTSCHED_VERSION (2U)`**(skew 시 1회 진단 로그 후 `ENOTSUP`), 짝수 `generation`, `pipeline_header.{magic, abi_version, abi_size, instance_id}`를 검증한다.
 - 실패한 Pipeline 호출은 RT 경로에서 silently remap/reopen하거나 바인딩된 세대(`g_shm_generation != 0U`)와 다른 새 세대를 암묵 채택하지 않는다. `ESTALE`을 받은 caller는 비RT 제어 경로에서 `ttsched_init()`을 재호출해 `g_shm_map_size`로 `munmap()`하고 전체 TLS를 리셋한 뒤 `/timpani_ttsched`를 다시 연다.
 - **읽기 전용(`O_RDONLY`) vs 쓰기(`O_RDWR`) 권한 및 배포 모델**:
   - Pipeline Source(`num_out_edges > 0`), L2 Source 이벤트 어댑터/시험 생성기 및 중계 Successor는 `O_RDWR` + `PROT_READ|PROT_WRITE`로 매핑하며, 쓰기 권한이 없으면 `g_shm_writable = 0`으로 `O_RDONLY` fallback한다.
@@ -219,7 +218,7 @@ live SHM object는 수명 동안 고정 크기다. `Timpani-N`은 full-layout ma
   int ttsched_wait_data(uint32_t *job_token);         /* Successor 읽기 전용 seqlock FIFO 대기 (O_RDONLY 가능, late attach ENOTSUP) */
   int ttsched_signal_ready(uint32_t job_token);       /* 완료 commit + Source CLAIMED->FREE + L1 EOVERFLOW 검사 (O_RDWR 필수) */
   ```
-- 신규 API는 실패 시 `-1`과 `errno`를 반환한다: `EACCES`(`release_source`/`current_job_token`/`signal_ready` 쓰기 권한 없음), `ENOTSUP`(784B/1296B legacy mapping, `shm->version != 2U` skew, 미지원 Pipeline ABI version, Phase 0 활성 세대 late attach), `EINVAL`(NULL/잘못된 인자, `< 784B` 초기화 실패, extension magic/ABI size, 호출자 이름·슬롯 신원 불일치, Source-role/L1 `release_source` 오호출 또는 outgoing-edge metadata 오류), `ESTALE`(`magic=0`/`WRITER_PENDING`/`instance_id` 변경, 제어 wake, 바인딩 세대 불일치, 역행·불연속 Source token 또는 Successor 비활성 job token), `EALREADY`(중복 Source release token 또는 이미 commit된 선행 비트), `EAGAIN`(commit contention, Source 미발행·중복 claim, 미소비/진행 중 Source release), `EOVERFLOW`(L1 Successor 대상 `signal_ready()` preflight에서 이미 `pending >= 1`), `ENOENT`(대상/호출자 Task 슬롯 미존재).
+- 신규 API는 실패 시 `-1`과 `errno`를 반환한다: `EACCES`(`release_source`/`current_job_token`/`signal_ready` 쓰기 권한 없음), `ENOTSUP`(784B/1296B legacy mapping, `shm->version != 2U` skew, 미지원 Pipeline ABI version, Phase 0 활성 세대 late attach), `EINVAL`(NULL/잘못된 인자, `< 784B` 초기화 실패, extension magic/ABI size, 호출자 이름·슬롯 신원 불일치, Source-role/L1 `release_source` 오호출 또는 outgoing-edge metadata 오류), `ESTALE`(`magic=0`/`WRITER_PENDING`/`instance_id` 변경, 제어 wake, 바인딩 세대 불일치, 역행·불연속 Source token, `CLAIMED(k) -> FREE(k)` 완료 이후의 반복 Source `signal_ready(k)`, 또는 Successor 비활성 job token), `EALREADY`(중복 `release_source(k)` 또는 호출자가 유효 상태를 유지한 채 발생하는 활성 중복 선행 비트), `EAGAIN`(commit contention, Source 미발행·중복 claim, 미소비/진행 중 Source release), `EOVERFLOW`(L1 Successor 대상 `signal_ready()` preflight에서 이미 `pending >= 1`, 또는 `wait_data()` cursor/출력 갱신 전 `(uint32_t)(cur - token) > 1U` backlog), `ENOENT`(대상/호출자 Task 슬롯 미존재).
 - **Sink 태스크의 `ttsched_signal_ready()` 호출 규약**: `num_out_edges == 0`인 Sink 태스크가 완료 직후 관행적으로 `ttsched_signal_ready(job_token)`를 호출할 경우, 쓰기 권한·SHM ABI/세대·`n_tasks`·자기 슬롯 신원(`atomic_name_equals(tasks[g_task_idx].name, g_my_name)`)을 정상 검증한 뒤 outgoing-edge 변경 없이 `0`(안전한 no-op)을 반환한다. 단, `O_RDONLY` 매핑 Sink는 `signal_ready()`를 호출하지 않으며 호출 시 `EACCES`를 반환한다.
 - `ttsched_signal_ready()`는 첫 `ready_state` 변경 전에 제한된 stack plan에 전체 outgoing-edge 목록을 snapshot·검증한다. 검증 대상은 `n_tasks`, `num_out_edges`, `dst_slot_idx`, self/중복 destination, `bit_idx`, `required_mask` 하위 16비트 유효성 및 소속, `trigger_mode`, `execution_model`, 각 destination의 token/중복 bit 상태다. 어느 edge에서라도 실패하면 predecessor mask, dispatch counter, futex wake가 하나도 바뀌지 않은 채 `-1`을 반환하며, CBS dispatch counter와 wake는 모든 edge CAS가 끝나거나 동시 동일 호출에 의해 완료된 뒤에만 수행한다.
 - **공통 `job_token` 도메인 및 호출 시점 규약**: Phase 0에서 `job_token`은 현재 `ready_sequence`에 대응하는 32비트 논리 activation ordinal이며 timestamp나 Task-local 호출 횟수가 아니다. L1 Source는 `Timer Master`가 `start()` 시점에 모든 CPU 스레드가 공유하는 단일 `base_cycle_start`를 확정한 뒤 Source별 파이프라인 주기 단위 activation ordinal `k`(`0, 1, 2, ...`, 슬롯 발화마다 `+1`)를 stamp하고, L2 CBS Source는 `O_RDWR`(`timpani-pub`) 권한의 이벤트 어댑터/시험 생성기가 `ttsched_release_source(task_name, k)`(`required_mask == 0 && num_out_edges > 0 && execution_model == TIMPANI_EXEC_CBS` 검증)로 `k`를 stamp한 뒤 기존 이벤트 경로로 Task를 깨운다. 같은 고정 주기 `H` Pipeline의 L1/L2 Source는 **활성화 직후** `ttsched_current_job_token(&token)`을 1회 호출해 이 release snapshot을 읽고 처리 완료 후 `ttsched_signal_ready(token)`에 전달한다(`wake_delay < Source_period` 전제). `origin_epoch_ns`, `hyperperiod_us`, `CLOCK_REALTIME` 또는 앱-local counter로 token을 다시 계산해서는 안 되며, release 표식이 없는 상태에서 `current_job_token()`을 호출하면 상태 변경 없이 `EAGAIN`을 반환한다. Successor는 `ttsched_wait_data(&token)`이 FIFO 순차로 반환한 `token`을 그대로 다음 단계 `ttsched_signal_ready(token)`에 전달한다. Harmonic 주기-token 매핑은 Phase 1에서 정의한다.
@@ -261,6 +260,7 @@ static void ttsched_tls_key_init(void)
 static __thread volatile struct timpani_ttsched_shm* g_shm = NULL;
 static __thread struct ttsched_tls_mapping g_shm_mapping = { NULL, 0 };
 static __thread size_t   g_shm_map_size = 0;
+static __thread int      g_has_releases = 0;
 static __thread int      g_shm_pipeline_capable = 0;
 static __thread int      g_shm_writable = 0;
 static __thread uint64_t g_shm_instance_id = 0;
@@ -272,27 +272,36 @@ static __thread uint32_t g_last_dispatch_counter = 0;
 static __thread int      g_dispatch_counter_synced = 0;
 static __thread int      g_attached_before_publish = 0;
 static __thread int      g_late_attach = 0;
+static __thread int      g_adapter_authorized = 0;
 static __thread int      g_shm_init_errno = 0;
 
 /* 참고: void ttsched_init(void)는 시작 시 기존 g_shm_mapping.addr != NULL이면
  * munmap(g_shm_mapping.addr, g_shm_mapping.size) 후 전체 TLS(g_shm,
- * g_shm_mapping, g_shm_map_size, g_shm_pipeline_capable, g_shm_writable,
- * g_shm_instance_id, g_shm_generation, g_task_idx, g_last_dispatch_counter,
- * g_dispatch_counter_synced, g_attached_before_publish, g_shm_init_errno)를
- * 일괄 리셋한다. 비RT 경로에서 shm_open() -> fstat()로 크기를 1회 검증해
- * st_size < TIMPANI_TTSCHED_PREFIX_SIZE이면 close(fd); g_shm_init_errno =
- * EINVAL; errno = EINVAL; return;(g_shm_mapping.addr == NULL 보장 ->
- * double-munmap 방지). 성공 시 mmap() 직후 fd를 즉시 close()하고
+ * g_shm_mapping, g_shm_map_size, g_has_releases, g_shm_pipeline_capable,
+ * g_shm_writable, g_shm_instance_id, g_shm_generation, g_task_idx,
+ * g_last_dispatch_counter, g_dispatch_counter_synced,
+ * g_attached_before_publish, g_late_attach, g_adapter_authorized,
+ * g_shm_init_errno)를 일괄 리셋한다.
+ * 비RT 경로에서 shm_open() -> fstat()로 크기를 1회 검증해
+ * st_size < TIMPANI_TTSCHED_TASKS_ONLY_SIZE (784B)이면 close(fd);
+ * g_shm_init_errno = EINVAL; errno = EINVAL; return;(g_shm_mapping.addr == NULL
+ * 보장 -> double-munmap 방지). 그 외에는 min(st_size, sizeof(struct
+ * timpani_ttsched_shm))로 mmap() 직후 fd를 즉시 close()하고
  * pthread_once/pthread_setspecific로 스레드 종료 해제를 등록한다.
- * g_shm_map_size >= sizeof(struct timpani_ttsched_shm)이면
- * g_shm_pipeline_capable = 1로 설정하고:
- *  - pipeline_read_dispatch_snapshot() 성공(이미 안정 게시 + 슬롯 존재):
- *    g_shm_generation = gen; g_shm_instance_id = inst; g_task_idx = idx;
- *    g_last_dispatch_counter = cur; g_dispatch_counter_synced = 1;
- *    g_attached_before_publish = 0;
- *  - SHM 미게시(magic != TIMP, 홀수/0 generation) 또는 슬롯 부재(/proc 선행
- *    기동 순서): g_shm_generation = 0U; g_last_dispatch_counter = 0U;
+ * g_has_releases = (g_shm_map_size >= TIMPANI_TTSCHED_LEGACY_SIZE);
+ * g_shm_map_size >= sizeof(struct timpani_ttsched_shm) (3640B)이고 ABI 검증에
+ * 성공하면 g_shm_pipeline_capable = 1로 설정하고 Phase 0 admission을 적용한다:
+ *  - SHM 미게시(magic != TIMP, version != 2U, 또는 홀수/0 gen):
+ *    g_shm_generation = 0U; g_last_dispatch_counter = 0U;
  *    g_dispatch_counter_synced = 0; g_attached_before_publish = 1;
+ *    g_late_attach = 0; g_adapter_authorized = 0;
+ *  - 이미 안정 게시 + 자기 슬롯 존재: 미활성 상태(Successor: cur == 0 &&
+ *    ready_state == 0; Source: (ready_state & TIMPANI_SOURCE_HAS_TOKEN) == 0)
+ *    에서만 허용하며, 이미 활성이면 g_late_attach = 1을 설정해 4개 Pipeline
+ *    API가 guard 획득 전에 ENOTSUP을 반환하게 한다.
+ *  - 이미 안정 게시 + 자기 슬롯 부재(외부 L2 어댑터 또는 지연 /proc 등록):
+ *    g_attached_before_publish = 0 유지; release_source()가 최초 authorization
+ *    시 대상 Source HAS_TOKEN을 검증한다.
  * 기존 ttsched_wait_next_period()의 munmap 크기도 g_shm_map_size를 사용하고
  * g_shm_mapping = { NULL, 0 }을 함께 갱신한다. */
 
@@ -493,7 +502,25 @@ static inline void pipeline_commit_exit(
     }
 }
 
-/* 쓰기 경로(ttsched_signal_ready) 전용 commit guard 진입 (O_RDWR 필수) */
+/* 4개 Pipeline API 공통 진입 사전검사 (publication_guard 획득 전) */
+static inline int pipeline_api_precheck(int requires_write)
+{
+    if (!g_shm) {
+        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+        return -1;
+    }
+    if (!g_shm_pipeline_capable || g_late_attach) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    if (requires_write && !g_shm_writable) {
+        errno = EACCES;
+        return -1;
+    }
+    return 0;
+}
+
+/* 쓰기 경로(release_source, current_job_token, signal_ready) 전용 commit guard 진입 (O_RDWR 필수) */
 static inline int pipeline_commit_enter(
     const volatile struct timpani_ttsched_shm* shm,
     uint32_t* out_gen, uint64_t* out_inst)
@@ -556,18 +583,8 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
         errno = EINVAL;
         return -1;
     }
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(1) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable) {
-        errno = ENOTSUP;
-        return -1;
-    }
-    if (!g_shm_writable) {
-        errno = EACCES;
-        return -1;
-    }
 
     uint32_t gen = 0U;
     uint64_t inst = 0ULL;
@@ -615,6 +632,16 @@ int ttsched_release_source(const char* task_name, uint32_t job_token)
     /* R-01: 64비트 CAS FREE -> PUBLISHED(job_token); 중복/역행/미소비 거절 */
     uint64_t old_state = __atomic_load_n(
         (const uint64_t*)&src->ready_state, __ATOMIC_ACQUIRE);
+    /* 외부 어댑터 최초 authorization 시 활성 세대 late-attach 검증 (변경 전 거절) */
+    if (!g_adapter_authorized) {
+        if (!g_attached_before_publish && source_has_token(old_state)) {
+            g_late_attach = 1;
+            errno = ENOTSUP;
+            goto out;
+        }
+        g_adapter_authorized = 1;
+        g_attached_before_publish = 0;
+    }
     for (;;) {
         if (!source_has_token(old_state)) {
             if (old_state != 0ULL) {
@@ -670,18 +697,8 @@ int ttsched_current_job_token(uint32_t* job_token)
         errno = EINVAL;
         return -1;
     }
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(1) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable || g_late_attach) {
-        errno = ENOTSUP;
-        return -1;
-    }
-    if (!g_shm_writable) {
-        errno = EACCES; /* destructive CLAIMED CAS는 O_RDWR 필수 */
-        return -1;
-    }
 
     uint32_t gen = 0U;
     uint64_t inst = 0ULL;
@@ -842,14 +859,8 @@ int ttsched_wait_data(uint32_t* job_token)
         errno = EINVAL;
         return -1;
     }
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(0) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable || g_late_attach) {
-        errno = ENOTSUP;
-        return -1;
-    }
     if (!g_name_cached) {
         prctl(PR_GET_NAME, g_my_name, 0, 0, 0);
         g_name_cached = 1;
@@ -901,8 +912,12 @@ int ttsched_wait_data(uint32_t* job_token)
 
         if (counter_ahead(cur, g_last_dispatch_counter)) {
             uint32_t token = g_last_dispatch_counter;
-            /* R-02: cur - token > 1U는 Phase 0 pending<=1 전제 이탈/fail-stop 진단 대상
-             * (O_RDONLY 소비자 보호를 위해 SHM 쓰기 없음). */
+            uint32_t gap = (uint32_t)(cur - token);
+            /* R-02: cursor/출력 갱신 전에 Phase 0 pending > 1 backlog를 EOVERFLOW로 거절 */
+            if (gap > 1U) {
+                errno = EOVERFLOW;
+                return -1; /* cursor, *job_token, SHM 모두 불변 */
+            }
             g_last_dispatch_counter = token + 1U;
             *job_token = token;
             return 0;
@@ -910,19 +925,17 @@ int ttsched_wait_data(uint32_t* job_token)
 
         wait_gen = gen;
         has_waited = 1;
-        /* control wake는 magic=0/홀수 gen/WRITER_PENDING/gen 변경을 동반한다.
-         * FUTEX_WAIT 진입 전에 wake를 놓치면 ETIMEDOUT으로도 루프 상단에서
-         * 재검증하며, 상태 불변 spurious wake나 timeout은 실행 0회로 재대기한다. */
-        struct timespec recheck = {
-            .tv_sec = 0,
-            .tv_nsec = TIMPANI_DATA_WAIT_RECHECK_US * 1000,
-        };
+        /* 무-timeout FUTEX_WAIT로 L1 TT 대기자의 슬롯 외 주기 깨움/CBS 선점을 제거한다.
+         * 게시·handover·교체·종료는 항상 먼저 magic=0을 기록(tt_handover_gate = 1 또는
+         * post-stop hold 하)한 뒤 무효화된 구세대 제어 kick(dispatch_counter++ +
+         * FUTEX_WAKE(..., INT_MAX))을 수행한다: 진입 전 kick이면 EAGAIN, 진입 후 kick이면
+         * 즉시 wake되며 루프 상단에서 magic/version/gen/instance_id를 먼저 재검증해
+         * 실행 소비 없이 ESTALE을 반환한다. */
         long rc = syscall(
             SYS_futex,
             (uint32_t*)&g_shm->pipeline[idx].dispatch_counter,
-            FUTEX_WAIT, cur, &recheck, NULL, 0);
-        if (rc < 0 && errno != EAGAIN && errno != EINTR &&
-            errno != ETIMEDOUT) {
+            FUTEX_WAIT, cur, NULL, NULL, 0);
+        if (rc < 0 && errno != EAGAIN && errno != EINTR) {
             return -1;
         }
     }
@@ -932,18 +945,8 @@ int ttsched_signal_ready(uint32_t job_token)
 {
     uint32_t gen;
     uint64_t inst;
-    if (!g_shm) {
-        errno = (g_shm_init_errno != 0) ? g_shm_init_errno : ENOTSUP;
+    if (pipeline_api_precheck(1) != 0)
         return -1;
-    }
-    if (!g_shm_pipeline_capable) {
-        errno = ENOTSUP;
-        return -1;
-    }
-    if (!g_shm_writable) {
-        errno = EACCES;
-        return -1;
-    }
     if (pipeline_commit_enter(g_shm, &gen, &inst) != 0)
         return -1;
 
@@ -1161,8 +1164,8 @@ out:
 
 - **`ttsched_wait_data()` 소비자 규약 요약**:
   1. `publication_guard`에 쓰지 않는 **읽기 전용 seqlock**(`pipeline_read_dispatch_snapshot()`)으로 스냅샷 전후 `read_stable_pipeline_gen()`(짝수 `generation > 0`, `magic`, ABI, `instance_id`, `WRITER_PENDING == 0`) 일치와 16바이트 원자 이름 비교(`atomic_name_equals()`, `n_tasks` 선행 검증 포함)를 확인한다. 따라서 `O_RDONLY`(`PROT_READ`) 매핑에서도 `SIGSEGV`나 C11 데이터 경합 없이 동작하며 소비자 크래시(`SIGKILL`)가 `publication_guard`를 영구 점유하지 않는다.
-  2. `ttsched_init()`은 SHM이 아직 미게시이거나 슬롯이 없는 정상 기동 경로(`/proc` 탐색 선행)에서 `g_attached_before_publish = 1`을 기록해 최초 유효 세대 진입 시 cursor `0`으로 token `0`을 보존하고, 이미 안정 게시된 SHM의 `cur = N > 0` 시점 attach에서는 `g_last_dispatch_counter = N`을 스냅샷해 `0..N-1`을 replay하지 않는다. `counter_ahead(cur, g_last_dispatch_counter)`가 참일 때 `current - 1U`로 점프하지 않고 **FIFO 순차 소비(`token = g_last_dispatch_counter; g_last_dispatch_counter = token + 1U; *job_token = token`)** 를 수행해 하류 `ready_sequence`와의 영구 `ESTALE` 교착을 방지한다. `cur - token > 1U`이면 Phase 0 정상 수용 조건(`pending <= 1`) 이탈로 관측·경고한다. 재시작/복구 시 하류 재동기화 및 payload 복원은 Phase 2(`REQ-DD-014`) 범위다.
-  3. progress가 없으면 무한 대기 대신 `PROT_READ` 모드에서 `FUTEX_WAIT(&dispatch_counter, cur, &recheck)`를 사용하고, `recheck`는 `TIMPANI_DATA_WAIT_RECHECK_US`로 만든 `timespec`이다. `0`, `EAGAIN`, `EINTR`, `ETIMEDOUT` 반환 후 loop 상단에서 snapshot·세대를 다시 평가한다. validation 직후 futex 진입 전에 무효화와 카운터 미증가 wake가 발생해 신호를 놓치더라도 재검증 timeout 이내에 control 변경을 탐지해 `ESTALE`을 반환한다. 세대·유효성이 불변인 timeout 또는 spurious wake는 실행 0회로 안전하게 다시 대기한다.
+  2. `ttsched_init()`은 SHM이 아직 미게시인 정상 기동 경로에서 `g_attached_before_publish = 1`을 기록해 최초 유효 세대 진입 시 cursor `0`으로 token `0`을 보존한다. 이미 안정 게시된 SHM에서는 미활성 상태(`cur == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`)만 허용하며, 이미 활성화된 세대에 부착하면 `g_late_attach = 1`을 기록해 4개 Pipeline API 모두 `publication_guard` 획득 전에 `ENOTSUP`을 반환한다. `counter_ahead(cur, g_last_dispatch_counter)`가 참일 때 `wait_data()`는 먼저 `uint32_t gap = (uint32_t)(cur - token); if (gap > 1U)`를 확인해 `g_last_dispatch_counter`, `*job_token`, SHM을 변경하지 않고 `-1` / `errno = EOVERFLOW`로 거절한다. 그 외에는 **FIFO 순차 소비(`token = g_last_dispatch_counter; g_last_dispatch_counter = token + 1U; *job_token = token`)** 를 수행해 하류 `ready_sequence`와의 영구 `ESTALE` 교착을 방지한다. 재시작/복구 시 체인 단위 late-attach 재동기화 및 payload 복원은 Phase 1/2(`REQ-DD-014`) 범위다.
+  3. progress가 없으면 `PROT_READ` 모드에서 무-timeout `FUTEX_WAIT(&dispatch_counter, cur, NULL, NULL, 0)`으로 대기하여 유휴 L1 TT 대기자의 슬롯 외 주기 깨움 및 `SCX_KICK_PREEMPT` CBS 선점(`timpani.bpf.c`)을 `0`으로 유지한다. 모든 게시·handover·교체·종료는 먼저 `magic = 0` / `pipeline_header.magic = 0`을 기록(handover/게시는 `tt_handover_gate = 1` 하에서, 종료는 hold/stop 경계 이후)한 뒤 **무효화된 구세대 제어 kick**(`__atomic_add_fetch(&pipeline[i].dispatch_counter, 1U, __ATOMIC_RELEASE)` + `FUTEX_WAKE(..., INT_MAX)`)을 수행한다. 진입 전 kick이면 `EAGAIN`, 진입 후 kick이면 즉시 깨어나며, `0`·`EAGAIN`·`EINTR` 이후 루프 상단에서 counter 해석 전에 `magic`/`version`/`generation`/`instance_id`를 먼저 재검증해 `ESTALE`을 반환한다(`tt_handover_gate = 1` 하에서 job 소비 `0`·`SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatch `0`). 세대·유효성이 불변인 spurious wake는 실행 `0`회로 안전하게 다시 대기한다. *(제어 전이 기록 없는 소유자 급사 복구는 Phase 2 범위이며, 별도 `wake_epoch` 필드는 `OI-DD-02` 재승인이 필요한 ABI 확장 대안으로 보류한다.)*
   4. L2 CBS Task는 `ttsched_signal_ready()`의 `pipeline_commit_enter()` guard 안에서 packed `ready_state` CAS와 `dispatch_counter` 증가·futex wake를 수행한다(정상 `WRITER_PENDING=1` drain 중에는 `pipeline_commit_alive()`로 commit+wake 완결). L1 TT Task는 `Timer Master`가 내부 경량 guard(`tm_pipeline_commit_enter()`)로 `ready_sequence > dispatch_counter`를 확인하고 허용 slot에서 `update_current_slot()`·`dispatch_counter` 1 증가·`FUTEX_WAKE`를 수행한다.
 
 `signal_ready`의 성공은 전체 outgoing-edge 목록이 preflight를 통과하고 전달 token이 모든 destination과 일치했으며, 각 선행 비트가 이 호출에서 commit됐거나 동일 동시 호출에 의해 먼저 완료됐음을 뜻한다. CAS 재시도 중 같은 bit가 이미 설정되었거나 destination sequence가 앞선 경우 해당 edge는 수렴 완료로 처리한다. `pipeline_commit_enter()`의 모든 실패 롤백 분기는 `pipeline_commit_exit()`를 호출해 drain 대기 중인 게시자의 Lost Wakeup을 방지한다. publication guard가 정적 metadata·generation을 유지하고 edge별 CAS가 선행 경쟁을 보호한다. 모든 정적/preflight 실패는 첫 CAS 이전에 mutation-free이며, 모든 edge CAS가 끝나기 전에는 CBS `dispatch_counter`나 futex wake가 바뀌지 않는다.
@@ -1267,11 +1270,23 @@ out:
    `struct timpani_pipeline_header`를 통째로 복사 대입하면 `WRITER_PENDING` 비트가 유효화 완료 전에 `0`으로 덮여 reader가 미완성 테이블에 진입할 수 있으므로, 반드시 아래 **필드별 `__atomic_store_n(..., __ATOMIC_RELEASE)`** 순서를 준수한다.
 
    ```c
-   /* active_count == 0 확인 완료 및 TIMPANI_PUB_WRITER_PENDING 유지 상태 */
+   /* active_count == 0 확인 완료, (handover/갱신 시) tt_handover_gate == 1,
+    * 및 TIMPANI_PUB_WRITER_PENDING 유지 상태 */
    __atomic_store_n(&shm->magic, 0U, __ATOMIC_RELEASE);
    __atomic_store_n(&shm->pipeline_header.magic, 0U, __ATOMIC_RELEASE);
    __atomic_store_n(&shm->version, TIMPANI_TTSCHED_VERSION, __ATOMIC_RELEASE);
    __atomic_store_n(&shm->generation, odd_gen, __ATOMIC_RELEASE);
+
+   /* 무효화된 구세대 제어 kick: 주기 L1 timeout 없이 snapshot-to-FUTEX_WAIT 경합 해소;
+    * tt_handover_gate = 1 하에서 깨어난 L1 대기자는 DSQ_TT_HELD_BASE에 보류된다. */
+   for (uint32_t i = 0; i < TIMPANI_MAX_TASKS; i++) {
+       __atomic_add_fetch((uint32_t*)&shm->pipeline[i].dispatch_counter, 1U,
+                          __ATOMIC_RELEASE);
+       syscall(SYS_futex, (uint32_t*)&shm->pipeline[i].dispatch_counter,
+               FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+       syscall(SYS_futex, (uint32_t*)&shm->tasks[i].counter,
+               FUTEX_WAKE, INT_MAX, NULL, NULL, 0);
+   }
 
    /* tasks[](이름은 atomic_name_store), n_tasks, pipeline[] 갱신 (ready_state=0, dispatch_counter=0) */
    write_tasks_and_pipeline_slots(shm, candidate);
@@ -1300,15 +1315,15 @@ out:
 
 7. **종료/교체 시 강제 무효화 절차 (Safe Abandonment)**:
    데몬 종료·SHM 객체 교체·기동 시 잔존 SHM 정리 경로에서 `TIMPANI_PUB_SHUTDOWN_DRAIN_MS` (`50 ms`)가 경과해도 `active_count > 0`(예: writer 프로세스가 `pipeline_commit_enter`와 `exit` 사이에서 `SIGKILL` 종료)이면 잔여 `active_count`를 경고 로그로 남긴 뒤 다음 순서로 강제 무효화한다:
-   1. `TIMPANI_PUB_WRITER_PENDING`을 **유지**한 채 `shm->magic = 0`과 `shm->pipeline_header.magic = 0`(`__ATOMIC_RELEASE`)을 기록한다.
-   2. 구 SHM 객체에 `ftruncate()`나 `pipeline[]` in-place 덮어쓰기를 **절대 수행하지 않는다**(생존 reader의 `SIGBUS` 및 상태 손상 차단).
-   3. 대기 중인 TT·Pipeline 소비자를 모두 깨우기 위해 모든 슬롯(`for (uint32_t i = 0; i < TIMPANI_MAX_TASKS; i++)`)에 대해 `tasks[i].counter`와 `pipeline[i].dispatch_counter` **양쪽 모두** 카운터 미증가 상태로 `FUTEX_WAKE(..., INT_MAX)`를 호출한 뒤, `shm_unlink(TIMPANI_TTSCHED_NAME)`으로 이름 공간만 회수한다. 교체·재기동 시에는 `O_CREAT | O_EXCL`로 새 inode와 새 `instance_id`를 가진 전체 크기 SHM 객체를 생성한다.
+   1. 스케줄러 hold/stop 경계(교체/handover 시 `tt_handover_gate = 1`, 데몬 종료 시 스케줄러 stop/hold)를 먼저 확정한 뒤, `TIMPANI_PUB_WRITER_PENDING`을 **유지**한 채 `shm->magic = 0`과 `shm->pipeline_header.magic = 0`(`__ATOMIC_RELEASE`)을 기록한다.
+   2. 구 SHM 객체에 `ftruncate()`나 `pipeline[]` 메타데이터 in-place 덮어쓰기를 **절대 수행하지 않는다**(생존 reader의 `SIGBUS` 및 상태 손상 차단).
+   3. 모든 슬롯(`for (uint32_t i = 0; i < TIMPANI_MAX_TASKS; i++)`)에 대해 **무효화된 구세대 제어 kick**을 수행한다: `pipeline[i].dispatch_counter`를 `1U` 원자 release-증가(wake-only kick; `magic == 0`이 안정 상태 재검증에서 먼저 실패하므로 실행으로 해석되지 않음)한 뒤 `pipeline[i].dispatch_counter`와 `tasks[i].counter` **양쪽 모두** `FUTEX_WAKE(..., INT_MAX)`를 호출하고, 이어서 `shm_unlink(TIMPANI_TTSCHED_NAME)`으로 이름 공간만 회수한다. 교체·재기동 시에는 `O_CREAT | O_EXCL`로 새 inode, 새 `instance_id`, `dispatch_counter = 0`을 가진 전체 크기 SHM 객체를 생성한다. *(무효화된 구세대의 제어 증가는 엄격히 wake-only kick이며, 안정 세대에서 `dispatch_counter`는 기존과 동일하게 정확한 실행 허가 순번이다.)*
 
    Safe Abandonment는 active writer를 원자적으로 취소하거나 실행 중인 스레드를 중단시키는 연산이 아니다. 구 mapping에 이미 진입한 writer가 50 ms 초과 후 resume될 수 있으므로, writer는 각 destination CAS와 각 wake 직전에 `pipeline_commit_alive()`(`shm->magic`, `pipeline_header.magic`, `generation`, `instance_id` 확인)로 무효화를 재확인하고 탐지되면 `pipeline_commit_exit()` 후 `ESTALE`로 중단한다. 마지막 재확인과 이후 CAS/wake 사이의 짧은 race까지 제거하는 cancellation guarantee는 Phase 0에 없다.
 
-   invalidation+unlink 이후의 late CAS/wake는 **새 SHM object로 전달될 수 없으며**, 구 object를 보유한 consumer도 wake 후 stable-state 재검증에서 `magic=0`/`instance_id` 불일치를 보고 `ESTALE`를 반환한다. 따라서 Phase 0 보장은 "구 mapping의 연산이 무조건 취소됨"이 아니라 "구 object가 재사용되지 않고 late operation이 active generation 실행으로 소비되지 않음"이다. 무효화 전에 `ttsched_wait_data()`가 token을 반환받아 이미 실행 중인 Job은 Safe Abandonment가 취소하지 않는다. 정상 운영 중 publisher 종료/교체 없이 writer가 멈춘 active-count 누수는 자동 Safe Abandonment trigger가 아니며 전제 이탈/Phase 2 recovery 대상이다.
+   invalidation+unlink 이후의 late CAS/wake는 **새 SHM object로 전달될 수 없으며**, 구 object를 보유한 consumer도 wake 후 stable-state 재검증에서 `magic=0`/`instance_id` 불일치를 보고 `ESTALE`를 반환한다. 따라서 Phase 0 보장은 "구 mapping의 연산이 무조건 취소됨"이 아니라 "구 object가 재사용되지 않고 late operation이 active generation 실행으로 소비되지 않음"이다. 무효화 전에 `ttsched_wait_data()`가 token을 반환받아 이미 실행 중인 Job은 Safe Abandonment가 취소하지 않는다. 정상 운영 중 publisher 종료/교체 없이 writer가 멈춘 active-count 누수나 제어 전이를 기록하지 못한 소유자 급사는 Phase 0 자동 timeout/Safe Abandonment trigger가 아니며 전제 이탈/Phase 2 recovery 대상이다.
 
-게시 자체는 `ready_state`나 `dispatch_counter`를 증가시키지 않는다. Source release stamp는 게시가 아니라 실제 L1/L2 release 경로에서만 수행한다. 이 순서는 Phase 0의 최초 게시·종료/무효화에서도 `pipeline_commit_enter()`와 읽기 전용 seqlock이 미완성 상태를 관측하는 동시 구간을 제거한다. Phase 1의 Pipeline 포함 정상 런타임 갱신은 동일 guard와 `TIMPANI_PUB_DRAIN_TIMEOUT_US` / `TIMPANI_PUB_MAX_DEFERS`를 경계별 커밋에 재사용하며, Phase 2는 publish 실패·rollback·재시작 시 잔여 상태 초기화 정책을 추가한다.
+안정 운영 중 게시 자체는 실행 dispatch를 발행하지 않는다(신규 게시 세대의 `dispatch_counter`는 항상 `0`에서 시작하며, wake-only 제어 증가는 이미 `magic=0`으로 무효화된 구세대에서 리셋·unlink 직전에만 발생한다). Source release stamp는 게시가 아니라 실제 L1/L2 release 경로에서만 수행한다. 이 순서는 Phase 0의 최초 게시·종료/무효화에서도 `pipeline_commit_enter()`와 읽기 전용 seqlock이 미완성 상태를 관측하는 동시 구간을 제거한다. Phase 1의 Pipeline 포함 정상 런타임 갱신은 동일 guard와 `TIMPANI_PUB_DRAIN_TIMEOUT_US` / `TIMPANI_PUB_MAX_DEFERS`를 경계별 커밋에 재사용하며, Phase 2는 publish 실패·rollback·재시작 시 잔여 상태 초기화 정책을 추가한다.
 
 ### 4.3 RT TT/CBS 실행 어댑터
 
@@ -1363,9 +1378,9 @@ out:
   - **`pending == false`이면** dispatch 없이 1회 해제하고, **guard 획득 실패 시** dispatch 없이 `pipeline_commit_exit(shm_)`를 호출하지 않는다. 어느 경우에도 `SLOT_NONE`을 능동 덮어쓰기하지 않는다.
 - **`WRITER_PENDING` ↔ `tt_handover_gate` 공동 상태 전이 (`C-06`):**
   1. `kIdle → kCommitting`: Coordinator가 `pipeline_header.publication_guard`에 `WRITER_PENDING = 1` 설정 후 `effective_pub_drain_timeout_us(H) = min(5 ms, H/4)` 이내에 `active_count == 0` drain(신규 `pipeline_commit_enter`/`tm_pipeline_commit_enter` 차단, in-flight writer는 `pipeline_commit_alive()`로 완결).
-  2. `kCommitting → kReady`: Coordinator가 `tt_handover_gate = 1` 설정 → `ttsched_shm_begin_publish()`(`magic = 0`, `version = 2U`, 홀수 `gen`) → 비활성 BPF 뱅크·SHM 이미지 기록.
+  2. `kCommitting → kReady`: Coordinator가 `tt_handover_gate = 1` 설정 → `ttsched_shm_begin_publish()`(`magic = 0`, `pipeline_header.magic = 0`, `version = 2U`, 홀수 `gen`) → 무효화된 구세대 제어 kick(`dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)`, 깨어난 L1 대기자는 `DSQ_TT_HELD_BASE + acpu`에 보류되어 `SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatch `0`) → 비활성 BPF 뱅크·SHM 이미지 기록(`dispatch_counter = 0` 초기화).
   3. `kReady → kApplying` (경계 `T`): `RtEngine::apply()`가 BPF 뱅크 전환 → `ttsched_shm_end_publish()`(짝수 `gen`, `magic = "TIMP"`) → `WRITER_PENDING = 0` 해제 → `open_tt_gate()`(`tt_handover_gate = 0`).
-  4. Control wake 수신 old consumer는 `gen != g_shm_generation`으로 즉시 `ESTALE` 반환. Phase 0에서 `prepare_table()`은 `pipeline_tasks` 포함 런타임 갱신을 거절(Phase 1 `REQ-DD-016` 이관)하며 일반 `011` TT 갱신은 무회귀 통과.
+  4. 제어 kick으로 깨어난 old consumer는 `dispatch_counter` 해석 전에 `magic = 0` 또는 `gen != g_shm_generation`을 확인해 즉시 `ESTALE` 반환(job 소비 `0`). Phase 0에서 `prepare_table()`은 `pipeline_tasks` 포함 런타임 갱신을 거절(Phase 1 `REQ-DD-016` 이관)하며 일반 `011` TT 갱신은 무회귀 통과.
 - **L2 CBS Source 또는 일반 CBS:** `Timpani-N`에 별도 L2 release 데몬/IPC를 신설하지 않고 기존 이벤트 경로를 유지한다. L2 CBS Pipeline Source(`required_mask == 0 && num_out_edges > 0 && execution_model == TIMPANI_EXEC_CBS`)는 `O_RDWR`(`timpani-pub`) 권한으로 L2 Source를 깨우는 앱 측 이벤트 어댑터/시험 생성기가 기존 이벤트 wake(socket/pipe/eventfd/futex) 직전에 `ttsched_release_source(task_name, k)`를 호출해 activation ordinal `k`를 `pipeline[i].ready_state`에 stamp한다. 이후 깨어난 L2 Source는 L1 Source와 동일하게 `ttsched_current_job_token(&token)` → `ttsched_signal_ready(token)`을 호출한다. Phase 0 혼합 fan-in(`CAM(L1) + LIDAR(L2) → FUSION`)에서는 게시 직후 공통 시작 위상에서 양쪽 모두 `k = 0, 1, 2, ...`을 순차 발행한다.
 - **L2 CBS Successor:** `signal_ready`의 commit guard 안에서 packed `ready_state` CAS로 해당 `ALL`을 확정한다. 모든 outgoing-edge CAS가 완료된 뒤 `dispatch_counter`를 1 증가시키고 해당 futex wake를 수행한다. BPF는 wake된 thread가 Runnable이 된 뒤 기존 CBS CPU·budget·Gap 규칙만 적용하며, OI-DD-03이 별도 CBS DSQ나 BPF release API를 추가하지 않는다.
 
@@ -1503,14 +1518,14 @@ TT/CBS entry 자체에는 dependency를 중복하지 않는다. O→N DAG metada
 | N 내부 빌더 bijection (fault-injection) | 게시 직전 N 내부 빌더 출력에 대해 선행 2개 Successor의 bit `0`, `1` 및 `required_mask=0b11` 정상 후보는 승인한다. 별도 fault-injection 단위 시험으로 `n_tasks` 범위, `dst == src`, 두 incoming edge가 모두 bit `0`, 세 번째 edge 없이 mask `0b111`, mask 밖 edge bit, 상위 16비트 오염(`0x10003`)을 주입해 거절 및 committed candidate/active SHM 불변을 확인한다 |
 | SHM ABI 및 초기화 | `void ttsched_init()` 시그니처를 유지하며 비RT `fstat() < 784B`는 `mmap()` 없이 `g_shm_init_errno = EINVAL`(후속 Pipeline API `EINVAL`, `g_shm_mapping = {NULL, 0}`으로 double-`munmap` 방지). 784B 객체는 `784B` 매핑(`g_has_releases = 0`), 1296B `011` 객체는 `1296B` 매핑(`g_has_releases = 1`, `releases[32]` 보존)하며 둘 다 `SIGBUS` 없이 Pipeline API `ENOTSUP`. `shm->version != 2U` skew는 1회 진단 로그 후 `ENOTSUP`. `>= 3640B`만 `3640B` 매핑 및 extension(`pipeline_header` offset 1296, ABI size `3640`, `version = 2U`) 활성화. `unmap_shm()` 및 `pthread_key` destructor가 `g_shm_map_size`를 사용해 누수 `0`건 확인 |
 | Task 이름 정확 일치 | `task`와 `task2`라는 서로 다른 슬롯이 있을 때 `find_task_slot("task")`는 `task`만 선택하고, `find_task_slot("task3")`는 `task`/`task2` prefix에 묶이지 않고 `-1`을 반환한다. 기존에 묶인 슬롯 이름이 다른 유효 이름으로 바뀌면 `atomic_name_equals()` 재검증은 `EINVAL`을 반환한다. 16바이트 안에 NUL이 없거나 빈 이름이거나 종료 NUL 뒤에 0이 아닌 바이트가 있는 슬롯은 malformed로 간주해 유효 expected name과 일치하지 않는다 |
-| 무-VFS 교체/종료 감지 | RT 경로(`release_source`, `signal_ready`, `wait_data`, `current_job_token`, `Timer Master`)에서 `shm_open`/`fstat`/`close` 호출 `0`회 및 16바이트 원자 이름 비교(`atomic_name_equals`/`atomic_name_store`, TSAN 경합 `0`건) 확인. 동일 SHM 내 세대 전환(`g → g+2`) 시 암묵 채택 없이 `signal_ready`/`wait_data`/`current_job_token`/`release_source` 모두 즉시 `ESTALE`을 반환한다. dispatch snapshot 검증 후 `FUTEX_WAIT` 직전 pause하고 object를 무효화한 뒤 카운터 미증가 control wake를 억제하면 5 ms timeout 재검증이 무한 수면 없이 `ESTALE`을 반환한다. Safe Abandonment 또는 `instance_id` 변경 시 기존 mapping RT 호출은 새 `pipeline[]`에 접근하거나 실행하지 않고 `ESTALE`, 비RT `ttsched_init()` 후 새 객체 재연결, pause/resume 시 신 object 변경 `0`·old 실행 `0`·old API `ESTALE`을 검증한다 |
+| 무-VFS 교체/종료 감지 | RT 경로(`release_source`, `signal_ready`, `wait_data`, `current_job_token`, `Timer Master`)에서 `shm_open`/`fstat`/`close` 호출 `0`회 및 16바이트 원자 이름 비교(`atomic_name_equals`/`atomic_name_store`, TSAN 경합 `0`건) 확인. 동일 SHM 내 세대 전환(`g → g+2`) 시 암묵 채택 없이 `signal_ready`/`wait_data`/`current_job_token`/`release_source` 모두 즉시 `ESTALE`을 반환한다. 안정 세대에서 `>= 50 ms` 유휴 L1 `wait_data()` 동안 timeout 깨움 `0`, TT enqueue `0`, 선점 kick `0`을 확인한다. dispatch snapshot 검증 후 `FUTEX_WAIT` 직전 pause하고 `tt_handover_gate = 1` 또는 post-stop hold 하에서 `magic=0` 무효화 + 무효화 구세대 제어 kick(`dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)`)을 수행하면 `FUTEX_WAIT`가 `EAGAIN` 또는 깨움으로 이탈해 token 소비 `0` 및 `tt_handover_gate = 1` 하 `SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatch `0`으로 `ESTALE`을 반환한다. Safe Abandonment 또는 `instance_id` 변경 시 기존 mapping RT 호출은 새 `pipeline[]`에 접근하거나 실행하지 않고 `ESTALE`, 비RT `ttsched_init()` 후 새 객체 재연결, pause/resume 시 신 object 변경 `0`·old 실행 `0`·old API `ESTALE`을 검증한다 |
 | 권한 및 읽기 전용 seqlock | `O_RDWR` Source의 `ttsched_current_job_token()`은 1회 성공(`PUBLISHED -> CLAIMED` CAS, 재호출 `EAGAIN`)하고, `O_RDONLY` Successor의 `ttsched_wait_data()`는 `publication_guard`/SHM 쓰기·`SIGSEGV` 없이 성공한다. Successor `ttsched_current_job_token()`은 `EINVAL`, 일반 TT는 `ttsched_wait_next_period()`, `O_RDONLY`의 `ttsched_current_job_token()`·`ttsched_signal_ready()`·`ttsched_release_source()`는 `EACCES`다. `O_RDWR` Sink(`num_out_edges == 0`) `signal_ready()`는 신원 검증 후 no-op `0` 반환. 배포 manifest의 `timpani-pub` allowlist 및 `timpani-sub` RO 그룹 소속을 검증한다 |
-| 공통 `job_token` 취득 | L1 Source(`Phase0RtPort::fire()`, 논리 Task별 `src_ordinal[shm_idx]++`, `R-01` CAS, `ttsched_shm_publish_release()` 보존)와 L2 CBS Source(`ttsched_release_source()`, `TIMPANI_EXEC_CBS` 강제·L1 대상 `EINVAL`)가 `FREE -> PUBLISHED(k)` 전이를 수행하며 중복(`EALREADY`), 역행/불연속(`ESTALE`), 미소비/진행 중(`EAGAIN`)을 거절한다. `O_RDWR` `ttsched_current_job_token()`은 `PUBLISHED -> CLAIMED` 1회 claim(`FREE`/중복 `CLAIMED` 시 `EAGAIN`), `ttsched_signal_ready(k)` 성공 시 `CLAIMED -> FREE` 전이한다. `period < H` 반복 TtSlot 10개는 단일 ordinal stream(`0..9`)을 공유하며 `< 1`주기 지연·`CLOCK_REALTIME` step·`0xFFFFFFFF → 0` wrap에 일관된다 |
+| 공통 `job_token` 취득 | L1 Source(`Phase0RtPort::fire()`, 논리 Task별 `src_ordinal[shm_idx]++`, `R-01` CAS, `ttsched_shm_publish_release()` 보존)와 L2 CBS Source(`ttsched_release_source()`, `TIMPANI_EXEC_CBS` 강제·L1 대상 `EINVAL`)가 `FREE -> PUBLISHED(k)` 전이를 수행하며 중복(`EALREADY`), 역행/불연속(`ESTALE`), 미소비/진행 중(`EAGAIN`)을 거절한다. `O_RDWR` `ttsched_current_job_token()`은 `PUBLISHED -> CLAIMED` 1회 claim(`FREE`/중복 `CLAIMED` 시 `EAGAIN`), `ttsched_signal_ready(k)` 성공 시 `CLAIMED -> FREE` 전이한다(완료 후 반복 `signal_ready(k)`는 `ESTALE`). `period < H` 반복 TtSlot 10개는 단일 ordinal stream(`0..9`)을 공유하며 `< 1`주기 지연·`CLOCK_REALTIME` step·`0xFFFFFFFF → 0` wrap에 일관된다 |
 | fan-out 사전검증 | 다중 edge Source에서 `n_tasks` 경계 오염 및 뒤쪽 edge 손상(`dst_idx`, `bit_idx`, `required_mask` 상위비트/소속, `trigger_mode`, `execution_model`, 중복 destination, `num_out_edges` overflow, L1 Successor `pending >= 1` → `EOVERFLOW`)시켜 `signal_ready`를 호출한다. 정확한 `errno`(`EINVAL`/`EOVERFLOW`/`ESTALE`/`EALREADY`)와 첫 CAS 전 전체 fan-out 변경 `0`건이어야 한다. 유효 fan-out은 모든 CAS 완료 후 첫 CBS wake 발생. 첫 CAS 이후 Source 종료 failpoint는 cooperative-only 전제 이탈/chain run 실패로 관측 기록(복구 Phase 2) |
 | payload visibility/retention | *(시스템 `AC-DD-P0-01`과 분리된 PoC 애플리케이션 전제 진단 `BM-DD-P0-04`)* 최소 2-slot PoC로 publish-before-signal과 `wait_data(token)` 후 동일 payload 읽기·미덮어쓰기를 관측한다. payload 위치·ack·byte 무결성은 TIMPANI API 소유가 아닌 애플리케이션 계약이다 |
 | 동시성 및 drain/Lost Wakeup | 64비트 `ready_state` CAS lock-free, 마지막 선행 CAS의 mask reset+sequence 증가 원자성, cooperative 실행에서 동시 경합 시 1회 dispatch 확인. 정상 `WRITER_PENDING=1` drain 중 `pipeline_commit_alive()`로 commit+wake 완결(Lost Wakeup `0`) 및 `DDR-011` `tt_handover_gate` 직렬화 확인. `pipeline_commit_enter()` 실패 롤백은 drain waiter를 깨우고, 실패한 `tm_pipeline_commit_enter()`는 caller release `0`회다. `min(5 ms, H/4)` 이연과 50 ms 종료 Safe Abandonment 검증 |
-| 주기 신원 및 FIFO 소비 | 활성 token `k`에서 A 부분 완료는 A bit만 기록하고 ready sequence·dispatch·wake 불변. 중복 `(A,k)` `EALREADY`, `A(k+1)`/`B(k+1)` `ESTALE`, 거절 호출은 fan-out 불변. SHM 미게시(`g_attached_before_publish=1`) 또는 미활성(`dispatch_counter == 0 && ready_state == 0`) 부착은 FIFO로 token `0`을 소비하고, 활성 세대 late attach(`dispatch_counter > 0 || ready_state != 0`, Source `HAS_TOKEN != 0`)는 `ENOTSUP`(replay `0`, 상태 불변)을 반환한다. `cur - cursor > 1`은 Phase 0 전제 이탈/fail-stop 진단으로 분류한다 |
-| wake 계약 | `dispatch_counter` 증가만 실행 wake로 취급한다. 게시/종료/세대 변경 control wake는 `ESTALE`이다. 상태·세대 불변의 spurious wake 또는 5 ms `ETIMEDOUT`은 실행 `0`회로 비RT 재매핑 없이 안전하게 재대기한다. snapshot 검증 후 syscall 직전 invalidation을 주입하고 카운터 미증가 control wake를 억제하면 timeout 재검증이 `ESTALE`을 반환한다. `0x7fffffff` 경계 modulo 비교는 중복/누락이 없다 |
+| 주기 신원 및 FIFO 소비 | 활성 token `k`에서 A 부분 완료는 A bit만 기록하고 ready sequence·dispatch·wake 불변. 별도 케이스로 검증한다: 완료된 Source A의 반복 `signal_ready(k)`(`CLAIMED(k) -> FREE(k)` 이후)는 `ESTALE`, 중복 `release_source(k)` 및 호출자가 유효 상태를 보유한 활성 중복 predecessor bit는 `EALREADY`, `A(k+1)`/`B(k+1)`는 `ESTALE`, 거절 호출은 fan-out 불변. SHM 미게시(`g_attached_before_publish=1`) 또는 미활성(`dispatch_counter == 0 && ready_state == 0`) 부착은 FIFO로 token `0`을 소비하고, 활성 세대 late attach(`dispatch_counter > 0 || ready_state != 0`, Source `HAS_TOKEN != 0`)는 4개 Pipeline API 모두 `publication_guard` 획득 전 `ENOTSUP`(guard 진입 `0`, replay `0`, 상태 불변; `release_source()` 외부 어댑터 대상 Source 검증 및 유효 `ttsched_init()` 시 `g_late_attach` 리셋 포함)을 반환한다. `wait_data()` 경계값 `(cur=1, cursor=0) -> 0`, `(cur=2, cursor=0) -> EOVERFLOW`, `(cur=0, cursor=0xFFFFFFFF) -> 0xFFFFFFFF`, `(cur=1, cursor=0xFFFFFFFF) -> EOVERFLOW`에서 `EOVERFLOW` 시 cursor/출력/SHM 불변을 확인한다 |
+| wake 계약 | 안정 세대의 `dispatch_counter` 증가만 실행 wake로 취급한다. 무효화된 구세대 제어 kick(`tt_handover_gate = 1` 또는 post-stop hold 하 `magic=0` 후 `dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)`)은 무-timeout `FUTEX_WAIT`를 `EAGAIN` 또는 깨움으로 이탈시켜 `ESTALE`을 반환(`tt_handover_gate = 1` 하 job 소비 `0`·`SCX_DSQ_LOCAL_ON`/`SCX_DSQ_GLOBAL` dispatch `0`)하고, 신규 세대 게시 시 `dispatch_counter = 0`으로 초기화한다. 상태·세대 불변 spurious wake는 실행 `0`회로 비RT 재매핑 없이 안전하게 재대기하며 `>= 50 ms` 유휴 L1 대기 중 timeout 깨움/TT enqueue/kick은 `0`건이다. `0x7fffffff` 경계 modulo 비교는 중복/누락이 없다 |
 | L1 gate | `Phase0RtPort::fire()`에서 항상 `next_tt_start`를 먼저 갱신하고 `ALL` 전 또는 `pending == false`일 때 `update_current_slot()`·`dispatch_counter++`·`FUTEX_WAKE`를 생략한다(`SLOT_NONE` 미덮어쓰기, Runnable 전환/BPF kick `0`). `tm_pipeline_commit_enter()` 성공 시에만 1회 release(실패 시 `0`회). slot 전 ready는 1회 dispatch하며 `pending == 1` 상태에서 재호출된 L1 `signal_ready()`는 `EOVERFLOW`를 반환한다 |
 | L2 gate | packed `ALL` CAS 뒤 즉시 `dispatch_counter+1`과 futex wake `1`; 실제 CPU 실행은 CBS budget/Gap에 따라 지연 가능. Phase 0 동일 L2 Task의 `008` `ttsched_evt_wait()`와 `009` `ttsched_wait_data()` 혼용 금지 |
 | CBS BPF 경계 | TT active 또는 실행 중 예산 소진(throttled 상태; PR `#75` 기준 `budget_us > 0 && period_us > 0`)일 때 CBS Task는 즉시 dispatch되지 않고 release가 유지되어 승격 후 집행된다(PR `#75`의 L2 `BUDGET_EXCEED` 단독 보고, `SCX_OPS_ENQ_LAST`/replenisher 전제, `CBS_ACT_TOL_US = 50 µs` `JOB_FLAG_CARRYOVER` 함께 기록) |
