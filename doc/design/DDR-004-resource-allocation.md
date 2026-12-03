@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 **Status:** Accepted
 **Author:** Human (Lead Architect) + AI
 
-> **2026-12-02 Supplement ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader Approved):** For L1→L1 Data-Driven DAG edges, `GlobalScheduler::place_tt_slots()` extends DM ordering to `(topo_rank, deadline_us, workload_id, task_id)` with `min_start = max(frame_start, max_placed_l1_pred_end)` and post-placement verification `offset(succ) >= offset(pred) + duration(pred)` (`InfeasibleReason::TtSlotConflict` on violation). Non-DAG tasks all have `topo_rank == 0`, preserving existing DM placement with zero regression.
+> **2026-12-02 Supplement ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader Approved):** For L1→L1 Data-Driven DAG edges, `GlobalScheduler::place_tt_slots()` extends DM ordering to `(topo_rank, deadline_us, workload_id, task_id)` and scopes predecessor bounds to each matching activation ordinal (occurrence `k` within the hyperperiod): `min_start(k) = max(frame_start(k), max_placed_l1_pred_end(k))` (where `max_placed_l1_pred_end(k) = max_{pred} placed_end[pred][k]`), followed by per-occurrence verification `offset(succ, k) >= offset(pred, k) + duration(pred, k)` (`InfeasibleReason::TtSlotConflict` on violation). Non-DAG tasks all have `topo_rank == 0`, preserving existing DM placement with zero regression.
 
 ---
 
