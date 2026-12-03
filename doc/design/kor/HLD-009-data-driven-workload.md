@@ -110,11 +110,11 @@ stateDiagram-v2
 
 - packed `ready_state`의 `ALL` CAS부터 계층별 `dispatch_counter` 갱신과 futex wake까지는 게시 commit guard 안에서 수행한다. 게시 시 각 Successor의 직속 incoming edge가 `required_mask`와 일대일임을 먼저 증명한다. 두 edge의 bit alias, 대응 edge 없는 required bit, mask 밖 edge bit를 거절한다. 상태 변경 전에 `signal_ready(k)`는 Source의 전체 outgoing-edge 목록을 검증·preflight하므로 잘못된 metadata 또는 중복/낡은 destination 하나가 첫 CAS 전에 확인되면 전체 fan-out이 불변이다. 유효한 부분 완료는 해당 predecessor bit만 기록하고 sequence·dispatch·wake는 불변이다. 같은 `(predecessor, k)`가 preflight 시 이미 설정됐으면 `EALREADY`, 다른 token이면 `ESTALE`이다. CAS 중 동시 동일 commit이 bit/sequence를 앞서면 수렴으로 처리한다. 하나의 64비트 CAS가 destination mask reset과 ready sequence/job token 증가를 원자적으로 수행한다.
 - 전체 fan-out은 **preflight failure atomicity**만 보장한다. 첫 CAS 이후 Source process가 종료하면 일부 destination에만 bit가 남을 수 있다. Phase 0은 해당 chain run을 실패·전제 이탈로 처리하며 crash transaction, rollback, idempotent retry는 Phase 2 recovery 범위다.
-- `ALL`은 ready sequence만 만든다. L1 Successor는 Timer Master가 자신의 TT slot에서 `next_tt_start` 갱신 후 내부 경량 guard로 `pending`을 확인한 경우에만 `update_current_slot()`·`dispatch_counter` 1 증가·`FUTEX_WAKE`를 수행하며(이후 커널 BPF `ops.enqueue()`가 `SCX_DSQ_LOCAL_ON` 삽입 및 `scx_bpf_kick_cpu` 수행), L2 Successor는 모든 outgoing-edge CAS가 완료된 `ALL` commit에서 1 증가시킨다. `dispatch_counter`만 futex word다.
-- L1 slot 시 `pending ready`가 없으면 `update_current_slot()`과 `FUTEX_WAKE`를 모두 생략하며 `SLOT_NONE`을 능동 덮어쓰기하지 않는다(`wake 0`, 커널 enqueue/kick 0건). slot을 지난 ready는 다음 TT slot까지 pending으로 유지하며, Phase 0 정상 시험은 pending 1개까지만 포함한다.
-- `ttsched_init()`은 미게시 정상 기동 attach(`g_attached_before_publish = 1`, cursor `0`) 또는 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`) 부착만 허용하고, 활성 세대 late attach는 `publication_guard` 획득 전에 4개 Pipeline API 모두 `ENOTSUP`으로 거절한다(재초기화 시 전체 TLS 리셋에 `g_late_attach` 포함). `ttsched_wait_data()`는 읽기 전용 seqlock(`O_RDONLY` 지원)을 사용하며 cursor/output 갱신 전에 unsigned `(uint32_t)(cur - token) <= 1U`를 검증해(`> 1U` 시 무변경 `EOVERFLOW` fail-stop) FIFO 순차(`g_last_dispatch_counter++`)로 `job_token`을 반환한다.
+- `ALL`은 ready sequence만 만든다. L1 Successor는 Timer Master가 자신의 TT slot에서 `next_tt_start` 갱신 후 내부 경량 guard로 `pending`을 확인한 경우에만 `update_current_slot()`·`ttsched_shm_publish_pipeline_release()`(`releases[idx]` seqlock에 `CLOCK_TAI` `deadline_ns`와 `counter = next_dispatch` 게시 후 `dispatch_counter = next_dispatch` release-store)·`FUTEX_WAKE`를 수행하며(이후 커널 BPF `ops.enqueue()`가 `SCX_DSQ_LOCAL_ON` 삽입 및 `scx_bpf_kick_cpu` 수행), `ttsched_wait_data()`는 진입 시 직전 job 완료를 `TIMPANI_TT_COMPLETE_OP`(TLS `&g_job`, BPF `tt_job_complete` `FAULT_DMISS` 변경 0줄 보존)로 보고하고 새 `releases[idx].deadline_ns`를 로드한다. L2 Successor는 모든 outgoing-edge CAS가 완료된 `ALL` commit에서 `dispatch_counter`를 1 증가시킨다. `dispatch_counter`만 futex word다.
+- L1 slot 시 `pending ready`가 없으면 `update_current_slot()`, `ttsched_shm_publish_pipeline_release()`, `FUTEX_WAKE`를 모두 생략하며 `SLOT_NONE`을 능동 덮어쓰기하지 않는다(`wake 0`, `releases[]` 불변, 커널 enqueue/kick 0건). slot을 지난 ready는 다음 TT slot까지 pending으로 유지하며, Phase 0 정상 시험은 pending 1개까지만 포함한다.
+- `ttsched_init()`은 검증된 매핑 크기(`>= 3640B`)만으로 `g_shm_pipeline_capable`을 결정(확장 ABI 검증은 RT 원자 검증에 위임)하고, 미게시 정상 기동 attach(`g_attached_before_publish = 1`, cursor `0`) 또는 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`; 합격 시 `(gen, inst, idx, cursor=0, synced=1)` 즉시 바인딩해 첫 `wait_data()` 전 dispatch에도 token `0` 소비)만 허용하며, 활성 세대 late attach는 `publication_guard` 획득 전에 4개 Pipeline API 모두 `ENOTSUP`으로 거절한다(`release_source()` 슬롯별 `g_adapter_authorized_mask` 및 재초기화 시 `g_late_attach`·`g_adapter_authorized_mask`·`g_job.deadline_ns` 일괄 리셋 포함). `ttsched_wait_data()`는 읽기 전용 seqlock(`O_RDONLY` 지원)을 사용하며 cursor/output 갱신 전에 unsigned `(uint32_t)(cur - token) <= 1U`를 검증해(`> 1U` 시 무변경 `EOVERFLOW` fail-stop) FIFO 순차(`g_last_dispatch_counter++`)로 `job_token`을 반환한다.
 - futex wake 후 Task가 Runnable이 되어야 기존 BPF 경로가 실행한다. L1은 TT slot에서, L2는 CBS budget/Gap에서 실제 CPU dispatch를 받는다.
-- 게시·종료·세대 전환이 동반된 제어 wake, 무효화·교체된 SHM(`magic=0`/`instance_id` 불일치), writer-pending/ABI 불일치는 `ESTALE`로 거절된다. 주기 timer wakeup에 의한 L1 TT의 slot 외 CBS 선점을 막기 위해 `ttsched_wait_data()`는 무제한 `FUTEX_WAIT`과 무효화 구세대 **control kick**(인계·게시는 `tt_handover_gate = 1`, 종료는 scheduler stop/hold 경계 확정 후 `magic=0` → `dispatch_counter++` → `FUTEX_WAKE(..., INT_MAX)`)을 사용한다. waiter는 counter 증가를 해석하기 전에 안정 상태를 먼저 재검증하므로 control kick은 실행 `0`회·slot 외 TT dispatch `0`건으로 `ESTALE` 종료하며, 상태 불변 spurious wake는 실행 `0`회로 재대기한다.
+- 게시·종료·세대 전환이 동반된 제어 wake, 무효화·교체된 SHM(`magic=0`/`instance_id` 불일치), writer-pending/ABI 불일치는 `ESTALE`로 거절된다. 주기 timer wakeup에 의한 L1 TT의 slot 외 CBS 선점 및 `0 -> 1 -> 0` ABA `reset-before-wait` 영구 수면을 막기 위해 `ttsched_wait_data()`는 무-timeout `FUTEX_WAIT`과 **Retire-on-Transition**을 사용한다: 활성 Pipeline 객체는 in-place 리셋하지 않고 매 무효화·교체·종료 시 `tt_handover_gate = 1`(또는 종료 hold/stop 경계) 하에서 `magic=0` 기록 + 무효화 구세대 **control kick**(`dispatch_counter++` + `FUTEX_WAKE(..., INT_MAX)`) 후 retired 객체의 kicked word를 영구 보존하고 `shm_unlink()` + `O_CREAT|O_EXCL` 신규 객체(`instance_id` 갱신, `dispatch_counter = 0`)로 교체한다. waiter는 counter 증가 해석 전에 안정 상태를 먼저 재검증하므로 control kick은 실행 `0`회·slot 외 TT dispatch `0`건으로 `ESTALE` 종료하며, 상태 불변 spurious wake는 실행 `0`회로 재대기한다.
 
 ### 3.4 H-DD-P0-04 — 종단 간(E2E) 실행 시퀀스
 
@@ -138,13 +138,13 @@ sequenceDiagram
     SHM->>SHM: 마지막 일치 입력이면 packed ALL CAS + ready_sequence++
     alt D is L1 TT Successor
         A->>SHM: 자기 TT slot에서 next_tt_start 갱신 후 pending = counter_ahead(R, D) 확인
-        A->>SHM: pending이면 update_current_slot + dispatch_counter++
+        A->>SHM: pending이면 update_current_slot + publish_pipeline_release(releases[idx], deadline) + dispatch_counter++
         A->>D: futex dispatch wake (커널 BPF ops.enqueue가 SCX_DSQ_LOCAL_ON + kick 수행)
     else D is L2 CBS Successor
         SHM->>SHM: 전체 outgoing-edge CAS 뒤 dispatch_counter++
         SHM->>D: futex CBS release wake
     end
-    D->>D: wait_data(읽기 전용 seqlock, FIFO)가 token k 반환 후 같은 token의 앱 payload 읽기
+    D->>D: wait_data(O_RDONLY seqlock, FIFO; L1은 TIMPANI_TT_COMPLETE_OP 보고 + releases[idx] 로드)로 token k 반환
     D->>BPF: Runnable, 원래 Task class 유지
     BPF-->>D: TT slot 또는 CBS budget/Gap에 따라 실행
     D->>SHM: 처리 후 다음 Successor에 signal_ready(k)
