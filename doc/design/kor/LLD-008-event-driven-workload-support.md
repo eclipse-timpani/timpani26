@@ -125,7 +125,7 @@ message TaskInfo {
   // L2 (TEMPORAL_SPORADIC) only: minimum inter-arrival time in us. A constraint on arrivals at the
   // adapter boundary (REQ-008 §2). 0 → period is used as MIT (transition rule, warning logged).
   uint32 min_inter_arrival_us = 11;
-  // [P2] TemporalClass temporal_class = 12;  // per-task override, 0 = inherit
+  // [009 Phase 0 / 008 P2] optional TemporalClass temporal_class = 12;  // presence-based override (explicit 0 = L1, absent = inherit; supersedes 0 = inherit placeholder)
 }
 
 enum FaultType {

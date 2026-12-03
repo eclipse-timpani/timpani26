@@ -5,9 +5,11 @@ SPDX-License-Identifier: MIT
 
 # DDR-004: TIMPANI-O Resource Allocation Algorithm
 
-**날짜:** 2026-04-24 (Last Updated: 2026-06-15)
+**날짜:** 2026-04-24 (Last Updated: 2026-12-02)
 **상태:** Accepted
 **작성:** Human (Lead Architect) + AI
+
+> **2026-12-02 보충 ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader 승인):** L1→L1 Data-Driven DAG 간선에 대해 `GlobalScheduler::place_tt_slots()`는 DM 정렬 키를 `(topo_rank, deadline_us, workload_id, task_id)`로 확장하고 `min_start = max(frame_start, max_placed_l1_pred_end)` 및 배치 후 `offset(succ) >= offset(pred) + duration(pred)` 검증(위반 시 `InfeasibleReason::TtSlotConflict`)을 적용한다. 비-DAG Task는 모두 `topo_rank == 0`이므로 기존 DM 배치 결과에 회귀가 없다.
 
 ---
 

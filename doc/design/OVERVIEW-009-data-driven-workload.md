@@ -3,82 +3,66 @@ SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Data-Driven Workload Support: Overview
+# OVERVIEW-009: Data-Driven Workload Support Overview
 
 | Item | Details |
 |:--|:--|
-| Purpose | Briefly explain what the Data-Driven Workload is for, how it executes, and what it currently supports |
+| Purpose | Explain at a glance what problem Data-Driven Workload solves, how it works, and what Phase 0 supports |
 | Audience | Architecture, scheduler, application, and verification personnel |
-| Baseline | REQ/SRS/DDR/HLD/LLD-009 Phase 0 design proposal updated for 2026-11-26, and related documents 008 and 011 |
-| Status | **Draft — Phase 0 design proposal; approval pending** (008 field allocation `11/12/13` aligned; `OI-DD-01`/`02`/`03` remain subject to Project Leader approval and verification; implementation not complete) |
+| Baseline | `REQ`/`SRS`/`DDR`/`HLD`/`LLD-009` Phase 0 design (approved by Project Leader on 2026-12-02) and related documents `008` and `011` |
+| Status | **Phase 0 Design Approved (2026-12-02)** — `OI-DD-01`/`02`/`03` and Phase 0 scope approved (implementation and target verification pending) |
 
-> **One-Sentence Summary:** Once all required predecessor work is complete, a successor Task becomes an execution candidate. The Task's original TT or CBS rules determine the actual execution time.
+> **One-Sentence Summary:** Once all required predecessor work completes, a successor Task becomes an **execution candidate**, while the Task's original **L1(TT) or L2(CBS) scheduler rules** determine actual CPU execution. `Data-Ready` coordinates data dependencies and execution ordering; it is not a payload transport or payload byte-integrity guarantee.
 
-| Question | Answer |
+| Key Question | Summary Answer |
 |:--|:--|
-| **Why is it needed?** | Fixed timing alone makes it difficult to avoid both the idle wait caused when an earlier Task finishes quickly and the problem of waking a later Task before its data exists |
-| **What changes?** | `Data-Ready` communicates the predecessor relationship, and TT/CBS determines final execution permission |
-| **How much is supported now?** | Phase 0 verifies the basic `ALL` chain in a mixed L1/L2 environment. Time windows, timeout, and recovery are reserved for later phases |
+| **Why is it needed?** | Fixed timing alone cannot simultaneously avoid unnecessary idle waits when an earlier stage finishes early and premature execution before predecessor data is ready |
+| **What changes?** | `Data-Ready` communicates predecessor data completion, while existing TT/CBS schedulers keep final execution permission |
+| **How much is supported now?** | The current baseline is **Phase 0** (single-node, fixed-table, mixed L1/L2 basic `ALL` chains). Time windows (`Window`), quantitative `E2E`, runtime updates, and fault recovery are staged in Phase 1/2 |
 
-For detailed requirements and decisions, see [REQ-009](REQ-009-data-driven-workload.md) and [DDR-009](DDR-009-data-driven-workload.md). This document provides a brief connecting explanation.
+> This document is an introductory summary of the 009 design chain. Detailed protocol fields, shared-memory layouts, state machines, and test criteria are governed by the normative documents in [§7 Detailed Document Guide](#7-detailed-document-guide).
 
 ---
 
-## Before Reading: Key Terms
-
-The meanings below are sufficient for reading this document. Other implementation abbreviations and protocol terms are explained in the detailed documents.
+## Key Terms
 
 | Term | Meaning in This Document |
 |:--|:--|
-| **DAG** | An acyclic data-flow graph representing predecessor and successor relationships among Tasks |
-| **Source / Successor / Sink** | A starting Task / a successor Task that waits for earlier Tasks / the final Task in a chain |
-| **`Data-Ready` / `ALL`** | The state in which all current-run results required from immediate predecessor Tasks are ready |
-| **execution candidate / execution permission** | A state satisfying data dependencies / a scheduler decision permitting actual CPU execution |
-| **L1 TT / L2 CBS** | A method that executes at predetermined times / a method that limits execution through CPU-budget and replenishment rules |
-| **O / N / App** | TIMPANI-O, which creates the graph and placement / TIMPANI-N, which applies the plan / the application, which produces actual data and signals completion |
-| **Phase 0 / 1 / 2** | Basic chain / time and period extensions / timeout and recovery extensions |
-
-The most important distinction is that **`Data-Ready` is an execution-candidate condition, not execution permission**. The schedule and budget rules of the Task's original TT/CBS layer remain in effect.
+| **DAG** | An acyclic graph representing predecessor-to-successor data dependencies among Tasks |
+| **Source / Successor / Sink** | A starting Task / a downstream Task waiting on predecessors / the final Task in a chain |
+| **`Data-Ready` / `ALL`** | The state in which all required direct predecessors have completed for the same execution cycle |
+| **Execution Candidate vs. Execution Permission** | Satisfying data dependencies (`Data-Ready`) vs. the scheduler permitting actual CPU execution (`Dispatch`) |
+| **L1(TT) / L2(CBS)** | Periodic layer executing in reserved time slots / sporadic layer controlled by CPU budget and replenishment rules |
+| **TIMPANI-O / N / App** | Graph validation & placement (O) / plan enforcement (N) / actual data publication & completion signaling (Application) |
 
 ---
 
 ## 1. What Problem Does It Solve?
 
-Work in which a later stage requires the result of an earlier stage, such as `sensor acquisition → sensor fusion → collision decision → control`, is grouped into a data pipeline.
+Workloads such as `Camera & Lidar Acquisition → Sensor Fusion → Collision Decision → Control` form a data pipeline where each stage depends on results from earlier stages.
 
-Waking this pipeline only at fixed times creates the following problems.
+Driving such a pipeline with fixed timing (Time-Triggered) alone creates two limitations:
 
-- If an earlier stage finishes early, response is delayed because it waits until the reserved time.
-- If an earlier stage finishes late and a successor Task wakes first, it may read data that is not ready.
+- **Unnecessary delay:** When an earlier stage finishes early, the next stage still waits idly until its next reserved time.
+- **Premature execution:** When an earlier stage runs late, a successor waking at its fixed slot can read incomplete data.
 
-A Data-Driven Workload **makes a successor Task an execution candidate only once all required predecessor data is ready.** The Task's original L1 TT or L2 CBS rules make the final decision on whether and when it may execute.
+Data-Driven Workload solves both by **making a successor Task an execution candidate only after all required predecessor data is ready**, while delegating actual CPU execution to each Task's existing **L1(TT) or L2(CBS)** rules:
 
-| Core Objective | Meaning |
-|:--|:--|
-| **Correct ordering** | A successor Task does not execute before every direct predecessor completes |
-| **Reduced idle waiting** | Once predecessor data is ready, it avoids introducing unnecessary waiting until the next fixed time |
-| **Preserve the existing scheduler** | A DAG role does not change a Task to L1/L2, and TT/CBS continues applying its own rules |
-
-The application manages the actual data (`payload`) and transmits only the completion signal. TIMPANI does not transport, store, or validate the data itself; it manages only **which predecessor data each Task is waiting for** and **whether an execution candidate exists**. A Producer calls `signal_ready(token)` only after fully writing the token-addressed payload, and does not reuse the slot until the Consumer finishes processing that token.
+- **Correct ordering:** A successor Task never executes before every direct predecessor completes.
+- **Preserved scheduling rules:** Graph roles (`Source`/`Successor`) do not change a Task's L1/L2 layer, and `Data-Ready` never bypasses TT slots or CBS budgets.
+- **Clear data boundary:** Payload storage, transfer, and ownership belong to the application; TIMPANI manages only dependency readiness and execution order.
 
 ---
 
-## 2. What Is “Ready,” and What Is “Execution”?
+## 2. Core Principle: Separating `Data-Ready` from `Dispatch`
 
-| Activation Method | When It Becomes an Execution Candidate | What Determines Execution |
+| Activation Model | When a Task Becomes a Candidate | What Grants Final Execution |
 |:--|:--|:--|
-| **Time-Triggered** | At the reserved periodic time | L1 TT slot |
-| **Event-Triggered (008)** | On arrival of an external event | L2 CBS budget, CPU, and Gap |
-| **Data-Triggered (009)** | Once all direct predecessors complete | The Task's original TT/CBS rules |
+| **Time-Triggered** | Reserved periodic time | L1 TT slot |
+| **Event-Triggered (`008`)** | External event arrival | L2 CBS budget, CPU, and Gap |
+| **Data-Triggered (`009`)** | All direct predecessors complete (`ALL`) | The Task's original L1 TT or L2 CBS rules |
 
-Two distinctions matter in 009.
-
-- **`Data-Ready`**: The data is ready to be read.
-- **Dispatch**: The decision permitting actual CPU execution.
-
-`Data-Ready` alone must not allow an L1 Task to execute outside its reserved time or an L2 Task to bypass budget rules. `Source` and `Successor` are graph roles, while L1/L2 are Task execution layers.
-
-### Representative Example: Camera + Lidar
+### Representative Example: Camera + Lidar Sensor Fusion
 
 ```mermaid
 flowchart LR
@@ -87,247 +71,136 @@ flowchart LR
     FUSION -->|"Complete"| PLAN["Collision Decision<br/>Successor / Sink"]
 ```
 
-- If only the camera completes, fusion waits.
-- Once the lidar also completes, fusion becomes an execution candidate.
-- If fusion is L1, it executes in a TT slot; if L2, it executes within the CBS budget and Gap.
-- Completion of fusion is passed to the next Task as predecessor completion.
+- When only the camera completes, sensor fusion continues waiting for lidar.
+- Once both camera and lidar complete in the same execution cycle, sensor fusion becomes an **execution candidate**.
+- If sensor fusion is L1, it runs in its next allowed TT slot; if L2, it runs under CBS budget and Gap rules.
+- When sensor fusion finishes and signals completion, collision decision follows the same rule.
 
-`ALL` is the default condition in Phase 0. `ANY` remains only as an extension possibility and is not in the current scope.
+Phase 0 uses **`ALL`** (all direct predecessors required) as its sole trigger mode; `ANY` is reserved for future extension.
 
-### How to Avoid Confusing Time Concepts
+### Avoiding Time-Concept Confusion
 
 | Term | Meaning |
 |:--|:--|
-| **Hyperperiod** | The period over which the TT/L1 slot pattern repeats |
-| **Activation Window** | A time interval permitting a specific Task to execute, from Phase 1 onward |
-| **application boundary** | The instant at which the runtime table changes to new values, linked to `REQ-011` in [DDR-011](DDR-011-runtime-table-update.md) |
-| **E2E deadline** | The total allowed delay from Source completion to Sink completion |
-
-`Data-Ready` time, the Task execution interval, and the table application boundary are distinct concepts.
+| **Hyperperiod** | Repeating base period of the L1(TT) slot schedule |
+| **Activation Window** | Allowed execution time interval for a Task (Phase 1 onward) |
+| **Application Boundary** | Boundary instant where a runtime table update switches from old to new table ([DDR-011](DDR-011-runtime-table-update.md)) |
+| **E2E deadline** | Total allowed latency from chain start (Source) to final completion (Sink) (Phase 1 onward) |
 
 ---
 
-## 3. Why Separate Phases and Responsibilities?
+## 3. Phases (Phase 0 / 1 / 2) and Component Responsibilities
+
+To manage complexity, Data-Driven support is staged across three phases:
+
+| Phase | Core Objective | Key Scope |
+|:--|:--|:--|
+| **Phase 0 (Current Baseline)** | **Basic chain operation** | Single-node, fixed-table mixed L1/L2 `ALL` chains (`TT→TT`, `TT→CBS`, `CBS→TT`, `CBS→CBS`), pre-rejection of invalid graphs/signals, zero regression on existing TT/CBS and `011` ordinary TT updates |
+| **Phase 1** | **Timing, periods & updates** | `Activation Window`, Harmonic multi-period chains, quantitative mixed-DAG `E2E`, runtime updates of Pipeline-containing tables, multi-sink completion ack, and `008` Event/Job integration |
+| **Phase 2** | **Fault isolation & recovery** | Missing-input `SKIP`, root-cause `DATA_TIMEOUT`, Sink Fallback, and post-crash/restart state recovery |
+
+### Component Responsibilities
 
 ```mermaid
 flowchart LR
-    O["TIMPANI-O<br/>Graph validation and execution planning"] --> N["TIMPANI-N<br/>Plan application and state publication"]
-    N --> APP["Application<br/>Data publication and completion signaling"]
-    APP --> SCHED["Existing TT/CBS scheduler<br/>Final execution"]
+    P["Pullpiri / Input<br/>Declare DAG & task layers"] --> O["TIMPANI-O<br/>DAG validation & TT/CBS placement"]
+    O --> N["TIMPANI-N<br/>Local checks, publication & L1 gate"]
+    N --> APP["Application (libttsched)<br/>Write payload, signal & wait"]
+    APP --> SCHED["Existing TT/CBS Scheduler (BPF)<br/>Final CPU dispatch"]
 ```
 
-The reason for separating responsibilities is simple.
-
-- O validates ordering and executability.
-- N executes the received plan.
-- The application reports data readiness.
-- The TT/CBS scheduler preserves existing timing rules.
-
-Rather than implement every feature at once, work is divided into three phases.
-
-| Phase | What Is Verified |
-|:--|:--|
-| **Phase 0** | `ALL` completion order and basic chained execution in a mixed L1/L2 environment |
-| **Phase 1** | TT time window, CBS response time, `E2E` guarantees, and runtime updates |
-| **Phase 2** | Missing-input `SKIP`, `DATA_TIMEOUT`, Fallback, and restart/recovery |
-
-The current document is based on **Phase 0**. Later-phase functionality is not pulled forward as a Phase 0 completion condition.
+- **TIMPANI-O (Sole planner):** Rejects invalid graphs (cycles, self-references, duplicate predecessors, capacity violations) up front and deterministically generates TT slots (respecting L1 predecessor order) and CBS allocations. On failure, the committed model remains untouched.
+- **TIMPANI-N (Enforcer):** Does not recalculate DAGs or schedulability. Validates local consistency, publishes graph state to shared memory, and enforces the L1 execution gate on the existing `011` resident timer path.
+- **Application (`libttsched`):** Writes result data to its own storage and signals completion via shared memory. No gRPC, daemon IPC, or VFS calls are placed on real-time paths.
+- **TT/CBS Scheduler (`scx_timpani`):** Reuses existing L1 TT and L2 CBS execution paths unchanged without adding a separate Data-Driven queue.
 
 ---
 
-## 4. Who Does What?
-
-| Component | Responsibility |
-|:--|:--|
-| **Pullpiri / Input** | Declares which Task waits for what and the chain's deadline objective |
-| **TIMPANI-O** | Rejects invalid graphs and connects them to the Task's existing TT/CBS plan |
-| **TIMPANI-N** | Applies the received plan and connects predecessor completion state to execution |
-| **Application** | Records result data and signals its own completion |
-| **TT/CBS Scheduler** | Executes a Task whose `Data-Ready` condition is satisfied according to the existing slot/budget rules |
-| **Fault Monitor** | Monitors existing faults. `DATA_TIMEOUT` is a Phase 2 item |
-
-The responsibilities are clearly separated.
-
-- O creates the graph and execution plan.
-- N does not recalculate the graph or schedulability.
-- The application transmits the payload and signals completion.
-- No gRPC or daemon IPC is introduced into the `Data-Ready` path.
-
----
-
-## 5. How Does Execution Continue Once Data Is Ready?
+## 4. How Execution Flows Once Data Is Ready
 
 ```mermaid
 sequenceDiagram
-    participant CAM as Camera
-    participant LIDAR as Lidar
+    participant CAM as Camera (Source)
+    participant LIDAR as Lidar (Source)
     participant SHM as Shared Memory
-    participant FUSION as Sensor Fusion
-    participant PLAN as Collision Decision
+    participant FUSION as Sensor Fusion (Successor)
+    participant PLAN as Collision Decision (Sink)
     participant SCHED as TT/CBS Scheduler
 
-    Note over FUSION,PLAN: Wait for predecessor data completion from the same chain cycle
-    CAM->>CAM: Record camera result
+    CAM->>CAM: Write current-cycle result data
     CAM->>SHM: Mark camera complete
-    SHM-->>FUSION: Lidar incomplete, continue waiting
+    SHM-->>FUSION: Lidar incomplete — keep waiting
 
-    LIDAR->>LIDAR: Record lidar result
+    LIDAR->>LIDAR: Write current-cycle result data
     LIDAR->>SHM: Mark lidar complete
-    SHM-->>FUSION: All required predecessors complete, create one execution candidate
-    FUSION->>SCHED: If L1, check TT slot; if L2, check CBS budget and Gap
+    SHM-->>FUSION: All predecessors complete (ALL) — create 1 candidate
+    FUSION->>SCHED: L1 checks TT slot; L2 checks CBS budget & Gap
     SCHED-->>FUSION: Layer-specific execution permission
-    FUSION->>FUSION: Fuse input from the same instance and record the result
+    FUSION->>FUSION: Process inputs & write result
     FUSION->>SHM: Mark fusion complete
-    SHM-->>PLAN: Create the next-stage execution candidate
+    SHM-->>PLAN: Create next-stage execution candidate
 ```
 
-Data-Driven execution proceeds through four steps.
+Execution proceeds in four steps:
 
-1. **Record Data:** The predecessor Task first writes the final result to the application-owned payload slot corresponding to the current `job_token`.
-2. **Signal Completion:** After writing the result, it reports only its own completion. If an invalid delivery plan or mismatch is found before the first destination is changed, completion is not delivered to any successor Task. Fan-out transaction guarantees for a process crash after the first CAS are outside Phase 0.
-3. **Create One Candidate:** When all completions expected from the successor Task's predecessors are confirmed for the same chain cycle, create exactly one execution candidate. Repetition of the same completion or late completion from another cycle cannot replace the missing condition.
-4. **Check Execution Permission:** In Phase 0, an L1 Task executes in its own TT slot, while an L2 Task executes within the existing CBS budget/Gap conditions. `Activation Window` is added in Phase 1.
-
-### Why Is Completion Signaled Separately for Each Predecessor?
-
-A camera signal cannot fill the lidar completion condition. Each direct predecessor has its own independent completion condition, and the number of predecessors and completion conditions must correspond exactly before publication. Therefore, a repeated completion from one predecessor or a completion from another execution cycle cannot satisfy another missing predecessor.
-
-### How Are False Wakes Prevented?
-
-- **Obtain the same chain-cycle `job_token` and consume it FIFO:** An L1 Source records the Pipeline-period activation ordinal in the Source slot, with a release-valid marker, immediately before actual activation through `Timer Master`; an L2 CBS Source does so through an event adapter/test generator using `ttsched_release_source()`. An L1/L2 Source obtains that recorded value after activation with `ttsched_current_job_token()` and does not recalculate the token from wall clock or an application-local counter. `signal_ready(job_token)` accepts only a signal matching the active `ready_sequence` of the bound generation (duplicate token `EALREADY`; stale/future token and generation mismatch `ESTALE`). `ttsched_init()` preserves token `0` for normal pre-publication startup attachment, while a post-publication `cur > 0` late attachment uses the current `dispatch_counter` as its cursor and does not replay earlier tokens. `wait_data()` FIFO-sequentially consumes only tokens after the attachment cursor, preventing cross-cycle mixing and downstream deadlock.
-- **Apply Only a Valid Connection Plan:** Reject, before execution, a `TaskReference(workload_id, task_id)` violation (Phase 0 is limited to the same workload and a node-unique `1..15`-byte ASCII `task_id`, and rejects duplicate predecessor declarations), an incoming-edge/`required_mask` one-to-one-correspondence (bijection) violation, or missing/duplicate predecessor connections.
-- **Prevent Partial Delivery on Validation Failure:** Before changing any state when one completion signal is delivered to several successor Tasks, preflight-validate the complete outgoing-edge set. If an invalid connection or destination failure is found, no partially delivered state remains. This atomicity is limited to validation failure before the first CAS; rollback/retry after a process crash during CAS is not guaranteed in Phase 0.
-- **Serialize Publication and Perform No-VFS RT Atomic Validation:** Write paths (`signal_ready`, `release_source`, and `Timer Master`) serialize with table publication through `publication_guard` (normal drain `min(5 ms, H/4)` / Safe Abandonment after `50 ms` at shutdown). A writer that already entered the guard completes commit+wake during normal `WRITER_PENDING` drain and stops only on forced invalidation (`magic=0`) or a generation/object change. Read-only Source/Successor APIs protect the `O_RDONLY` mapping with a read-only seqlock and atomic name comparison that do not write to `publication_guard`; `wait_data()` uses a 5 ms bounded futex revalidation wait. `fstat()` size validation occurs only in non-RT `ttsched_init()`; RT paths detect replacement or invalidation without VFS system calls, through atomic loads of `magic`/`generation`/`instance_id`.
-- **Meaning of Safe Abandonment:** If drain exceeds 50 ms, invalidate the old SHM object and replace it with a new-`instance_id` object. Safe Abandonment does not forcibly cancel a writer that has already stopped or a Job already executing with a token, but CAS/wake prevalidation and old-object isolation prevent a late operation from being consumed as new-generation execution. An old-mapping consumer returns `ESTALE`.
-- **Do Not Misinterpret a Control Signal as Data Completion:** A control notification accompanying publication, shutdown, or generation transition returns `ESTALE`; a spurious wake with no state change waits again with `0` executions. An L1 TT Successor also omits `update_current_slot()` and `FUTEX_WAKE` when no `pending ready` exists, avoiding kernel enqueue/kick.
-- **SHM Writer Trust Boundary:** `O_RDWR` grants write permission to the entire `/timpani_ttsched` object, not to an individual pipeline slot. In Phase 0, place only mutually trusted cooperative Tasks in the writer group; untrusted Tasks use RO only. Slot/header integrity against a malicious writer is not part of the POSIX ACL contract.
-- **Preserve Existing Execution Conditions:** `Data-Ready` alone does not bypass an L1 reserved time or L2 budget rule.
-
-Synchronization and interface implementation details are covered in [LLD-009](LLD-009-data-driven-workload.md).
+1. **Write Data:** A predecessor Task writes its current-cycle result to application-owned storage first.
+2. **Signal Completion:** After writing data, it signals completion via shared memory. Multi-successor delivery validates the full outgoing plan before changing any state so validation errors never leave partial notifications.
+3. **Create One Candidate:** Each direct predecessor has an independent completion mark, so an execution candidate is created exactly once only when every predecessor completes for the same execution cycle.
+4. **Enforce Layer Gate:** An L1 successor executes in its allowed TT slot; an L2 successor executes under existing CBS budget and Gap rules.
 
 ---
 
-## 6. How Is the DAG Validated and Executed?
+## 5. Core Safety Principles and Phase 0 Boundaries
 
-### 6.1 Reject Invalid Graphs First
+### Core Safety Principles Guaranteed in Phase 0
 
-| Check | Meaning |
-|:--|:--|
-| **Connections** | Predecessors are designated with `TaskReference(workload_id, task_id)`, and Phase 0 permits references only within the same workload. Every predecessor Task exists, and the graph does not refer to itself or duplicate the same predecessor (`[A, A]`) |
-| **Identifiers and Execution Layer** | A node-unique `1..15`-byte ASCII `task_id`, uniqueness of `(workload_id, task_id)` and no hash-pair collisions are required. `optional TaskInfo.temporal_class` follows explicit-value-first and, when unspecified, `SchedInfo.temporal_class` inheritance |
-| **Cycles** | Tasks must form a consistent front-to-back execution order. If not all can be placed, a cycle such as `A → B → A` exists |
-| **Capacity** | The numbers of Tasks, predecessor connections, and successor connections are within supported limits |
-| **Readiness-Condition Correspondence** | Each direct predecessor is connected to one independent completion condition, with no missing or duplicated completion condition |
+- **Cycle Identity:** Each Source activation issues and consumes a unique cycle token (`job_token`) once, and `ALL` combines only completions from the same cycle. Duplicate, stale, and future signals are rejected without changing state.
+- **Strict Separation of Control Wakes and Data Completion:** Control wakes from table publication, shutdown, or generation switches—as well as spurious wakes—are never consumed as Task execution.
+- **Real-Time Path Purity:** Completion signaling and waiting avoid dynamic allocation, blocking locks, gRPC/IPC, and VFS system calls, and serialize publication against real-time writers with bounded drain guards.
+- **Zero Regression:** Mixed L1/L2 DAGs within a workload coexist with zero regression on non-DAG TT/CBS workloads and `011` ordinary TT runtime table updates.
 
-Exact name, hash, completion-condition, and capacity rules are covered in [LLD-009](LLD-009-data-driven-workload.md). O builds an execution order starting with Tasks that have no predecessor and always selects the same order when there are several candidates.
+### Explicit Phase 0 Exclusions (Not Guaranteed)
 
-If validation fails, only the candidate is discarded; the existing committed model and active table remain unchanged. N does not reconstruct the graph and checks only received connections and local applicability.
-
-### 6.2 Separate the Ready Signal from Actual Execution
-
-1. The predecessor Task writes its result data and then signals `Data-Ready`.
-2. `ALL` becomes ready only when every direct predecessor of the successor Task completes for the same chain cycle.
-3. The Task executes according to its existing execution method.
-   - L1 Task: Even with `ALL` ready, it wakes and executes only in its own allowed TT slot
-   - L2 Task: It is released after `ALL` ready, and actual execution follows the existing CBS budget/Gap conditions
-4. The application manages actual payload, while shared state contains only readiness and execution permission.
-
-Thus, Data-Ready means **“the data dependencies are satisfied”**, not **“execute immediately.”** The original L1/L2 rules of the Task make the final execution decision.
-
-### 6.3 Guarantee Scope by Phase
-
-| Phase | What It Guarantees |
-|:--|:--|
-| **Phase 0** | Rejects invalid DAGs and readiness-condition correspondences; prevents repeated or different-execution-instance completion from misidentifying `ALL`; prevents execution from preflight failure or control signals; and complies with existing TT/CBS execution rules |
-| **Phase 1** | Validates `E2E` of mixed DAGs including TT Window and CBS response time |
-| **Phase 2** | Handles missing-input `SKIP`, root-cause `DATA_TIMEOUT`, Fallback, and recovery |
----
-
-## 7. What Is Verified in Phase 0?
-
-| Category | Phase 0 Baseline |
-|:--|:--|
-| **Guaranteed** | A valid DAG and consistent readiness-condition correspondence; execution after all predecessors for the same chain cycle complete; same-token visibility in ready/dispatch when payload obeys the publish-before-signal contract; prevention of partial notification and control-wake execution on preflight failure before the first CAS; and no basic regression in existing L1/L2 Tasks |
-| **Not Guaranteed in Phase 0** | Crash-atomic fan-out, rollback, automatic retry, or quarantine after a Source process crash following the first CAS |
-| **Test Form** | Continuous operation of a basic chain under a single-node, fixed-table, explicit-period condition |
-| **Execution Layer** | Each Task retains its original L1 TT or L2 CBS layer, and `ALL` adds only that layer's execution-permission condition |
-| **Not Yet Guaranteed** | `Activation Window`, quantitative `E2E`, runtime updates of a Pipeline-containing table, and fault recovery/Fallback |
-| **Related Baseline** | Follow stable publication and control-wake separation in [DDR-011](DDR-011-runtime-table-update.md) (`REQ-011` link) to prevent normal TT-update regression |
-
-Phase 0 completion means that the basic Data-Driven chain operates; it does not imply functional-safety/Fail-Safe operational approval or all real-time guarantees.
+- **Payload Byte Integrity:** TIMPANI guarantees `token`, `ALL`, and `dispatch` ordering only. Payload location, format, and overwrite protection remain application contracts observed as PoC diagnostics.
+- **Cooperative Execution Only:** Automatic rollback, retry, or quarantine after a Source process crashes mid-commit belongs to Phase 2 recovery.
+- **No Late Attach:** Attaching mid-stream to an already active generation is explicitly rejected in Phase 0; chain-level resynchronization belongs to Phase 1/2.
+- **Phase Boundaries:** Runtime updates of tables containing a Pipeline (Phase 1) and mixing `008` Event queues with `009` Data-Ready on the same L2 Task (Phase 1) are outside Phase 0.
 
 ---
 
-## 8. What Is Verified in the Example?
+## 6. Phase 0 Verification Objectives and Approval Status
 
-Phase 0 demonstrates core behavior with a four-Task sensor-fusion chain.
+### Verification Objectives
 
-| Task | Role | What This Example Verifies |
+Using the 4-Task sensor-fusion chain (`Camera + Lidar → Sensor Fusion → Collision Decision`) with each node varied between L1(TT) and L2(CBS), Phase 0 verifies all four combinations—**`TT→TT`, `TT→CBS`, `CBS→TT`, and `CBS→CBS`**—against three criteria:
+
+- **Correct Ordering:** Successors execute only after all predecessors complete, obeying their L1 TT or L2 CBS rules.
+- **Zero False Execution:** Missing predecessors, duplicate/mismatched cycle tokens, invalid graphs, and control wakes cause `0` erroneous executions.
+- **Regression & Determinism:** Existing TT/CBS and `011` ordinary TT updates have `0` regressions, and identical inputs produce identical plans regardless of submission order.
+
+*(Host unit tests and Linux `sched_ext` target tests are reported separately.)*
+
+### Design Approval Status (as of 2026-12-02)
+
+| Decision Area | Status | Summary Direction |
 |:--|:--|:--|
-| Camera | Source | Reports only its own processing completion |
-| Lidar | Source | Has completion state independent of the camera |
-| Sensor Fusion | Successor | Executes only after both camera and lidar finish |
-| Collision Decision | Successor / Sink | Executes in sequence after fusion completes |
-
-The example Tasks are each changed between TT and CBS for verification. This verifies that TT→TT, TT→CBS, CBS→TT, and CBS→CBS connections all use the same data-dependency rules.
-
-Phase 0 pass/fail is determined by these four checks.
-
-| Observation | Pass Condition |
-|:--|:--|
-| **Normal Chain** | Predecessor completion order is not violated, and each Task executes according to its original TT/CBS rules |
-| **Partial Input** | If a required predecessor is missing or completion belongs to a different chain cycle, successor execution is 0 |
-| **Invalid Input and Wakes** | Invalid graph/readiness correspondence/shared state is rejected before application, and a control wake does not lead to work execution |
-| **Regression and Determinism** | Existing TT/CBS behavior does not regress, and the same execution plan is produced when input order changes |
-
-See [SRS-009](SRS-009-data-driven-workload.md) for exact values and each test ID.
+| **Declaration Interface (`OI-DD-01`)** | **Phase 0 Design Approved** | Preserves existing `008` field allocations while adding per-task execution-layer override and same-workload DAG predecessor declarations |
+| **Shared Memory & API (`OI-DD-02`)** | **Phase 0 Design Approved** | Extends the `011` `/timpani_ttsched` layout backward with single-claim Source activation, read-only Successor wait, and active-generation late-attach rejection *(joint ABI reconciliation deferred to the future `008` SHM v2 PR)* |
+| **TT/CBS Execution Connection (`OI-DD-03`)** | **Phase 0 Design Approved** | Integrates with the `011` resident timer path for L1 slot gating and reuses BPF CBS gating for L2 while keeping `008` Event queues separate per Task in Phase 0 |
+| **Follow-On Extensions (`OI-DD-04`–`08`)** | **Open (Phase 1/2)** | `Activation Window`, quantitative `E2E`, Pipeline runtime updates, `008` Event/Job integration, `SKIP`/`DATA_TIMEOUT`/recovery |
 
 ---
 
-## 9. What Is Observed, and in What Order Does the Work Proceed?
-
-### Phase 0 Observations
-
-- **Ordering:** Did a successor start only after all predecessors completed?
-- **Execution Layer:** Did L1 Tasks follow TT rules and L2 Tasks follow CBS rules?
-- **False Wake:** Did partial input, table publication, or a shutdown signal fail to cause execution?
-- **Regression:** Did existing TT/CBS behavior remain unchanged after adding Data-Driven connections?
-- **Boundary Conditions:** Were token/clock, late attach, payload, crash failpoint, ACL trust, generation isolation, and fan-out contention separately observed as failure or assumption departure in SRS-009 `BM-DD-P0-01` through `07`?
-
-Host unit tests and actual Linux `sched_ext` target tests are distinguished. Items not executed on the target remain unverified.
-
-### Recommended Sequence
-
-1. Confirm the approval scope for common DAG metadata and the application API.
-2. Implement DAG validation in O and connect it to the existing TT/CBS execution plan.
-3. Connect `ALL` readiness signaling and per-layer execution permission in N and the application.
-4. Verify basic TT→TT, TT→CBS, CBS→TT, and CBS→CBS chains and partial-input cases.
-
----
-
-## 10. Approval Status and Follow-On Agreement Items
-
-| Decision | Phase 0 Status / Follow-On Review Question |
-|:--|:--|
-| **Pipeline Declaration Format (`OI-DD-01`)** | **Approval pending (proposed)** — `TaskInfo.min_inter_arrival_us = 11`, `TaskInfo.temporal_class = 12`, `predecessors = 13`; explicit-first `optional TaskInfo.temporal_class` with inheritance only when absent. Explicit `TEMPORAL_PERIODIC = 0` selects L1 and supersedes the 008 P2 placeholder `0 = inherit`; `CON-DD-05` must approve that semantic change and schema incorporation. Use same-workload `TaskReference` (node-unique `1..15`B ASCII `task_id` ↔ `TaskInfo.name`, reject duplicate predecessors), `(workload_id_hash, task_id_hash)` common metadata, and keep `ExecutionModel.DATA_FLOW` unused/rejected in Phase 0 |
-| **Shared Memory/API (`OI-DD-02`)** | **Approval pending (proposed conditional contract)** — preserve the full 1296B current legacy ABI (`tasks[32]` + `releases[32]`) and append a `40B` extension header plus `pipeline[]` at byte 1296, producing a fixed 3640B Pipeline object; `ttsched_current_job_token()` reads a Source token, while `wait_data()` uses a read-only seqlock/FIFO and a 5 ms bounded futex recheck; preserve `void ttsched_init()`, 784B/1296B legacy compatibility, non-RT `fstat()` plus RT no-VFS validation, role-correct Source/Successor APIs, and `publication_guard` Safe Abandonment conditions |
-| **TT/CBS Execution Connection (`OI-DD-03`)** | **Approval pending (proposed conditional contract)** — share one L1 Source ordinal per logical SHM Task across repeated TtSlots (`period < H`); acquire the Timer Master guard and release only after successful ownership; after an L1 TT slot checks `pending`, perform `update_current_slot()`, `dispatch_counter++`, and `FUTEX_WAKE` (omit all when `pending == false`, prohibit `SLOT_NONE` overwrite, kernel BPF `ops.enqueue()` handles kick); after L2 `ALL` fan-out commit, apply the CBS budget/Gap gate; conditional on mixed-combination, partial-input, and prevalidation tests |
-| **Subsequent Timing and Recovery Contract (`OI-DD-04` through `08`)** | **Open in Phase 1/2** — mixed-DAG `E2E`, `Activation Window`, Pipeline updates, and criteria for `SKIP`, `DATA_TIMEOUT`, Fallback, and restart recovery |
-
-In Phase 0, verify **basic mixed L1/L2 chain operation without changing Task class**. The approval-pending proposals in the table (`OI-DD-01`, `OI-DD-02`, and `OI-DD-03`) are not merge approvals. Apply their protocol, SHM, and public API changes only after Project Leader approval and the specified validation tests.
-
----
-
-## 11. When Should the Detailed Documents Be Read?
+## 7. Detailed Document Guide
 
 | Document | When to Read It |
 |:--|:--|
-| [REQ-009](REQ-009-data-driven-workload.md) | To verify supported scope and requirements |
-| [SRS-009](SRS-009-data-driven-workload.md) | To verify exact Phase 0 validation conditions and pass criteria |
-| [DDR-009](DDR-009-data-driven-workload.md) | To verify design decisions and their rationale |
-| [HLD-009](HLD-009-data-driven-workload.md) | To verify responsibilities and the overall O, N, and application flow |
-| [LLD-009](LLD-009-data-driven-workload.md) | To verify structures, states, algorithms, and implementation order |
-| [OVERVIEW-008 (Korean)](kor/OVERVIEW-008-event-driven-workload-support.md) | To compare the boundary with the Event-Driven model |
-| [REQ-011](REQ-011-runtime-table-update.md) / [DDR-011](DDR-011-runtime-table-update.md) | To compare runtime table update and lifecycle constraints |
+| [REQ-009](REQ-009-data-driven-workload.md) | Overall objectives, Phase 0/1/2 scope, requirements, and acceptance criteria |
+| [SRS-009](SRS-009-data-driven-workload.md) | Phase 0 software requirements, verification scenarios (`TC-DD-P0-001`–`006`), and boundary matrix |
+| [DDR-009](DDR-009-data-driven-workload.md) | Core architecture decisions (`D-DD-P0-01`–`05`), alternatives, and rationale |
+| [HLD-009](HLD-009-data-driven-workload.md) | Component responsibilities and end-to-end execution flow across O, N, App, and BPF |
+| [LLD-009](LLD-009-data-driven-workload.md) | `.proto` schemas, shared-memory layouts, CAS algorithms, and Timer Master integration details |
+| [OVERVIEW-008](OVERVIEW-008-event-driven-workload-support.md) | Boundary comparison with the Event-Driven model |
+| [REQ-011](REQ-011-runtime-table-update.md) / [DDR-011](DDR-011-runtime-table-update.md) | Runtime table update and shared-memory publication stability contracts |
 
-**Recommended Reading Order:** Overview → REQ → DDR → HLD → SRS → LLD. Consult 008 and 011 together when addressing common SHM, runtime update, and shutdown contracts.
+**Recommended Reading Order:** Overview → REQ → DDR → HLD → SRS → LLD
