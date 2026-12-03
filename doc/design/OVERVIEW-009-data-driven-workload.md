@@ -46,11 +46,11 @@ Driving such a pipeline with fixed timing (Time-Triggered) alone creates two lim
 - **Unnecessary delay:** When an earlier stage finishes early, the next stage still waits idly until its next reserved time.
 - **Premature execution:** When an earlier stage runs late, a successor waking at its fixed slot can read incomplete data.
 
-Data-Driven Workload solves both by **making a successor Task an execution candidate only after all required predecessor data is ready**, while delegating actual CPU execution to each Task's existing **L1(TT) or L2(CBS)** rules:
+Data-Driven Workload addresses these constraints according to each Task's execution layer by **making a successor Task an execution candidate only after all required predecessor data is ready**, while delegating actual CPU execution to its existing **L1(TT) or L2(CBS)** rules:
 
-- **Correct ordering:** A successor Task never executes before every direct predecessor completes.
-- **Preserved scheduling rules:** Graph roles (`Source`/`Successor`) do not change a Task's L1/L2 layer, and `Data-Ready` never bypasses TT slots or CBS budgets.
-- **Clear data boundary:** Payload storage, transfer, and ownership belong to the application; TIMPANI manages only dependency readiness and execution order.
+- **Readiness and order protection (both L1 and L2):** A successor Task never executes before every direct predecessor completes, eliminating premature execution on incomplete data when an earlier stage runs late.
+- **Layer-specific timing behavior:** An **L1(TT) successor** still waits for its reserved TT slot even when predecessors finish early (preserving TT slot determinism and omitting execution only when data is not ready). An **L2(CBS) successor** becomes Runnable immediately upon `ALL` completion under its existing CBS budget, CPU, and Gap rules, so early predecessor completion can reduce waiting delay for CBS stages.
+- **Preserved scheduling rules and data boundary:** Graph roles (`Source`/`Successor`) do not change a Task's L1/L2 layer, `Data-Ready` never bypasses TT slots or CBS budgets, and payload storage, transfer, and ownership remain the application's responsibility.
 
 ---
 
