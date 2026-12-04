@@ -17,10 +17,10 @@ SPDX-License-Identifier: MIT
 | Key Question | Summary Answer |
 |:--|:--|
 | **Why is it needed?** | Fixed timing alone cannot simultaneously avoid unnecessary idle waits when an earlier stage finishes early and premature execution before predecessor data is ready |
-| **What changes?** | `Data-Ready` communicates predecessor data completion, while existing TT/CBS schedulers keep final execution permission |
+| **What changes?** | `Data-Ready` communicates predecessor data completion while existing TT/CBS schedulers keep final execution permission. This introduces **4 explicit overrides that conflict with prior assumptions** (per-task layer mixing, Phase 0 Pipeline update blocking/retire-on-transition, DAG-aware L1 slot order, and gated L1 wait/permissions) alongside **3 additive supplements** (backward SHM extension, DAG validation, and zero-change BPF reuse) ([§2 Detailed Comparison](#2-what-changes-from-the-existing-design-conflicts-vs-supplements)) |
 | **How much is supported now?** | The current baseline is **Phase 0** (single-node, fixed-table, mixed L1/L2 basic `ALL` chains). Time windows (`Window`), quantitative `E2E`, runtime updates, and fault recovery are staged in Phase 1/2 |
 
-> This document is an introductory summary of the 009 design chain. Detailed protocol fields, shared-memory layouts, state machines, and test criteria are governed by the normative documents in [§7 Detailed Document Guide](#7-detailed-document-guide).
+> This document is an introductory summary of the 009 design chain. Detailed protocol fields, shared-memory layouts, state machines, and test criteria are governed by the normative documents in [§8 Detailed Document Guide](#8-detailed-document-guide).
 
 ---
 
@@ -54,7 +54,61 @@ Data-Driven Workload addresses these constraints according to each Task's execut
 
 ---
 
-## 2. Core Principle: Separating `Data-Ready` from `Dispatch`
+## 2. What Changes from the Existing Design? (Conflicts vs. Supplements)
+
+Rather than rebuilding TIMPANI (`001`, `004`, `007`, `008`, `011`) from scratch, 009 **explicitly overrides only the assumptions that conflict with data pipelines (Conflicts / Overrides)** while **building additively on top of everything else (Supplements / Extensions)**. All items below are ordered from **highest to lowest importance and change volatility (1 → 7)**.
+
+### Change Ranking at a Glance (Highest Importance & Volatility First)
+
+| Rank | Type | Importance / Volatility | Area | Key Change vs. Existing Design |
+|:-:|:--|:--:|:--|:--|
+| **1** | **Conflict / Override** | Critical / High | Workload & Task classification (`001`, `007`, `008`) | Replaces single-layer-per-workload assumption with per-task L1/L2 mixing inside one chain; supersedes `0 = inherit` with `explicit 0 = L1, absent = inherit` |
+| **2** | **Conflict / Override** | Critical / High | Runtime table updates & SHM replacement (`011`) | Rejects Phase 0 runtime updates whenever either active or candidate table has a Pipeline; retires active Pipeline SHM objects instead of resetting counters in place |
+| **3** | **Conflict / Override** | High / High | L1 slot ordering & `DATA_FLOW` model (`004`, `007`) | Replaces pure Deadline-Monotonic (DM) order on L1→L1 edges with per-occurrence DAG predecessor-after placement; fixes `DATA_FLOW` as unused/rejected in Phase 0 |
+| **4** | **Conflict / Override** | High / Medium–High | L1 waiting, wakeups & permissions (`libttsched`, `Timer Master`) | Gates L1 successors on `Data-Ready`, adds a persistent cursor so L1 sources never miss their first release, and separates writer (`O_RDWR`) from reader (`O_RDONLY`) permissions |
+| **5** | **Supplement / Extension** | High / Medium | Shared memory & `libttsched` API (`011`) | Appends Pipeline state behind the existing `011` SHM layout without shifting existing fields; preserves existing API signatures and L1 deadline-miss (`FAULT_DMISS`) reporting |
+| **6** | **Supplement / Extension** | Medium / Low–Medium | Offline planning (`Timpani-O`) | Adds DAG validation with failure rollback, separates common dependency metadata from TT/CBS configs, and computes positive hyperperiods for CBS-only chains |
+| **7** | **Supplement / Extension** | Medium / Low | Kernel scheduler (`scx_timpani`) & `008` Event boundary | Reuses kernel BPF TT/CBS paths with zero code changes; keeps `008` Event queues and `009` Data-Ready mutually exclusive per L2 Task in Phase 0 |
+
+### 2.1 Parts That Conflict with and Override the Existing Design (Ranks 1–4)
+
+Keeping these prior rules unchanged would make mixed pipelines impossible or introduce deadlocks and premature executions; 009 therefore explicitly supersedes them.
+
+1. **[Rank 1] Single-Layer Workload Assumption → Per-Task L1/L2 Mixing & Replacing `0 = inherit`**
+   - **Existing → 009 Change:** Prior designs assumed all Tasks in one workload share one temporal layer (all L1 or all L2), and `008`'s reserved placeholder treated Task class value `0` as "inherit workload default." 009 allows per-task optional overrides so L1(TT) and L2(CBS) Tasks can coexist inside one pipeline: an **explicit `0` (Periodic) selects L1**, while **only an absent field** inherits the workload default.
+   - **Why 009 changes it:** Real sensor-fusion pipelines mix periodic sensing/control (L1 TT) with variable-cost processing (L2 CBS). If `0` meant "inherit," there would be no way to mark an L1 Task inside an L2-default workload.
+
+2. **[Rank 2] In-Place Table Updates → Phase 0 Pipeline Update Blocking & Retire-on-Transition**
+   - **Existing → 009 Change:** `011` ordinary TT runtime updates overwrite the same `/timpani_ttsched` shared memory object in place and reset counters. In Phase 0, 009 rejects runtime updates whenever **either the active or candidate table contains a Pipeline** (covering addition, replacement, and removal), and when an active Pipeline object is retired or replaced, it preserves the retired object's kicked counter without resetting it to `0` and switches to a brand-new SHM object. *(Ordinary `011` TT updates where neither table has a Pipeline remain unchanged.)*
+   - **Why 009 changes it:** Overwriting an active Pipeline in place risks mixing completion signals across generations or causing a waiting Task to miss a wakeup after a counter reset and block indefinitely.
+
+3. **[Rank 3] Pure Deadline-Monotonic (DM) L1 Placement → Per-Occurrence DAG Ordering & Unused `DATA_FLOW`**
+   - **Existing → 009 Change:** `Timpani-O` previously ordered all L1 TT slots purely by shortest deadline (DM), and the protocol enum contained an `ExecutionModel.DATA_FLOW` entry that looked like a separate scheduling layer. 009 orders L1→L1 edges by **DAG topological rank and places each successor occurrence after the matching predecessor occurrence completes** (leaving non-DAG L1 Tasks in pure DM order), and fixes `DATA_FLOW` as unused/rejected in Phase 0.
+   - **Why 009 changes it:** Pure DM ordering can schedule a downstream L1 slot earlier than its predecessor in the same period, making same-period delivery impossible. Treating `DATA_FLOW` as a separate scheduling layer would break existing L1 TT and L2 CBS timing guarantees instead of reusing them.
+
+4. **[Rank 4] Unconditional Periodic Wakes → `Data-Ready` Gating, Persistent Source Cursor & R/W Permission Split**
+   - **Existing → 009 Change:** Previously, `Timer Master` woke L1 Tasks every period unconditionally, apps waited relative to the counter read at call time, and a single read-only (`O_RDONLY`) mapping covered all `libttsched` calls. In 009, L1 successors wake in their TT slot only when `ALL` data is ready (skipping execution when unready), L1 sources use a persistent cursor so the first release right after init is never missed, and producer writes (`O_RDWR`) are separated from read-only consumer waits (`O_RDONLY`).
+   - **Why 009 changes it:** Waking an unready L1 successor causes it to read incomplete data, and missing an L1 source's first release stalls the entire chain behind an unconsumed token. Splitting writer and reader permissions allows atomic completion updates without letting untrusted consumers corrupt shared state.
+
+### 2.2 Parts That Preserve and Supplement the Existing Design (Ranks 5–7)
+
+These areas keep existing contracts intact and either extend them additively or reuse them directly.
+
+5. **[Rank 5] Backward Extension of `/timpani_ttsched` SHM & New `libttsched` Pipeline APIs**
+   - **Existing → 009 Supplement:** Keeps the entire existing `011` `/timpani_ttsched` prefix (`tasks`, `releases`, protocol version) and existing `ttsched_init()` / `ttsched_wait_next_period()` signatures untouched, appending Pipeline state behind it along with 4 Pipeline APIs. Preserves existing L1 deadline-miss (`FAULT_DMISS`) reporting for L1 successors as well.
+   - **Why 009 supplements it:** Maintains full backward compatibility with existing TT workloads and `011` tooling while delivering microsecond-scale completion signaling on real-time paths without gRPC, daemon IPC, or VFS calls.
+
+6. **[Rank 6] DAG Validation, Separated Common Metadata & CBS-Only Hyperperiod in `Timpani-O`**
+   - **Existing → 009 Supplement:** Adds upfront DAG validation (rejecting cycles, self-references, and duplicate predecessors) with safe rollback on failure, emits dependency metadata separately from TT/CBS execution configs, and computes a positive hyperperiod (LCM of CBS periods) even for CBS-only pipelines.
+   - **Why 009 supplements it:** Blocks invalid graphs before they ever reach real-time nodes and keeps `Timpani-N` focused on fast enforcement without recalculating DAGs or schedulability.
+
+7. **[Rank 7] Zero-Change Kernel BPF (`scx_timpani`) Reuse & `008` Event Boundary**
+   - **Existing → 009 Supplement:** Adds zero Data-Driven queues or dependency logic to kernel BPF (`scx_timpani`), reusing existing L1 TT and L2 CBS dispatch paths unchanged. In Phase 0, `008` Event queues and `009` Data-Ready waits are simply kept separate per L2 Task (unified in Phase 1).
+   - **Why 009 keeps it unchanged:** Linux `sched_ext` BPF cannot directly wake sleeping threads and application containers must not require `CAP_BPF`. Handling readiness and wakeups in userspace SHM while letting BPF focus strictly on proven TT/CBS execution is the safest path with zero scheduler regression risk.
+
+---
+
+## 3. Core Principle: Separating `Data-Ready` from `Dispatch`
 
 | Activation Model | When a Task Becomes a Candidate | What Grants Final Execution |
 |:--|:--|:--|
@@ -89,7 +143,7 @@ Phase 0 uses **`ALL`** (all direct predecessors required) as its sole trigger mo
 
 ---
 
-## 3. Phases (Phase 0 / 1 / 2) and Component Responsibilities
+## 4. Phases (Phase 0 / 1 / 2) and Component Responsibilities
 
 To manage complexity, Data-Driven support is staged across three phases:
 
@@ -116,7 +170,7 @@ flowchart LR
 
 ---
 
-## 4. How Execution Flows Once Data Is Ready
+## 5. How Execution Flows Once Data Is Ready
 
 ```mermaid
 sequenceDiagram
@@ -150,7 +204,7 @@ Execution proceeds in four steps:
 
 ---
 
-## 5. Core Safety Principles and Phase 0 Boundaries
+## 6. Core Safety Principles and Phase 0 Boundaries
 
 ### Core Safety Principles Guaranteed in Phase 0
 
@@ -168,7 +222,7 @@ Execution proceeds in four steps:
 
 ---
 
-## 6. Phase 0 Verification Objectives and Approval Status
+## 7. Phase 0 Verification Objectives and Approval Status
 
 ### Verification Objectives
 
@@ -191,7 +245,7 @@ Using the 4-Task sensor-fusion chain (`Camera + Lidar → Sensor Fusion → Coll
 
 ---
 
-## 7. Detailed Document Guide
+## 8. Detailed Document Guide
 
 | Document | When to Read It |
 |:--|:--|
