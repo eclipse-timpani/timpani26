@@ -606,6 +606,7 @@ int main(int argc, char** argv)
             fault.set_fault_type(to_proto_fault_type(event.fault_type));
             fault.set_dmiss_count(current_dmiss);
             fault.set_current_limit(0);  // debug: limit info is in FaultMonitor logs
+            fault.set_count(timpani::node::fault_report_count(event.fault_type));
 
             std::cout << "[main] Fault threshold exceeded! Forwarding fault to Timpani-O. "
                       << "workload_hash=0x" << std::hex << event.workload_id_hash

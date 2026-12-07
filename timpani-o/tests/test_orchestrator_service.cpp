@@ -8,9 +8,11 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../src/fault_client.h"
+#include "../src/fault_type_map.h"
 #include "../src/orchestrator_service.h"
 
 class OrchestratorServiceTestPeer
@@ -360,8 +362,150 @@ TEST_F(OrchestratorServiceTest, NodeStreamDispatchesEventsAndForwardsFaults)
     EXPECT_EQ(forwarded_faults[0].cumulative_dmiss(), 2U);
     EXPECT_EQ(forwarded_faults[1].workload_id(), "workload-2");
     EXPECT_EQ(forwarded_faults[1].task_name(), "task-2");
-    EXPECT_EQ(forwarded_faults[1].type(), schedinfo::v1::FaultType::UNKNOWN);
+    EXPECT_EQ(forwarded_faults[1].type(),
+              schedinfo::v1::FaultType::BUDGET_EXCEED);
     EXPECT_EQ(forwarded_faults[1].cumulative_dmiss(), 3U);
+}
+
+TEST_F(OrchestratorServiceTest, NodeStreamForwardsFaultTypeAndCountToPullpiri)
+{
+    // Arrange
+    ConnectNode();
+    timpani::node::v1::NodeEvent budget_event;
+    auto* budget = budget_event.mutable_fault();
+    budget->set_workload_id("workload-1");
+    budget->set_task_id("task-1");
+    budget->set_fault_type(timpani::node::v1::FaultType::BUDGET_EXCEED);
+    budget->set_count(1);
+    timpani::node::v1::NodeEvent mit_event;
+    auto* mit = mit_event.mutable_fault();
+    mit->set_workload_id("workload-2");
+    mit->set_task_id("task-2");
+    mit->set_fault_type(timpani::node::v1::FaultType::MIT_VIOLATION);
+    mit->set_count(5);
+
+    // Act
+    ASSERT_TRUE(stream_->Write(budget_event));
+    ASSERT_TRUE(stream_->Write(mit_event));
+
+    // Assert
+    ASSERT_TRUE(WaitForFaultCount(2));
+    const auto forwarded_faults = fault_service.GetReceivedFaults();
+    ASSERT_EQ(forwarded_faults.size(), 2U);
+    EXPECT_EQ(forwarded_faults[0].type(),
+              schedinfo::v1::FaultType::BUDGET_EXCEED);
+    EXPECT_EQ(forwarded_faults[0].count(), 1U);
+    EXPECT_EQ(forwarded_faults[1].type(),
+              schedinfo::v1::FaultType::MIT_VIOLATION);
+    EXPECT_EQ(forwarded_faults[1].count(), 5U);
+}
+
+TEST_F(OrchestratorServiceTest, NodeStreamLeavesCountZeroWhenNodeDidNotSetIt)
+{
+    // Arrange
+    ConnectNode();
+    timpani::node::v1::NodeEvent dmiss_event;
+    auto* dmiss = dmiss_event.mutable_fault();
+    dmiss->set_workload_id("workload-1");
+    dmiss->set_task_id("task-1");
+    dmiss->set_fault_type(timpani::node::v1::FaultType::DMISS);
+    dmiss->set_dmiss_count(4);
+
+    // Act
+    ASSERT_TRUE(stream_->Write(dmiss_event));
+
+    // Assert: the verification-only dmiss_count is not reused as count
+    ASSERT_TRUE(WaitForFaultCount(1));
+    const auto forwarded_faults = fault_service.GetReceivedFaults();
+    ASSERT_EQ(forwarded_faults.size(), 1U);
+    EXPECT_EQ(forwarded_faults[0].type(), schedinfo::v1::FaultType::DMISS);
+    EXPECT_EQ(forwarded_faults[0].count(), 0U);
+    EXPECT_EQ(forwarded_faults[0].cumulative_dmiss(), 4U);
+}
+
+TEST_F(OrchestratorServiceTest, NodeStreamForwardsValueUnknownToThisBuildAsUnknown)
+{
+    // Arrange: proto3 enums are open, a newer node can send a value this
+    // build lacks; an integer cast would pass it on to Pullpiri unchanged.
+    constexpr int kValueFromNewerNode = 99;
+    ConnectNode();
+    timpani::node::v1::NodeEvent newer_event;
+    auto* newer = newer_event.mutable_fault();
+    newer->set_workload_id("workload-1");
+    newer->set_task_id("task-1");
+    newer->set_fault_type(
+        static_cast<timpani::node::v1::FaultType>(kValueFromNewerNode));
+
+    // Act
+    ASSERT_TRUE(stream_->Write(newer_event));
+
+    // Assert
+    ASSERT_TRUE(WaitForFaultCount(1));
+    const auto forwarded_faults = fault_service.GetReceivedFaults();
+    ASSERT_EQ(forwarded_faults.size(), 1U);
+    EXPECT_EQ(forwarded_faults[0].type(), schedinfo::v1::FaultType::UNKNOWN);
+}
+
+TEST(FaultTypeMapTest, MapsEveryReportedNodeFaultTypeToSameMeaning)
+{
+    using NodeType = timpani::node::v1::FaultType;
+    using PullpiriType = schedinfo::v1::FaultType;
+    using timpani::orchestrator::map_node_fault_type;
+
+    // Arrange
+    const std::vector<std::pair<NodeType, PullpiriType>> expected_pairs = {
+        {NodeType::UNKNOWN, PullpiriType::UNKNOWN},
+        {NodeType::DMISS, PullpiriType::DMISS},
+        {NodeType::BUDGET_EXCEED, PullpiriType::BUDGET_EXCEED},
+        {NodeType::WATCHDOG, PullpiriType::WATCHDOG},
+        {NodeType::MIT_VIOLATION, PullpiriType::MIT_VIOLATION},
+    };
+
+    for (const auto& [node_type, pullpiri_type] : expected_pairs) {
+        // Act
+        const PullpiriType mapped = map_node_fault_type(node_type);
+
+        // Assert
+        EXPECT_EQ(mapped, pullpiri_type)
+            << timpani::node::v1::FaultType_Name(node_type);
+    }
+}
+
+TEST(FaultTypeMapTest, MapsValueUnknownToThisBuildToUnknown)
+{
+    // Arrange: proto3 enums are open, a newer node can send a value this
+    // build lacks.
+    constexpr int kValueFromNewerNode = 99;
+    const auto unknown_value =
+        static_cast<timpani::node::v1::FaultType>(kValueFromNewerNode);
+
+    // Act
+    const auto mapped = timpani::orchestrator::map_node_fault_type(unknown_value);
+
+    // Assert
+    EXPECT_EQ(mapped, schedinfo::v1::FaultType::UNKNOWN);
+}
+
+TEST(FaultTypeMapTest, MapsByNameForEveryValueOfTheNodeEnum)
+{
+    // Guards against a node enum value that is added later but not mapped.
+    // Arrange
+    const auto* node_enum = timpani::node::v1::FaultType_descriptor();
+    const auto* pullpiri_enum = schedinfo::v1::FaultType_descriptor();
+
+    for (int i = 0; i < node_enum->value_count(); ++i) {
+        const auto* node_value = node_enum->value(i);
+        const auto* same_name = pullpiri_enum->FindValueByName(node_value->name());
+        const int expected = same_name ? same_name->number()
+                                       : schedinfo::v1::FaultType::UNKNOWN;
+
+        // Act
+        const auto mapped = timpani::orchestrator::map_node_fault_type(
+            static_cast<timpani::node::v1::FaultType>(node_value->number()));
+
+        // Assert
+        EXPECT_EQ(mapped, expected) << node_value->name();
+    }
 }
 
 }  // namespace
