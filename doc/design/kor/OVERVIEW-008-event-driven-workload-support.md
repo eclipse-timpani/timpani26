@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 | 독자 | 아키텍처·스케줄러·애플리케이션·검증 담당자 |
 | 기준 | 2026-11-26. 008 설계 체인(REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, LLD-008 v5.3), 스로틀 계약 개정 `937ca3c`와 후속 표현 정리, 게시자·생산자 용어 정리, 최종 리뷰 정정, [앱 개발자 가이드](GUIDE-008-event-driven-app-developer-guide.md) 포함 |
 | 상태 | **Draft / P1 구현 전** |
-| 개정 | 2026-11-17 리뷰 진행용으로 간결하게 다시 정리했다. 2026-11-18 용어를 정식 문서와 통일하고 Project Leader(작성자)의 결정(P1/P2 범위, CBS 예산 관리와 Event/Job 관리의 책임 구분, P1 정책 경계)을 반영했다. $L_{post}$ 상한은 기준 게시자 구성에서 TIMPANI가 지키는 요구사항으로 두고, 배포가 그 구성을 만족하는 것을 가정(A-10)으로 추가했다. 2026-11-19 예산 소진과 실제 스로틀의 구분을 그림·설명·검증 계획에 반영했다. 2026-11-24 최신 문서와 동기화했다(예산 소진·스로틀 용어, 앱 개발자 가이드 연결, 근거 절 표기). 2026-11-26 게시자·생산자 용어를 정리하고 용어 절에 두 용어의 정의를 넣었다. 같은 날 정식 문서의 최종 리뷰 정정(거절 종류별 계수, 응답 시간 통계 대상, 소비 상한의 초과 실행 허용치, Job 로그 항목 등. 전체 목록은 각 문서의 변경 이력에 있다)을 기준에 포함했다. |
+| 개정 | 2026-11-17 리뷰 진행용으로 간결하게 다시 정리했다. 2026-11-18 용어를 정식 문서와 통일하고 Project Leader(작성자)의 결정(P1/P2 범위, CBS 예산 관리와 Event/Job 관리의 책임 구분, P1 정책 경계)을 반영했다. $L_{post}$ 상한은 기준 게시자 구성에서 TIMPANI가 지키는 요구사항으로 두고, 배포가 그 구성을 만족하는 것을 가정(A-10)으로 추가했다. 2026-11-19 예산 소진과 실제 스로틀의 구분을 그림·설명·검증 계획에 반영했다. 2026-11-24 최신 문서와 동기화했다(예산 소진·스로틀 용어, 앱 개발자 가이드 연결, 근거 절 표기). 2026-11-26 게시자·생산자 용어를 정리하고 용어 절에 두 용어의 정의를 넣었다. 같은 날 정식 문서의 최종 리뷰 정정(거절 종류별 계수, 응답 시간 통계 대상, 소비 상한의 초과 실행 허용치, Job 로그 항목 등. 전체 목록은 각 문서의 변경 이력에 있다)을 기준에 포함했다. 2026-12-08 3절에 소절 [Event 경로에서 TIMPANI-N 데몬의 역할 (구현된 P1)](#event-경로에서-timpani-n-데몬의-역할-구현된-p1)을 추가하고, P1의 제한 사항 표에 데몬 재시작 행 하나를 추가했다. |
 
 ## 리뷰 순서
 
@@ -152,6 +152,39 @@ flowchart TB
 - **BPF는 Job을 모른다.** 깨어남·잠듦, CBS 예산, CPU 고정, TT 보호, 실행 순서를 다룬다.
 - **TIMPANI-N 사용자 공간**의 DeadlineMonitor가 공통 큐를 직접 감시한다. BPF 스케줄러도 TIMPANI-N 구성요소이지만 별도 사용자 공간 프로세스가 아니라 커널에서 실행되는 프로그램이다.
 - 공개 API·SHM v2·protobuf·내부 인터페이스는 **제안이며 승인 대상**이다. 이 개요는 함수 서명을 승인하지 않는다.
+
+### Event 경로에서 TIMPANI-N 데몬의 역할 (구현된 P1)
+
+> **이 소절의 위상**
+> - 2026-12-07 Project Leader 결정 뒤 구현된 P1을 설명한다: 별도 라이브러리 `libtimpani_evt`(`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`)와 그 전용 공유 메모리 객체 `/timpani_evt`. libttsched와 `/timpani_ttsched`는 TT 전용으로 남는다.
+> - 이 문서의 다른 절은 아직 이전 제안 "libttsched + SHM v2"를 보여 준다. 정렬은 따로 한다.
+> - 호스트 테스트로만 확인했다. 타깃에서는 아직 실행하지 않았다.
+
+데몬(timpani-n 사용자 공간 프로세스)이 `/timpani_evt`를 만들고 소유한다. 앱은 `libtimpani_evt`를 통해서만 이 객체에 닿는다.
+
+| 시점 | 데몬이 하는 일 | 앱이 보는 것 |
+|:--|:--|:--|
+| 데몬 시작 | 남아 있는 `/timpani_evt`를 닫기 sweep 없이 지운다. 새 객체(모드 0666, 슬롯 32개, 큐 깊이 8)를 새 `instance_id`로 만든다. DeadlineMonitor와 폴트 폴러를 시작한다. `--runtime-table-update-phase0`에서는 시작하지 않는다. 객체를 만들지 못하면 그 이유를 로그로 남긴다. DeadlineMonitor나 폴러를 시작하지 못하면 객체를 다시 지운다. 두 경우 모두 모든 source는 비활성으로 남고 TT와 CBS는 그대로 돈다 | `timpani_evt_init()`은 객체가 있으면 매핑한다. source가 활성화될 때까지 `post`와 `wait`는 `E_INACTIVE`를 돌려준다 |
+| 테이블 수신 | 테이블의 CBS `task_id`마다 슬롯을 고정한다. 이름은 데몬이 살아 있는 동안 슬롯을 유지한다. 서로 다른 33번째 이름은 슬롯을 얻지 못하고 테이블 적용이 "CBS Event slot not available"을 보고한다. 16바이트 이상인 `task_id`도 같은 오류를 받는다 | 아직 변화 없음 |
+| 워커 바인딩 | 테이블 적용마다 한 번 `/proc`에서 이름(= `task_id`)으로 워커를 찾는다: 프로세스 이름을 먼저, 그다음 스레드 이름을 본다. 못 찾으면 적용 오류 "CBS task not found"이고 다음 테이블에서만 다시 찾는다. 그 source가 활성이었으면 제거 행과 같이 비활성화된다. BPF 갱신이나 `SCHED_EXT` 전환이 실패해도 같다. 워커를 `SCHED_EXT`로 바꾼 뒤 슬롯을 활성화한다: 새 `gen`, D = `deadline_us`(Pullpiri가 0을 주면 TIMPANI-O가 period를 쓴다), MIT = `period_us`, 그다음 슬롯을 깨운다 | 이때부터 `post`가 수락된다. 활성화 전의 게시는 `E_INACTIVE`다 |
+| 실행 중 | DeadlineMonitor(스레드 하나, 스캔 1 ms, `SCHED_FIFO` 97 *(둘 다 후보)*)는 현재 `gen`의 QUEUED 또는 RUNNING 레코드에서 `now > t_dl`이면 MISSED를 설정한다. miss 계수는 Job당 한 번, MISSED를 먼저 설정한 쪽이 올린다: DeadlineMonitor, 늦은 `done()`, 또는 비활성화나 재활성화 때의 닫기 규칙. 폴트 폴러(100 ms *(후보)*)는 miss 계수가 0이 아닌 `current_limit`(Pullpiri `max_dmiss`)을 넘으면 등록당 한 번 `DMISS`를 보낸다. 한도가 0이면 늘어날 때마다 로그만 남긴다. `MIT_VIOLATION`은 길이 `period_us`인 창마다 최대 한 번, 창이 끝날 때 보낸다. source가 비활성화되면 대기 중인 창은 버린다. 큐 넘침은 로그 한 줄뿐이다. `BUDGET_EXCEED`는 이 경로가 아니라 기존 BPF 폴트 경로에서 나온다 | `post`는 MIT 위반을 계수하고 Event는 그대로 수락한다. Job은 취소되지 않는다 |
+| 같은 테이블 재수신 | D, period, 워커가 같으면 객체에 아무것도 쓰지 않는다. DMISS 한도와 보고 식별자(`workload_id`와 해시)만 갱신한다 | 대기 중인 Event가 남는다 |
+| D, period 또는 워커가 바뀐 테이블(재시작한 워커 포함) | 새 `gen`으로 슬롯을 다시 활성화한다: QUEUED 레코드는 CANCELLED, RUNNING 레코드는 ABANDONED가 된다. DMISS 계수는 새 등록으로 시작한다 | 대기 중인 Event는 취소된다. 버려진 Job의 `done()`은 `E_INACTIVE`를 돌려준다 |
+| 항목이 빠진 테이블 갱신, 또는 recovery STOP | source를 비활성화한다: 새 게시는 통과하지 못하고, QUEUED 레코드는 CANCELLED가 되고, RUNNING 레코드는 남고, 대기자를 깨운다. 이 source의 보고는 더 없다 | `post`는 `E_INACTIVE`를 돌려준다. `wait`는 10 ms back-off 뒤 `E_INACTIVE`를 돌려준다. RUNNING Job은 `done()`으로 끝낼 수 있다 |
+| 종료 | 폴러와 DeadlineMonitor를 멈추고, 활성 슬롯을 모두 위 행과 같이 비활성화하고, `/timpani_evt`를 지운다 | 모든 source에서 위 행과 같다 |
+| 정상 종료 뒤 재시작 | 종료 행, 그다음 데몬 시작 행과 같다. source는 TIMPANI-O가 테이블을 보내고 워커가 있을 때에만 다시 활성화된다 | 옛 객체의 `post`와 `wait`는 `E_INACTIVE`를 돌려준다. `timpani_evt_init()`이 프로세스를 새 객체로 옮긴다 |
+| 데몬이 강제 종료된 뒤 재시작 | 중단 중에는 마감을 스캔하지 않고 아무것도 보고하지 않는다. 재시작은 옛 객체를 닫기 sweep 없이 지우고 새 `instance_id`로 새 객체를 만든다. source는 TIMPANI-O가 테이블을 보내고 워커가 있을 때에만 다시 활성화된다 | 옛 슬롯은 활성으로 남는다: 게시는 수락되지만 아무것도 감시하거나 보고하지 않고, 반환 코드에도 드러나지 않는다. 프로세스는 `timpani_evt_init()`을 부를 때에만 새 객체로 옮긴다 |
+
+**P1에서 데몬이 하지 않는 것**
+
+- 옛 객체의 닫기 sweep이 없다. 옛 객체의 열린 Job은 판정되지 않고 `DETECTED_LATE`도 설정되지 않는다.
+- miss 상세 레코드와 플래그(`THROTTLED`, `NOT_STARTED` 등)가 없다. Event source의 FaultInfo는 종류, 식별자, 계수를 싣는다.
+- 마감을 놓친 Job의 취소, 원인 분석, 대응, 복구가 없다. 계수하고 보고한다.
+- 테이블 적용 사이에는 워커를 찾지 않는다.
+- DeadlineMonitor의 CPU 배치가 없다. 설계는 격리되지 않은 CPU에 둔다(SRS-008 FR-N-027(a)). 코드는 우선순위만 설정하므로 이 스레드는 timpani-n 프로세스에 허용된 CPU에서 실행된다. 배치에서 timpani-n을 격리되지 않은 CPU에 두어야 한다.
+- 할당 CPU가 워커의 허용 CPU 집합에 있는지 검사하지 않는다.
+- 큐 넘침은 TIMPANI-O나 Pullpiri로 보내지 않는다.
+- TimerMaster, libttsched, `/timpani_ttsched`는 Event 경로에 관여하지 않는다.
 
 ## 4. Event 한 건의 흐름과 마감 감시
 
@@ -305,6 +338,7 @@ CPU 이용률·최소 Gap·CPU별 태스크 수 제한도 함께 검사한다(D-
 | 데이터 | 인라인 데이터만 제안. 외부 데이터의 수명·해제 계약 없음 |
 | 보안 | SHM 쓰기 권한이 있는 프로세스는 신뢰한다. source별 격리 없음 |
 | 데몬 중단 | 중단 중 감지 정지. 재시작 뒤 판정은 가능하나 상세 기록 복원은 보장하지 않음 |
+| 데몬 재시작 (구현된 P1) | 옛 `/timpani_evt`는 닫기 sweep 없이 지워지므로 그 열린 Job은 판정되지 않는다. 정상 종료 뒤에는 옛 슬롯이 비활성이라 `post`와 `wait`가 `E_INACTIVE`를 돌려준다. 강제 종료 뒤에는 옛 슬롯이 활성으로 남아 게시는 수락되지만 감시되지 않는다. 프로세스는 `timpani_evt_init()`을 부를 때에만 새 객체로 옮긴다([3절 데몬 역할](#event-경로에서-timpani-n-데몬의-역할-구현된-p1)) |
 | 수명주기 경계 | 게시자 사망·활성화 전 `E_INACTIVE`·재등록 경계 계수는 LLD 제한을 따른다 |
 | 타이밍 수치 | 감지 2 ms·보고 200 ms·스캔 1 ms·전달 및 깨움 지연 100 µs·우선순위 97 *(모두 후보)* |
 

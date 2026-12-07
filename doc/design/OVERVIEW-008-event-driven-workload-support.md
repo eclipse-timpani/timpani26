@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 | Audience | Owners of architecture, scheduler, application, and verification |
 | Basis | 2026-11-26. Includes the 008 design chain (REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, LLD-008 v5.3), the throttle contract revision `937ca3c` and the follow-up wording cleanup, the poster and producer term clean-up, the final review corrections, and the [App Developer Guide](GUIDE-008-event-driven-app-developer-guide.md) |
 | Status | **Draft / before P1 implementation** |
-| Revision | On 2026-11-17, the document was reorganized concisely for the review. On 2026-11-18, the terms were aligned with the formal documents, and the decisions of the Project Leader (author) were reflected: the P1/P2 scope, the division of responsibility between CBS budget management and Event/Job management, and the P1 policy boundary. The $L_{post}$ upper bound was kept as a requirement that TIMPANI enforces in the reference poster configuration, and the assumption that the deployment satisfies that configuration was added as A-10. On 2026-11-19, the distinction between budget exhaustion and actual throttling was reflected in the figure, the explanation, and the verification plan. On 2026-11-24, the document was synchronized with the latest documents (budget exhaustion and throttle terms, the link to the App Developer Guide, and the notation of the rationale section). On 2026-11-26, the poster and producer terms were cleaned up and the definitions of the two terms were added to the Terms section. On the same day, the final review corrections of the formal documents (counting by kind of rejection, the Jobs covered by the response time statistics, the overrun allowance in the consumption bounds, the Job log entry, and others; the full list is in the change history of each document) were included in the basis |
+| Revision | On 2026-11-17, the document was reorganized concisely for the review. On 2026-11-18, the terms were aligned with the formal documents, and the decisions of the Project Leader (author) were reflected: the P1/P2 scope, the division of responsibility between CBS budget management and Event/Job management, and the P1 policy boundary. The $L_{post}$ upper bound was kept as a requirement that TIMPANI enforces in the reference poster configuration, and the assumption that the deployment satisfies that configuration was added as A-10. On 2026-11-19, the distinction between budget exhaustion and actual throttling was reflected in the figure, the explanation, and the verification plan. On 2026-11-24, the document was synchronized with the latest documents (budget exhaustion and throttle terms, the link to the App Developer Guide, and the notation of the rationale section). On 2026-11-26, the poster and producer terms were cleaned up and the definitions of the two terms were added to the Terms section. On the same day, the final review corrections of the formal documents (counting by kind of rejection, the Jobs covered by the response time statistics, the overrun allowance in the consumption bounds, the Job log entry, and others; the full list is in the change history of each document) were included in the basis. On 2026-12-08, the subsection [Role of the TIMPANI-N daemon in the Event path (P1 as implemented)](#role-of-the-timpani-n-daemon-in-the-event-path-p1-as-implemented) was added to §3, with one row on daemon restart in the P1 Limitations table |
 
 ## Review Order
 
@@ -152,6 +152,39 @@ flowchart TB
 - **BPF does not know about Jobs.** It handles wake-up and sleep transitions, CBS budget, CPU pinning, TT protection, and execution order.
 - The DeadlineMonitor in **TIMPANI-N userspace** directly monitors the common queue. The BPF scheduler is also a TIMPANI-N component, but it is a program that runs in the kernel, not a separate userspace process.
 - The public API, SHM v2, protobuf, and internal interfaces are **proposals subject to approval**. This overview does not approve function signatures.
+
+### Role of the TIMPANI-N daemon in the Event path (P1 as implemented)
+
+> **Status of This Subsection**
+> - It describes P1 as implemented after the Project Leader decision of 2026-12-07: a separate library `libtimpani_evt` (`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`) with its own shared-memory object `/timpani_evt`. libttsched and `/timpani_ttsched` stay TT-only.
+> - The other sections of this document still show the earlier proposal "libttsched + SHM v2". They will be aligned separately.
+> - Verified by host tests only. It has not yet run on a target.
+
+The daemon (the timpani-n userspace process) creates and owns `/timpani_evt`. The app reaches it only through `libtimpani_evt`.
+
+| Moment | What the daemon does | What the app sees |
+|:--|:--|:--|
+| Daemon start | Removes a leftover `/timpani_evt` without a closing sweep. Creates a new one (mode 0666, 32 slots, queue depth 8) with a new `instance_id`. Starts DeadlineMonitor and the fault poller. Not started with `--runtime-table-update-phase0`. If the object cannot be created, it logs the reason. If DeadlineMonitor or the poller cannot start, the object is removed again. In both cases every source stays inactive, and TT and CBS run on | `timpani_evt_init()` maps the object if it exists. `post` and `wait` return `E_INACTIVE` until the source is active |
+| Table receipt | Pins each CBS `task_id` of the table to a slot. A name keeps its slot for the life of the daemon. A 33rd distinct name gets no slot, and the table apply reports "CBS Event slot not available". A `task_id` of 16 bytes or more gets the same error | No change yet |
+| Worker bound | Looks up the worker by name (= `task_id`) in `/proc`, once per table apply: a process name first, then a thread name. Not found: apply error "CBS task not found", looked up again only at the next table. If that source was active, it is deactivated as in the removal row; the same holds when the BPF update or the switch to `SCHED_EXT` fails. After the worker is switched to `SCHED_EXT`, it activates the slot: new `gen`, D = `deadline_us` (TIMPANI-O uses the period when Pullpiri gives 0), MIT = `period_us`, then wakes the slot | `post` is accepted from now. A post before activation returns `E_INACTIVE` |
+| While running | DeadlineMonitor (one thread, scan 1 ms, `SCHED_FIFO` 97 *(both candidates)*) sets MISSED on a QUEUED or RUNNING record of the current `gen` when `now > t_dl`. The miss count rises once per Job, by whoever sets MISSED first: DeadlineMonitor, a late `done()`, or the close rule at deactivation or re-activation. The fault poller (100 ms *(candidate)*) sends `DMISS` once per registration when the miss count passes a nonzero `current_limit` (Pullpiri `max_dmiss`); with limit 0 it only logs each growth. It sends at most one `MIT_VIOLATION` per window of length `period_us`, when the window ends; a pending window is dropped when the source is deactivated. Queue overflow is a log line only. `BUDGET_EXCEED` comes from the existing BPF fault path, not from this path | `post` counts an MIT violation and still accepts the Event. The Job is not cancelled |
+| Same table again | Same D, period and worker: nothing is written to the object. Only the DMISS limit and the report identity (`workload_id` and hashes) are updated | Queued Events stay |
+| Table with a new D, period or worker (a restarted worker included) | Re-activates the slot with a new `gen`: QUEUED records become CANCELLED, a RUNNING record becomes ABANDONED. DMISS counting starts a new registration | Queued Events are cancelled. `done()` of the abandoned Job returns `E_INACTIVE` |
+| Table update without the entry, or recovery STOP | Deactivates the source: no new post passes, QUEUED records become CANCELLED, a RUNNING record is kept, waiters are woken. No further report for this source | `post` returns `E_INACTIVE`. `wait` returns `E_INACTIVE` after a 10 ms back-off. A RUNNING Job can still end with `done()` |
+| Shutdown | Stops the poller and DeadlineMonitor, deactivates every active slot as in the row above, and removes `/timpani_evt` | Same as the row above, for every source |
+| Clean stop, then restart | As in Shutdown, then as in Daemon start. A source is active again only after TIMPANI-O sends a table and the worker exists | `post` and `wait` on the old object return `E_INACTIVE`. `timpani_evt_init()` moves the process to the new object |
+| Daemon killed, then restarted | While it is down, no deadline is scanned and nothing is reported. The restart removes the old object without a closing sweep and creates a new one with a new `instance_id`. A source is active again only after TIMPANI-O sends a table and the worker exists | The old slots stay active: posts are accepted, but nothing is monitored or reported, and the return codes do not show it. A process moves to the new object only when it calls `timpani_evt_init()` |
+
+**What the daemon does not do in P1**
+
+- No closing sweep of an old object. Open Jobs of the old object are not determined, and no `DETECTED_LATE` is set.
+- No miss detail record and no flags (`THROTTLED`, `NOT_STARTED` and others). The FaultInfo of an Event source carries the type, the identity and the count.
+- No cancel of a missed Job, no cause analysis, no reaction and no recovery. It counts and reports.
+- No search for a worker between table applies.
+- No CPU placement of DeadlineMonitor. The design puts it on a non-isolated CPU (SRS-008 FR-N-027(a)); the code sets only the priority, so the thread runs on the CPUs the timpani-n process is allowed to use. The deployment must keep timpani-n on non-isolated CPUs.
+- No check that the assigned CPU is in the worker's allowed CPU set.
+- Queue overflow is not sent to TIMPANI-O or Pullpiri.
+- TimerMaster, libttsched and `/timpani_ttsched` take no part in the Event path.
 
 ## 4. Flow of One Event and Deadline Monitoring
 
@@ -305,6 +338,7 @@ When a new app is added, all L2 tasks on that CPU are checked again. In P1, coex
 | Payload | Only inline payload is proposed. No lifetime or release contract for external payload |
 | Security | Processes with SHM write permission are trusted. No isolation per source |
 | Daemon outage | Detection stops during an outage. After restart, determination is possible, but restoration of detailed records is not guaranteed |
+| Daemon restart (P1 as implemented) | The old `/timpani_evt` is removed without a closing sweep, so its open Jobs are not determined. After a clean stop its slots are inactive and `post` and `wait` return `E_INACTIVE`. After a kill its slots stay active, and posts are accepted but not monitored. A process moves to the new object only when it calls `timpani_evt_init()` ([§3 daemon role](#role-of-the-timpani-n-daemon-in-the-event-path-p1-as-implemented)) |
 | Lifecycle boundary | Poster death, `E_INACTIVE` before activation, and counting at the re-registration boundary follow the LLD limitations |
 | Timing values | Detection 2 ms·report 200 ms·scan 1 ms·delivery and wake-up delay 100 µs·priority 97 *(all candidates)* |
 

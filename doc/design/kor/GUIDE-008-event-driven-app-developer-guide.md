@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 | 항목 | 내용 |
 |:--|:--|
 | 상태 | Draft (설계 단계, P1 구현 전) |
-| 날짜 | 2026-11-26 |
+| 날짜 | 2026-11-26. 2026-12-08: 8.2절에 [앱을 위해 TIMPANI-N 데몬이 하는 일 (구현된 P1)](#앱을-위해-timpani-n-데몬이-하는-일-구현된-p1) 추가 |
 | 작성자 | Seokhee Han |
 | 대상 독자 | L2(Event 구동) 샘플 앱을 TIMPANI 위에 작성하는 애플리케이션 개발자. 008 설계 체인을 읽지 않았다고 가정한다 |
 | 기준 문서 | REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, LLD-008 v5.3 (스로틀 계약 개정 `937ca3c` 이후의 후속 표현 정리와 게시자·생산자 용어 정리, 2026-11-26 최종 리뷰 정정을 포함한 상태) |
@@ -553,6 +553,22 @@ README 일부는 낡았다.
 `LD_LIBRARY_PATH=.`는 현행 빌드가 `timpani_rt`를 공유 라이브러리로 만들므로(`examples/someip/CMakeLists.txt` 17행) 지금도 필요하다. 정적 링크로 바뀌기 전에는 안내를 지우지 않는다.
 본문에 있는 "section 5.3" 참조는 존재하지 않는 절을 가리킨다([HLD-008 §8.4] (2)). 이상 주입 표의 MIT와 wakeup 행은 `libtimpani_rt`의 로그다.
 P1에서 그 판정은 사라진다.
+
+#### 앱을 위해 TIMPANI-N 데몬이 하는 일 (구현된 P1)
+
+> **이 소절의 위상**
+> - 2026-12-07 Project Leader 결정 뒤 구현된 P1을 설명한다: 별도 라이브러리 `libtimpani_evt`(`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`)와 그 전용 공유 메모리 객체 `/timpani_evt`. libttsched와 `/timpani_ttsched`는 TT 전용으로 남는다.
+> - 이 가이드의 다른 절은 아직 이전 제안(`ttsched_evt_*`, SHM v2)을 보여 준다. 정렬은 따로 한다.
+> - 호스트 테스트로만 확인했다. 타깃에서는 아직 실행하지 않았다.
+
+- 데몬은 시작할 때 `/timpani_evt`를 만들고 멈출 때 지운다. 객체가 없으면 `timpani_evt_init()`은 아무것도 매핑하지 않고, 이후 호출은 `E_INACTIVE`를 돌려준다.
+- 데몬은 테이블 적용마다 한 번 이름(= `task_id`)으로 워커를 찾는다: 프로세스 이름을 먼저, 그다음 스레드 이름을 본다. 그래서 테이블이 적용될 때 워커 스레드가 이름을 설정한 채로 있어야 하고, 워커 스레드는 이름을 설정한 뒤 `timpani_evt_init()`을 부른다. 없으면 적용 오류 "CBS task not found"이고, 다음 테이블에서만 다시 찾으며, 활성이던 source는 비활성화된다.
+- source는 워커가 `SCHED_EXT`로 바뀐 뒤에만 활성화되고, D = `deadline_us`다(Pullpiri가 0을 주면 TIMPANI-O가 period를 쓴다). 그 전까지 `post`는 `E_INACTIVE`를 돌려준다.
+- D, period 또는 워커가 바뀐 테이블(재시작한 워커 포함)은 source를 다시 활성화한다: 대기 중인 Event는 취소되고, 실행 중인 Job은 버려지므로 그 `done()`은 `E_INACTIVE`를 돌려준다.
+- source가 테이블에서 빠진 뒤, recovery STOP 뒤, 데몬이 정상 종료한 뒤에는 `post`가 `E_INACTIVE`를 돌려주고 `wait`는 10 ms back-off 뒤 `E_INACTIVE`를 돌려준다. `timpani_evt_init()`을 부르고 재시도한다. RUNNING Job은 `done()`으로 끝낼 수 있다.
+- 위 항목은 데몬의 정상 종료와 재시작에 해당한다. 데몬이 강제 종료된 뒤에는 옛 슬롯이 활성으로 남는다: `timpani_evt_init()`을 다시 부르지 않은 프로세스는 옛 객체에 계속 게시하고, 아무것도 감시하거나 보고하지 않으며, 반환 코드에도 드러나지 않는다.
+- Event source에 대해 데몬은 miss 계수가 0이 아닌 `max_dmiss`를 넘으면 등록당 한 번 `DMISS`를 보내고(0이면 로그 한 줄뿐), `MIT_VIOLATION`은 길이 `period`인 창마다 최대 한 번, 창이 끝날 때 보낸다. miss 계수는 Job당 한 번 오른다: DeadlineMonitor, 늦은 `done()`, 또는 비활성화나 재활성화 때. 큐 넘침은 timpani-n 로그 한 줄뿐이다. `BUDGET_EXCEED`는 BPF 폴트 경로에서 나온다.
+- 시점별 전체 목록은 [OVERVIEW-008 3절](OVERVIEW-008-event-driven-workload-support.md#event-경로에서-timpani-n-데몬의-역할-구현된-p1)에 있다.
 
 ### 8.3 P1 변경 (전후 비교)
 

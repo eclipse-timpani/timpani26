@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 | Item | Content |
 |:--|:--|
 | Status | Draft (design stage, before P1 implementation) |
-| Date | 2026-11-26 |
+| Date | 2026-11-26. 2026-12-08: added to §8.2 the subsection [What the TIMPANI-N daemon does for the app (P1 as implemented)](#what-the-timpani-n-daemon-does-for-the-app-p1-as-implemented) |
 | Author | Seokhee Han |
 | Target readers | Application developers who write L2 (Event-driven) sample apps on TIMPANI. Assumes that the reader has not read the 008 design chain |
 | Baseline documents | REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, LLD-008 v5.3 (the state after the throttle contract revision `937ca3c`, including the follow-up wording cleanup and the poster and producer term clean-up, and the final review corrections of 2026-11-26) |
@@ -553,6 +553,22 @@ Part of the README is outdated.
 `LD_LIBRARY_PATH=.` is still needed now, because the current build creates `timpani_rt` as a shared library (`examples/someip/CMakeLists.txt` line 17). Do not remove the instruction until the build changes to static linking.
 The "section 5.3" reference in the body points to a section that does not exist ([HLD-008 §8.4] (2)). The MIT and wake-up rows of the anomaly injection table are logs of `libtimpani_rt`.
 In P1, these determinations are removed.
+
+#### What the TIMPANI-N daemon does for the app (P1 as implemented)
+
+> **Status of This Subsection**
+> - It describes P1 as implemented after the Project Leader decision of 2026-12-07: a separate library `libtimpani_evt` (`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`) with its own shared-memory object `/timpani_evt`. libttsched and `/timpani_ttsched` stay TT-only.
+> - The other sections of this guide still show the earlier proposal (`ttsched_evt_*`, SHM v2). They will be aligned separately.
+> - Verified by host tests only. It has not yet run on a target.
+
+- The daemon creates `/timpani_evt` when it starts and removes it when it stops. When the object is missing, `timpani_evt_init()` maps nothing, and later calls return `E_INACTIVE`.
+- The daemon looks up the worker by name (= `task_id`) once per table apply: a process name first, then a thread name. So the worker thread must exist with its name set when the table is applied, and it calls `timpani_evt_init()` after setting its name. If it does not exist, the apply error is "CBS task not found", the worker is looked up again only at the next table, and a source that was active is deactivated.
+- The source becomes active only after the worker is switched to `SCHED_EXT`, with D = `deadline_us` (TIMPANI-O uses the period when Pullpiri gives 0). Until then `post` returns `E_INACTIVE`.
+- A table with a new D, period or worker (a restarted worker included) re-activates the source: queued Events are cancelled, and `done()` of a running Job returns `E_INACTIVE` because the Job is abandoned.
+- After the source is removed from the table, after a recovery STOP, or after a clean daemon stop, `post` returns `E_INACTIVE`, and `wait` returns `E_INACTIVE` after a 10 ms back-off. Call `timpani_evt_init()` and retry. A RUNNING Job can still end with `done()`.
+- The bullet above covers a clean daemon stop and restart. After the daemon was killed, the old slots stay active: a process that has not called `timpani_evt_init()` again keeps posting into the old object, nothing is monitored or reported, and the return codes do not show it.
+- For an Event source the daemon sends `DMISS` once per registration when the miss count passes a nonzero `max_dmiss` (with 0: log line only), and at most one `MIT_VIOLATION` per window of length `period`, when the window ends. The miss count rises once per Job: by DeadlineMonitor, by a late `done()`, or at deactivation or re-activation. Queue overflow is only a timpani-n log line. `BUDGET_EXCEED` comes from the BPF fault path.
+- The full list by moment is in [OVERVIEW-008 §3](OVERVIEW-008-event-driven-workload-support.md#role-of-the-timpani-n-daemon-in-the-event-path-p1-as-implemented).
 
 ### 8.3 P1 Changes (Before and After)
 
