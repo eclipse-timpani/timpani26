@@ -51,7 +51,8 @@ class FaultServiceClient
                      const std::string &node_id,
                      const std::string &task_name,
                      FaultType fault_type,
-                     uint32_t cumulative_dmiss = 0);
+                     uint32_t cumulative_dmiss = 0,
+                     uint32_t count = 0);
 
   private:
     static constexpr size_t kMaxRetryQueue = 1024;

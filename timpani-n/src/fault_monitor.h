@@ -14,6 +14,15 @@
 namespace timpani {
 namespace node {
 
+/// BPF emits one BUDGET_EXCEED per throttle episode (LLD-008 §2.1, §5.5).
+constexpr uint32_t kBudgetExceedReportCount = 1;
+
+/// Value for FaultInfo.count of a report of this BPF fault type; 0 = unset.
+/// TT DMISS stays unset: LLD-008 defines a per-report count only for L2.
+inline uint32_t fault_report_count(uint8_t bpf_fault_type) {
+    return bpf_fault_type == FAULT_BUDGET_EXCEED ? kBudgetExceedReportCount : 0;
+}
+
 class FaultMonitor {
 public:
     using FaultCallback = std::function<void(const FaultEvent&, uint32_t dmiss_count)>;

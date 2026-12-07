@@ -50,6 +50,7 @@ private:
       std::string task_id;
       int fault_type = 0;
       uint32_t dmiss_count = 0;
+      uint32_t count = 0;  // occurrences in this report; 0 = not set by node
   };
 
   std::string phase0_node_id_;

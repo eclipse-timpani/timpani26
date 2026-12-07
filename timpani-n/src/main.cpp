@@ -28,6 +28,7 @@
 
 #include "bpf_loader.h"
 #include "bpf_replenish_port.h"
+#include "evt_runtime.h"
 #include "fault_monitor.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "gpdata_writer.h"
@@ -229,6 +230,55 @@ timpani::node::v1::FaultType to_proto_fault_type(uint8_t bpf_fault_type)
         default:
             return timpani::node::v1::FaultType::UNKNOWN;
     }
+}
+
+// Feature 008 P1: names of the table's CBS entries, pinned as L2 sources.
+std::vector<std::string> cbs_task_names(
+    const timpani::node::v1::HierarchicalScheduleTable& table)
+{
+    std::vector<std::string> names;
+    for (const auto& partition : table.partitions())
+        for (const auto& layer : partition.layers())
+            for (const auto& cbs_entry : layer.cbs_entries())
+                names.push_back(cbs_entry.task_id());
+    return names;
+}
+
+// L2 source of a CBS entry whose worker was switched to SCHED_EXT:
+// D = deadline_us, MIT = T_s = period_us.
+timpani::node::EvtBinding to_evt_binding(
+    const timpani::node::v1::CbsConfig& cbs_entry, pid_t worker)
+{
+    timpani::node::EvtBinding binding;
+    binding.task_name = cbs_entry.task_id();
+    binding.workload_id = cbs_entry.workload_id();
+    binding.workload_id_hash = cbs_entry.workload_id_hash();
+    binding.task_id_hash = cbs_entry.task_id_hash();
+    binding.deadline_us = cbs_entry.deadline_us();
+    binding.period_us = cbs_entry.period_us();
+    binding.current_limit = cbs_entry.current_limit();
+    binding.worker_id = static_cast<int32_t>(worker);
+    return binding;
+}
+
+// FaultInfo of an L2 report, filled like the BPF fault path plus the
+// names, which are known for L2. dmiss_count keeps its meaning for DMISS.
+timpani::node::v1::FaultInfo to_evt_fault_info(
+    const timpani::node::EvtRuntimeReport& report)
+{
+    const bool is_dmiss = report.kind == timpani::node::EvtFaultKind::DMISS;
+    timpani::node::v1::FaultInfo fault;
+    fault.set_workload_id(report.workload_id);
+    fault.set_task_id(report.task_name);
+    fault.set_workload_id_hash(report.workload_id_hash);
+    fault.set_task_id_hash(report.task_id_hash);
+    fault.set_fault_type(is_dmiss
+                             ? timpani::node::v1::FaultType::DMISS
+                             : timpani::node::v1::FaultType::MIT_VIOLATION);
+    fault.set_dmiss_count(is_dmiss ? report.count : 0);
+    fault.set_current_limit(is_dmiss ? report.current_limit : 0);
+    fault.set_count(report.count);
+    return fault;
 }
 }  // namespace
 
@@ -583,6 +633,22 @@ int main(int argc, char** argv)
         // 5. Initialize Timer Master (Time-Triggered / CBS Execution Thread)
         timpani::node::TimerMaster timer_master(bpf_loader);
 
+        // Feature 008 P1: L2 Event object /timpani_evt with its deadline
+        // monitor and fault poller. Reports go out like BPF faults. Not
+        // started under Phase 0, which rejects CBS entries.
+        timpani::node::EvtRuntime evt_runtime(
+            [&node_client](const timpani::node::EvtRuntimeReport& report) {
+                std::cout << "[main] L2 fault: "
+                          << timpani::node::evt_fault_kind_text(report.kind)
+                          << " task=" << report.task_name
+                          << " count=" << report.count
+                          << ". Forwarding fault to Timpani-O." << std::endl;
+                node_client.send_fault(to_evt_fault_info(report));
+            });
+        if (!phase0_enabled) {
+            evt_runtime.start();  // failure is logged; TT and CBS run on
+        }
+
         // Workload tracking for Recovery Eviction
         std::map<std::string, std::vector<pid_t>> workload_to_pids;
         std::map<std::string, std::vector<TtSlotKey>> workload_to_slots;
@@ -633,7 +699,7 @@ int main(int argc, char** argv)
             });
         } else {
             node_client.set_recovery_callback([&timer_master, &bpf_loader, &workload_to_pids, &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys, &workload_hash_to_id, &workload_map_mutex,
-                                               &table_apply_mutex,
+                                               &table_apply_mutex, &evt_runtime,
                                                &fault_monitor,
                                                &replenisher](const auto& recovery_signal) {
                 std::cout << "[main] Received recovery signal for workload: " << recovery_signal.workload_id()
@@ -694,6 +760,11 @@ int main(int argc, char** argv)
                         }
                         workload_to_cbs_keys.erase(cbs_it);
                     }
+
+                    for (const auto& name : evt_runtime.remove_workload(wid)) {
+                        std::cout << "[main] Deactivated L2 Event source "
+                                  << name << std::endl;
+                    }
                 }
             });
         }
@@ -721,6 +792,7 @@ int main(int argc, char** argv)
             fault.set_fault_type(to_proto_fault_type(event.fault_type));
             fault.set_dmiss_count(current_dmiss);
             fault.set_current_limit(0);  // debug: limit info is in FaultMonitor logs
+            fault.set_count(timpani::node::fault_report_count(event.fault_type));
 
             std::cout << "[main] Fault threshold exceeded! Forwarding fault to Timpani-O. "
                       << "workload_hash=0x" << std::hex << event.workload_id_hash
@@ -740,7 +812,7 @@ int main(int argc, char** argv)
             [&timer_master, &bpf_loader, &runtime_options, &workload_to_pids,
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
              &workload_hash_to_id, &workload_map_mutex, &table_apply_mutex,
-             &fault_monitor, &replenisher
+             &fault_monitor, &replenisher, &evt_runtime
 #ifdef CONFIG_TRACE_BPF_EVENT
              ,
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
@@ -751,6 +823,10 @@ int main(int argc, char** argv)
             std::cout << "[main] Received table: " << table.table_id()
                       << " hyperperiod=" << table.hyperperiod_us() << "us"
                       << " partitions=" << table.partitions_size() << std::endl;
+            // A name is pinned for the daemon's life, so one run holds at
+            // most TIMPANI_EVT_SLOTS distinct L2 names (LLD-008 §5.6).
+            const std::vector<std::string> evt_unpinned =
+                evt_runtime.begin_table(cbs_task_names(table));
 
             {
                 std::set<std::string> new_workloads;
@@ -865,6 +941,9 @@ int main(int argc, char** argv)
                 }
                 apply_error += error;
             };
+            for (const auto& name : evt_unpinned) {
+                record_apply_error("CBS Event slot not available: " + name);
+            }
 
             for (const auto& partition : table.partitions()) {
                 uint32_t partition_cpu = 0;
@@ -1116,6 +1195,12 @@ int main(int argc, char** argv)
                         std::cout << "[main] Applied SCHED_EXT to CBS "
                                   << task_id << " " << id_kind << "=" << pid
                                   << std::endl;
+                        // Worker bound: its Events are accepted from now.
+                        if (evt_runtime.bind_source(
+                                to_evt_binding(cbs_entry, pid))) {
+                            std::cout << "[main] Activated L2 Event source "
+                                      << task_id << std::endl;
+                        }
 
                         std::cout << "[main] Registered CBS task in BPF: "
                                   << task_id << " " << id_kind << "=" << pid << " cpu="
@@ -1139,6 +1224,12 @@ int main(int argc, char** argv)
 
                     }
                 }
+            }
+
+            // CBS entries that left the table or were not bound again.
+            for (const auto& name : evt_runtime.finish_table()) {
+                std::cout << "[main] Deactivated L2 Event source " << name
+                          << std::endl;
             }
 
             uint64_t hyperperiod_us = table.hyperperiod_us();
@@ -1362,6 +1453,7 @@ int main(int argc, char** argv)
         replenisher.stop();
         report_replenish_stats(/*is_final=*/true);
         fault_monitor.stop();
+        evt_runtime.stop();  // before disconnect: its reports use node_client
 #ifdef CONFIG_TRACE_BPF_EVENT
         schedstat_monitor.stop();
         if (gpdata_writer) {
