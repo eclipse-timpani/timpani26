@@ -13,7 +13,7 @@ cmake_minimum_required(VERSION 3.5)
 # toolchain. On a host without the Linux UAPI headers, compat/ supplies
 # <linux/types.h>.
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(timpani-n-tests LANGUAGES CXX)
+    project(timpani-n-tests LANGUAGES C CXX)
     set(CMAKE_CXX_STANDARD 17)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     enable_testing()
@@ -93,5 +93,39 @@ set_tests_properties(TimpaniEvtEdgeTest PROPERTIES
 add_test(NAME TimpaniEvtRaceTest COMMAND test_timpani_evt_race)
 set_tests_properties(TimpaniEvtRaceTest PROPERTIES
     TIMEOUT 120
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# libtimpani_evt through a real shared memory mapping. The library is built
+# here with a test object name so a running timpani-n is not disturbed.
+set(TIMPANI_EVT_TEST_SHM_PATH "/timpani_evt_hosttest")
+add_library(timpani_evt_hosttest STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../sample-apps/src/libtimpani_evt.c
+)
+set_target_properties(timpani_evt_hosttest PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+)
+target_compile_definitions(timpani_evt_hosttest PUBLIC
+    TIMPANI_EVT_SHM_PATH="${TIMPANI_EVT_TEST_SHM_PATH}"
+)
+target_compile_options(timpani_evt_hosttest PRIVATE -Wall -Wextra -Werror)
+
+add_executable(test_timpani_evt_lib test_timpani_evt_lib.cpp)
+target_compile_options(test_timpani_evt_lib PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_timpani_evt_lib
+    timpani_evt_hosttest
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+if(NOT APPLE)
+    target_link_libraries(test_timpani_evt_lib rt)
+endif()
+
+add_test(NAME TimpaniEvtLibTest COMMAND test_timpani_evt_lib)
+set_tests_properties(TimpaniEvtLibTest PROPERTIES
+    TIMEOUT 60
+    RUN_SERIAL ON
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
