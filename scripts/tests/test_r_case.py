@@ -372,7 +372,7 @@ def test_run_case_prints_home_as_dollar_home_in_commands_and_result(
     for name in ("commands.txt", "result.txt", "runner.log", "tools.log"):
         assert home not in completed.text(name), name
     assert completed.result["run_dir"] == \
-        "$HOME/t26s2/out/r/b1_ac9ba39_R-test_1"
+        "$HOME/t26s2/out/r/b1_72c5fde_R-test_1"
     assert "cmd=$HOME/t26s2/build/o/timpani-o -c " in \
         completed.text("commands.txt")
 

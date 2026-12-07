@@ -359,7 +359,7 @@ def test_series_refuses_when_series_lock_is_held(tmp_path):
 
 def test_series_refuses_when_console_file_exists(tmp_path):
     paths = sw.build(tmp_path)
-    (paths.runs / "b1_ac9ba39_B-smoke_1.console.txt").write_text("old\n")
+    (paths.runs / "b1_72c5fde_B-smoke_1.console.txt").write_text("old\n")
     deps, lines, _ = sw.deps(tmp_path)
     assert r_series.run_series("b1", deps) == 3
     assert value(events(lines, "series_stop")[0], "reason") == \
@@ -375,7 +375,7 @@ def test_series_writes_summary_file_and_last_line_series_done(tmp_path):
     assert value(line, "exit") == "0"
     assert value(line, "out") == "$HOME/t26s2/out/summary_b1.txt"
     assert summary in chowned
-    console = tmp_path / "home/t26s2/out/r/b1_ac9ba39_B-smoke_1.console.txt"
+    console = tmp_path / "home/t26s2/out/r/b1_72c5fde_B-smoke_1.console.txt"
     assert console in chowned
     assert "fake r_case B-smoke 1" in console.read_text()
     assert lines[-1] == "series_done exit=0"
@@ -418,7 +418,7 @@ def test_run_end_line_reports_placement_flags_and_result(tmp_path):
     assert value(end, "reason") == "fake"
     assert value(end, "placement") == "11n0"
     assert value(end, "console").endswith(
-        "b1_ac9ba39_B-share_1.console.txt")
+        "b1_72c5fde_B-share_1.console.txt")
     assert value(end, "console").startswith("$HOME/")
 
 
@@ -450,7 +450,7 @@ def test_series_forwards_sigterm_to_running_case_and_ends_with_exit_1(
     assert rest[-1] == "series_done exit=1"
     assert any("reason=interrupted" in line for line in rest)
     assert sw.cases_run(tmp_path) == ["B-smoke 1"]
-    result = (tmp_path / "home/t26s2/out/r/b1_ac9ba39_B-smoke_1/result.txt")
+    result = (tmp_path / "home/t26s2/out/r/b1_72c5fde_B-smoke_1/result.txt")
     assert result.read_text().splitlines()[-1] == "result=interrupted"
 
 

@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-CODE_COMMIT = "ac9ba39f7369d2f5cc0bba5b4d3414119e8bef47"
-CODE_COMMIT7 = "ac9ba39"
+CODE_COMMIT = "72c5fde5114bef222f33b708981dd9f0ccdbac93"
+CODE_COMMIT7 = "72c5fde"
 BASE_DIR_NAME = "t26s2"
 NODE_NAME = "t26s2"                       # D-3
 LOCAL_HOST = "127.0.0.1"

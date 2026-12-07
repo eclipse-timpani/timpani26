@@ -612,7 +612,7 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at ac9ba39f7369d2f5cc0bba5b4d3414119e8bef47
+  src/              sources: a git clone (.git is a directory), detached at 72c5fde5114bef222f33b708981dd9f0ccdbac93
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
@@ -692,7 +692,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_ac9ba39_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_72c5fde_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -783,7 +783,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_ac9ba39_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_72c5fde_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
