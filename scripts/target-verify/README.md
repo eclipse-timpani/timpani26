@@ -22,10 +22,23 @@ cannot be compared or reproduced. The rules below remove those gaps:
 | `scx_watch.py` | Records the state of sched_ext once per second during a run, so that a lost scheduler is seen | No. It writes only its record file |
 | `recovery_stop.py` | Sends one recovery STOP for a workload to timpani-o, in place of Pullpiri | **Yes**: timpani-o removes the workload from the node. Use it only where a request says so |
 | `load_check.py` | Starts one timpani-n alone for a short time, stops it and keeps the record: does the kernel accept the BPF programs, does the backup replenisher start, does the scheduler attach and detach cleanly | **Yes**, while it runs: timpani-n attaches its BPF scheduler. Use it only where a request says so |
+| `app_log_stats.py` | Computes the frame statistics of the stamped logs of the two example applications | No |
+| `o_log_stats.py` | Counts the fixed lines of one timpani-o log: placement, node connection, tables, faults | No |
+| `gpdata_events.py` | Lists the single events of a trace file behind the short TT and CBS spacings | No |
+| `irq_delta.py` | Computes the interrupts and softirqs on the task CPUs between two snapshots | No |
+| `kmsg_delta.py` | Finds the new sched_ext kernel log lines and event counters between environment reports | No |
+| `clock_sampler.py` | Records realtime minus monotonic, the CPU frequency and the temperature once per second | No. It writes only its record file |
+| `fault_sink.py` | Answers and records the faults that timpani-o forwards, in place of Pullpiri | No. It listens on one local port |
+| `mask_out.py` | Makes a masked copy of the results of one device for a public place | No. It writes only the new directory |
+| `r_case.py` | Runner: one run of one case (bundle B, or an old bundle R case), from the checks to the statistics | **Yes**: cgroup, scheduler, processes. Use it only where a request says so |
+| `r_series.py` | Runner: the four bundle B runs of one device in a fixed order, with the stop rules | **Yes**, through `r_case.py` |
+| `r_summary.py` | Runner: one row per run with the checks | No |
 
 The tools need `bash`, the usual Linux tools (`ps`, `ss`, `find`, `awk`, `git`, `dmesg`) and
-Python 3.9 or later. `recovery_stop.py` also needs the Python environment of
+Python 3.9 or later. `recovery_stop.py` and `fault_sink.py` also need the Python environment of
 `scripts/mock_pullpiri.py` (`scripts/requirements.txt`). They install nothing.
+The `r_*.py` files other than `r_case.py`, `r_series.py` and `r_summary.py` are modules of the
+runner, and `r_data/` holds its node and workload files.
 
 ---
 
@@ -123,6 +136,9 @@ sudo env "PATH=$PATH" scripts/target-verify/env_report.sh -b timpani-n/build -b 
   `CONFIG_TRACE_BPF`, `CONFIG_TRACE_BPF_EVENT`, `TIMPANI_SCX_API`, `TIMPANI_SCX_ENQ_LAST`,
   `TIMPANI_KERNEL_BTF_FILE`, `BUILD_TESTS`). It does not record the `cmake` command line; that comes from the request.
 - `-o` must name a new file. The script does not overwrite a report.
+- `-k` skips the line `kernel_clock` of the section `time` (it prints
+  `kernel_clock: (skipped, -k)`), so `clock_sampler.py --once` is not started. The case runner
+  passes it for the bundle B cases.
 - Use `sudo`: the program path and the working directory of timpani-n (a root process) are not
   readable otherwise, and the list of listening ports shows no process. Under `sudo`, the
   script runs `git` and the Python of `-v` as the user who called `sudo`, not as root.
@@ -153,6 +169,7 @@ What to look at first in a report:
 | `sched_ext_state`, `sched_ext_ops` | `enabled` and `timpani` while the scheduler of timpani-n is attached. `sched_ext_ops` is `(not available: ...)` when none is attached |
 | `sched_ext_events` | Counters of the attached scheduler. Only kernels that have the file show them (6.18 does, 6.12 does not). `SCX_EV_ENQ_SKIP_MIGRATION_DISABLED` counts tasks that the kernel queued without asking the scheduler |
 | section `kernel log` | The `sched_ext` lines of `dmesg`: when a scheduler was enabled and disabled, and why. A scheduler that the kernel ends, for example with `runnable task stall`, shows only here |
+| section `time` | `timedatectl show`, `timedatectl timesync-status`, `chronyc -n tracking`, the kernel clock state (`clock_sampler.py --once`, not with `-k`), `scaling_cur_freq` per CPU and the temperature of the zones of type `cpu-thermal` or `x86_pkg_temp` (other zones are listed, not read). The TT timer sleeps on `CLOCK_REALTIME`, so a clock step moves TT releases |
 | `modified_tracked_files` | The build is not the stated commit if this is not `(none)` |
 
 Tests: `python -m pytest scripts/tests/test_env_report.py` from the TIMPANI root (needs `pytest`).
@@ -177,9 +194,10 @@ python3 scripts/target-verify/gpdata_stats.py <node>.gpdata --discard-s 10
 |:--|:--|:--|
 | `--tt` | `tt_task` | Name of the TT task |
 | `--cbs` | `cbs_task` | Name of the CBS task |
-| `--window-us` | `20000` | CBS window (the `period` of the CBS task) |
+| `--window-us` | `20000` | CBS window (the `period` of the CBS task). The default is the old period. The runner workload `r_data/wl_both.yaml` now has 18000, so give `--window-us 18000` for a trace of it |
 | `--tol-us` | `50` | Threshold of the `below` count. The default is the value of `CBS_ACT_TOL_US` |
 | `--discard-s` | `0` | Seconds dropped after the earliest wakeup of the file (of any task) |
+| `--from-us`, `--to-us` | none | Keep only wakeups in [from, to), on the time scale of the file (epoch microseconds). The lower bound is the later of `--from-us` and the end of the dropped seconds |
 
 All times are microseconds. Percentiles use the nearest-rank method.
 
@@ -215,11 +233,12 @@ Tests: `python -m pytest scripts/tests/test_gpdata_stats.py` from the TIMPANI ro
 ## 4. `timpani_log_stats.py`
 
 ```bash
-python3 scripts/target-verify/timpani_log_stats.py <timpani-n log>
+python3 scripts/target-verify/timpani_log_stats.py <timpani-n log> [--window START END]
 ```
 
 The log is the complete output of timpani-n, standard output and standard error in one file
-(`> n.log 2>&1`). The tool prints one fact per line and judges nothing.
+(`> n.log 2>&1`). The tool prints one fact per line and judges nothing. It needs only the Python standard library
+and no other file of this directory.
 
 | Output line | Meaning |
 |:--|:--|
@@ -229,8 +248,12 @@ The log is the complete output of timpani-n, standard output and standard error 
 | `replenisher_probe_failed`, `replenisher_start_failed`, `replenisher_not_running`, `replenisher_fifo_not_applied` | Count of the matching failure line |
 | `tt_tasks_registered`, `cbs_tasks_registered` | Registration lines. A table that is applied twice counts twice |
 | `cbs_task <name> cpu= budget_us= period_us=` | One line per CBS task, without repeats |
+| `cbs_budget_us_last`, `cbs_period_us_last` | Budget and period of the last CBS registration line. `n/a` without one |
 | `replenisher_watches_last` | CBS servers that the replenisher watches after the last table |
-| `faults_forwarded`, `faults_forwarded_without_dmiss` | Faults sent to timpani-o. A `BUDGET_EXCEED` has `dmiss_count=0`, so the second line counts it; the log does not name the fault type |
+| `faults_forwarded`, `faults_forwarded_without_dmiss` | Faults sent to timpani-o. A `BUDGET_EXCEED` has `dmiss_count=0`, so the second line counts it; the log does not name the fault type. Only lines that also carry `dmiss_count=` are counted |
+| `fault_lines` | Lines with `Fault threshold exceeded!`, also a line that was cut before `dmiss_count=`. A value above `faults_forwarded` shows such a cut line |
+| `tt_dmiss_within_limit`, `tt_dmiss_no_limit`, `tt_dmiss_threshold` | The three DMISS lines of FaultMonitor (`Dmiss within limit:`, `Dmiss (no limit configured):`, `Threshold exceeded:`), counted over the whole log. After `Threshold exceeded` a workload prints no more DMISS line until its state is cleared |
+| `tt_dmiss_lines_in_window`, `tt_dmiss_threshold_before_window` | Only with `--window START END` (unix seconds), otherwise `n/a`. The first counts the three DMISS lines stamped in [START, END], both ends included; the second counts the `Threshold exceeded` lines stamped before START and not before the last `Received table` line stamped before START (a table apply clears the DMISS state of FaultMonitor, so an earlier crossing hides nothing in the window). The stamp is the one the runner writes in front of each line (section 8); lines without it are not used. A window that is not two numbers with START <= END is a usage error (exit status 2) |
 | `kick_runs_failed_last`, `slowed_down_last` | The count of the last matching message, `-` if there is none |
 | `stats_<key>` | Every value of the last line `Backup replenisher stats:`. `stats_final=1` only if it is the line printed at shutdown |
 | `late_within_100us_pct`, `late_within_1000us_pct` | Share of the refills at a window end that came at most 100 µs and 1,000 µs after that end: `late_le_100us` and `late_le_1000us` over `refills`. `-` without a refill or without that key |
@@ -362,3 +385,531 @@ What a good run shows, per build option and kernel:
 Tests: `python -m pytest scripts/tests/test_load_check.py` from the TIMPANI root. A small
 program stands in for timpani-n, and `/proc` and `/sys` are a copy, so no scheduler is loaded:
 what a real timpani-n and a real kernel do is not covered.
+
+---
+
+## 8. Statistics tools of bundle R
+
+The case runner (section 9) calls these tools on the files of one run directory. For a bundle B
+run it calls `app_log_stats.py`, `o_log_stats.py`, `irq_delta.py` and `kmsg_delta.py` (with
+`timpani_log_stats.py` of section 4), and it starts `fault_sink.py`. It does not start
+`clock_sampler.py`, and it skips `gpdata_events.py` (and `gpdata_stats.py`), because the bundle B
+builds write no trace. They can also
+be run by hand with the same arguments. Each prints `key=value` lines on standard output, one key
+per line (rows of `gpdata_events.py` excepted), and judges nothing. A value that cannot be
+computed is `n/a`, never `0`. Percentiles use the nearest-rank method. Exit status for all of
+them: `0` report written, `1` an input cannot be read or is not of the expected kind, `2` usage
+error.
+
+The runner stamps every line of a process with the time it read it: `<unix seconds, 6 decimals>
+<original line>`. `app_log_stats.py` and `o_log_stats.py` read that format.
+
+### 8.1 `app_log_stats.py`
+
+```bash
+python3 scripts/target-verify/app_log_stats.py --producer producer.log --consumer consumer.log --from-unix <window start> --to-unix <window end>
+```
+
+Reads the frame lines of `mock_radar_producer` (`[radar] frame ...`) and `fcw_consumer`
+(`[fcw] frame ...`). `--consumer` is optional.
+
+| Output keys | Meaning |
+|:--|:--|
+| `p_frames`, `p_published`, `p_seq_gaps`, `p_period_ms_*`, `p_period_below_19.95`, `p_absjitter_ms_*`, `p_cpu_ms_*`, `p_resp_ms_*`, `p_flag_*` | Producer frames whose stamp is in the window. The printed values have a resolution of 0.01 ms |
+| `c_frames_in_window`, `c_wait_ms_*`, `c_cpu_ms_*`, `c_resp_ms_*`, `c_flag_*` | Consumer frames whose stamp is in the window |
+| `c_done_spacing_ms_*` | Time between consecutive consumer frame lines in the window, from the stamps |
+| `published_not_processed`, `processed_not_published`, `processed_duplicates`, `processed_out_of_order`, `processed_skipped` | Checks by sequence number over the whole logs. `processed_skipped` counts published numbers below the last processed one that were never processed |
+| `c_processed_by_window_end`, `backlog_at_window_end`, `processed_after_window` | Frames processed up to the window end, frames published but not processed at that moment, frames processed after it |
+| `*_lines_total`, `*_unstamped_lines`, `*_malformed_lines`, `*_stamp_backwards` | Quality of the input |
+
+The consumer stops at `SIGINT` after the frame it is working on and drops its queue
+(`fcw_consumer.cpp:70`). So `published_not_processed` is not 0 when the queue grows, and it is
+recorded only.
+
+### 8.2 `o_log_stats.py`
+
+```bash
+python3 scripts/target-verify/o_log_stats.py o.log
+```
+
+| Output keys | Meaning |
+|:--|:--|
+| `o_tt_cpu`, `o_cbs_cpu` (and `_lines`, `_distinct`) | The CPU that timpani-o gave the TT workload and the CBS task, from the last placement line (`n/a` without one). `_distinct` above 1 means the placement changed during the run |
+| `o_node_connected`, `o_node_disconnected` | Node connection lines |
+| `o_table_applied_ok`, `o_table_applied_failed`, `o_push_ok`, `o_push_failed` | Table delivery and the answer of the node |
+| `o_faults_received`, `o_faults_received_type_<n>` | Faults that timpani-o got from the node |
+| `o_notify_attempts`, `o_notify_failed`, `o_notify_type_*`, `o_retry_queued`, `o_retry_queue_full`, `o_fault_queue_full` | Faults forwarded to the fault service, failures and the retry queue |
+| `o_no_cpu_config_warn`, `o_node_config_failed`, `o_node_config_missing` | timpani-o did not find the CPUs of the node and used its default |
+
+### 8.3 `gpdata_events.py`
+
+```bash
+python3 scripts/target-verify/gpdata_events.py <node>.gpdata --mode tt --discard-s 10 [--from-us N --to-us N] [--clock clock.txt] [--limit 200]
+python3 scripts/target-verify/gpdata_events.py <node>.gpdata --mode cbs --discard-s 10 [--from-us N --to-us N] [--clock clock.txt]
+```
+
+Prints a header, a summary and up to `--limit` rows `row t_rel_s=... ...`. Options `--tt`,
+`--cbs`, `--period-us` (20000) and `--tol-us` (50) as in `gpdata_stats.py`.
+
+- Mode `tt`: one row per TT spacing outside 20,000 ± 50 µs. Summary `tt_short`, `tt_long`,
+  `tt_gap`, `tt_pairs_long_short` (a short spacing after a long one: a late release),
+  `tt_pairs_short_long`, `tt_short_unpaired`, `tt_expected`, `tt_missing`,
+  `short_interval_s_{min,p50,max}`. With `--clock`, `offset_step_near_short` counts short
+  spacings within 1 s of a change of realtime minus monotonic larger than 20 µs.
+- Mode `cbs`: one row per CBS spacing below 19,950 µs, paired with the latest TT activation that
+  started before the CBS wakeup. The row splits the spacing exactly:
+  `cbs_spacing - k*20000 = d_tt + d_wakelat + d_oncpu + d_offcpu + d_gap`. The most negative term
+  is `dominant`. Summary `cbs_short`, `rows_k_0`, `rows_k_gt_1`, `dominant_<term>` and
+  `dominant_<term>_share`, `tt_split_share`, `oncpu_rows_with_freq_change`, `rows_omitted`.
+
+Pairing is by time only. Lost trace events leave no mark; `tt_gap`, `tt_missing`, `rows_k_0` and
+`rows_k_gt_1` are their only visible traces.
+
+### 8.4 `irq_delta.py`
+
+```bash
+python3 scripts/target-verify/irq_delta.py irq_start.txt irq_end.txt --cpus 31,30 [--top 5]
+```
+
+The two inputs are snapshots of `/proc/interrupts` and `/proc/softirqs` that the runner writes at
+the window start and end. Per CPU of `--cpus`: `irq_cpu<n>_total`, `irq_cpu<n>_local_timer`
+(row `LOC` on x86, the `arch_timer` row on arm64), `irq_cpu<n>_without_local_timer`, the top
+sources (`irq_cpu<n>_top<k>_source`, `_delta`, `_desc`) and `softirq_cpu<n>_<name>`. A 32-bit
+counter that wrapped once is counted correctly (`irq_counter_wraps`).
+
+### 8.5 `kmsg_delta.py`
+
+```bash
+python3 scripts/target-verify/kmsg_delta.py env_before.txt env_end.txt [env_running.txt] [--after env_after.txt]
+```
+
+Compares the sections `kernel log` and `kernel settings` of environment reports. `kmsg_new_lines`,
+`kmsg_new_sched_ext`, `kmsg_new_enabled`, `kmsg_new_disabled`, `kmsg_new_disabled_abnormal`,
+`kmsg_new_stall` count the sched_ext lines that are new in `env_end.txt`;
+`kmsg_after_disable_reason` is the reason of the last disable line in `env_after.txt`.
+`scx_ev_<counter>_running` and `scx_ev_<counter>_end` are the event counters of the scheduler
+(only kernels that have `/sys/kernel/sched_ext/root/events`, otherwise `n/a`). The new lines
+cannot be found when the last line of the earlier report is no longer listed; they are then
+`n/a`.
+
+### 8.6 `clock_sampler.py`
+
+```bash
+python3 scripts/target-verify/clock_sampler.py --out clock.txt --cpus 3,2 [--interval-s 1.0] [--duration-s N]
+python3 scripts/target-verify/clock_sampler.py --once
+```
+
+Writes one `sample` line per interval: `realtime_minus_monotonic_ns` (it changes only when the
+realtime clock is stepped), `read_window_ns`, `freq_khz_cpu<n>` of the given CPUs and `temp_mc`
+of the zone of type `cpu-thermal` or `x86_pkg_temp`. At the end a `stop` line, the kernel clock
+state (`end_adjtimex_*`) and a `summary` line with `offset_min_ns`, `offset_max_ns`,
+`offset_steps`. Stop it with `SIGINT` or `SIGTERM`. `--out` must name a new file. `--once`
+prints the kernel clock state only. Exit status `0`, `1` the file cannot be written, `2` usage.
+
+### 8.7 `fault_sink.py`
+
+```bash
+.venv/bin/python scripts/target-verify/fault_sink.py --out sink.txt [--port 50071] [--host 127.0.0.1]
+```
+
+Listens as the fault service of Pullpiri (`NotifyFault`), answers every request at once with
+status 0 and writes one `fault t= workload_id= node_id= task_name= type= cumulative_dmiss=` line
+per request. Start timpani-o with `-f 127.0.0.1 -p 50071` to use it. It prints
+`listening port=<n> ...` when it is ready and, after `SIGINT` or `SIGTERM`, a line
+`summary faults= type_UNKNOWN= type_DMISS= type_other= first_t= last_t=`. timpani-o maps a budget
+fault to `UNKNOWN`. Run it with the Python of `scripts/mock_pullpiri.py`. Exit status `0`, `1`
+the port is in use, the file exists or the gRPC package is missing, `2` usage.
+
+### 8.8 `mask_out.py`
+
+```bash
+python3 scripts/target-verify/mask_out.py <results directory> --out <new directory> [--mask-file $HOME/t26s2/mask.txt]
+```
+
+Copies the text files and replaces the host name and the user name (the two lines of the mask
+file, as whole words), every IPv4 address except `127.0.0.1` and `0.0.0.0`, every IPv6 address
+except `::1` and `::`, and the Reference ID of `chronyc` and `timedatectl`. `.gpdata` files,
+binary files and links are not copied. Then it searches the copy again. The report goes to
+standard output and to `mask_report.txt` in the copy. Exit status `0` nothing left, `1` something
+left or a file could not be read, `2` usage (the source is not a directory, the copy exists).
+Read the copy before it is posted.
+
+Tests: `python -m pytest scripts/tests/test_<tool>.py` from the TIMPANI root for each tool. The
+inputs are written by the tests in the formats of the code; no target output was used except
+the recorded environment reports.
+
+---
+
+## 9. Bundle B runner: `r_case.py`, `r_series.py`, `r_summary.py`
+
+The runner was written for bundle R. Its series now runs the four cases of bundle B. They verify
+the basic behaviour of design stage P1 of feature 008:
+
+1. A CBS task that uses up its budget is throttled and reports a `BUDGET_EXCEED`, about one per
+   throttle. A CBS task that stays within its budget is not throttled and reports no fault.
+2. A throttled CBS task alone on a CPU without TT gets its budget back and runs again.
+3. A CBS task that overruns on the CPU of the TT task does not make the TT task miss its
+   deadline in the window.
+4. The runner works on the target: the smoke run and its stop rule.
+
+**The runner changes the machine while it runs.** It creates the cgroup
+`rt-isolated/t26r`, starts timpani-o, timpani-n (which attaches its BPF scheduler), the example
+applications, `fault_sink.py` and the measuring tools, and moves `tt_task` and `cbs_task` to the
+task CPUs. At the end it removes the cgroup and the files `/dev/shm/timpani_rt` and
+`/dev/shm/timpani_ttsched` (recorded first). Use it only where a request says so.
+
+Every value (builds, CPUs, ports, layouts, windows, limits, stop order) comes from `r_config.py`.
+The operator gives only the device; `r_case.py` alone also takes the case and the repetition.
+
+### 9.1 Cases and order
+
+The series runs these four runs, in this order, on each device `a`, `b1` and `b2`:
+
+| Order | Case | Build | Layout | Consumer options | Window | Shows |
+|:--|:--|:--|:--|:--|:--|:--|
+| 1 | `B-smoke` | `n-off-norm` | L-C | none | 20 s | Behaviour 4; the within-budget side of behaviour 1 |
+| 2 | `B-share` | `n-off-norm` | L-1 | `--overrun-ms 25` | 60 s | Behaviour 3; about one `BUDGET_EXCEED` per throttle |
+| 3 | `B-norm-on` | `n-on-norm` | L-C | none | 60 s | The within-budget side of behaviour 1 in the ON build |
+| 4 | `B-lone-on` | `n-on-norm` | L-C | `--overrun-ms 10` | 60 s | Behaviours 1 and 2 |
+
+- Every case has one repetition and the workload `r_data/wl_both.yaml`: `tt_task` with period
+  20,000 µs, runtime 2,000 µs, deadline 20,000 µs, `max_dmiss: 2`; `cbs_task` with period
+  18,000 µs and runtime 2,000 µs.
+- Build `n-off-norm` has `TIMPANI_SCX_ENQ_LAST=OFF`, build `n-on-norm` has `ON`. Both have
+  `CONFIG_TRACE_BPF=ON` and `CONFIG_TRACE_BPF_EVENT=OFF`, and timpani-n is started without `-g`.
+  So no case writes a trace.
+- No case starts `clock_sampler.py`, neither the sampling process nor the one-shot
+  `clock_sampler.py --once` of `env_report.sh` (section 9.9).
+- Each case pins `tt_task` to one CPU and `cbs_task` to one CPU. The R cases allow both tasks
+  on both task CPUs.
+- The window starts 10 s after T0 (the table line of timpani-o).
+- Expected from the code, not yet seen on a target: in the OFF build the kernel keeps a CBS task
+  that is alone on its CPU running when its slice ends, without asking the scheduler. So in
+  `B-share` a 25 ms job is throttled when a TT release preempts it, and the throttle holds
+  nothing back. `B-share` therefore does not show that a throttled task waits; only
+  `B-lone-on` (ON build) does.
+
+### 9.2 Layouts and CPUs
+
+| Layout | Device | `tt_task` | `cbs_task` | Other threads of the applications | Node file for timpani-o |
+|:--|:--|:--|:--|:--|:--|
+| L-C | `a` | 31 | 30 | 31 | `nodes_x86.yaml`, `available_cpus: [31, 30]` |
+| L-C | `b1`, `b2` | 3 | 2 | 3 | `nodes_rpi.yaml`, `available_cpus: [3, 2]` |
+| L-1 | `a` | 31 | 31 | 30 | `nodes_x86_one.yaml`, `available_cpus: [31]` |
+| L-1 | `b1`, `b2` | 3 | 3 | 2 | `nodes_rpi_one.yaml`, `available_cpus: [3]` |
+
+The node files are in `r_data/`; the node name is `t26s2` in all of them. timpani-o counts as
+ready only when its log shows `Node: t26s2 | CPUs: <n> |` and `Available CPUs: [...]` with the
+CPUs of the table (`[31]` or `[3]` for L-1).
+
+| Device | Kernel release | Isolated CPUs |
+|:--|:--|:--|
+| `a` | `6.12.77-rt-timpani` | 24-31 |
+| `b1` | `6.12.87-rt-timpani-rpi5` | 2-3 |
+| `b2` | `6.18.50-rt-timpani-rpi5` | 2-3 |
+
+### 9.3 Directory tree
+
+```
+$HOME/t26s2/
+  src/              sources: a git clone (.git is a directory), detached at ac9ba39f7369d2f5cc0bba5b4d3414119e8bef47
+  build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
+  build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
+  build/o/          timpani-o
+  build/ex/         examples/someip: radar_based_fcw/fcw_consumer, radar_based_fcw/mock_radar_producer, libtimpani_rt.so
+  tools/            this repository; the runner runs from tools/scripts/target-verify
+  out/r/            the run directories; it must exist before the series starts
+  r.lock, series.lock   lock files, made by the runner
+$HOME/verify-53-v3/patched/scripts/.venv/bin/python3   Python that imports grpc (1.80 or later), yaml and google.protobuf
+```
+
+Bundle B does not need `build/n-off` or `out/r6_0`.
+
+### 9.4 Pre-checks
+
+Before each run `r_case.py` checks the machine. It reads only. If one check refuses, the run does
+not start (`result=not_started`, exit status 3), and every refusal is printed as
+`precheck_failed=<id> <message>`. The checks, in this order:
+
+| Id | Refuses when |
+|:--|:--|
+| `not_root` | The runner is not root through `sudo` by a normal user |
+| `kernel_release` | The kernel release is not the one of the device (section 9.2) |
+| `isolated_set` | `/sys/fs/cgroup/cpuset.cpus.isolated` is not the isolated set of the device |
+| `rt_cgroup` | `rt-isolated` is not an isolated partition whose effective CPUs are that set |
+| `run_cgroup_exists` | `rt-isolated/t26r` exists |
+| `lock_held` | Another runner holds `$HOME/t26s2/r.lock` |
+| `run_dir_exists` | The run directory exists |
+| `sched_ext_state` | `/sys/kernel/sched_ext/state` is not `disabled` |
+| `our_process_running` | timpani-n, timpani-o, `fcw_consumer` or `mock_radar_producer` runs, or Python runs `mock_pullpiri.py`, `fault_sink.py`, `recovery_stop.py`, `clock_sampler.py` or `scx_watch.py` |
+| `task_thread_name_in_use` | A thread named `tt_task` or `cbs_task` exists |
+| `port_in_use` | TCP 50052, 50060, 50071 or UDP 30490 is in use |
+| `shm_exists` | `/dev/shm/timpani_rt` or `/dev/shm/timpani_ttsched` exists |
+| `missing_file` | A file is missing: `timpani-n` of the case build, `timpani-o`, the two example programs (executable), `libtimpani_rt.so`, `src/scripts/mock_pullpiri.py`, `schedinfo_pb2.py` and `schedinfo_pb2_grpc.py` in `src/scripts` and in `tools/scripts`, the node file of the case (section 9.2), `r_data/wl_both.yaml`, the venv Python, or one of these tools: `env_report.sh`, `scx_watch.py`, `timpani_log_stats.py`, `gpdata_stats.py`, `gpdata_events.py`, `clock_sampler.py`, `fault_sink.py`, `recovery_stop.py`, `app_log_stats.py`, `o_log_stats.py`, `irq_delta.py`, `kmsg_delta.py`, `r_place_exec.py` |
+| `missing_program` | `stdbuf`, `ss` or `bash` is not in PATH |
+| `build_config` | The `CMakeCache.txt` of the case build does not have `CONFIG_TRACE_BPF=ON`, `CONFIG_TRACE_BPF_EVENT` and `TIMPANI_SCX_ENQ_LAST` of section 9.1, and `TIMPANI_SCX_API=AUTO`; or `build/o` or `build/ex` has a `CMAKE_BUILD_TYPE` that is not empty |
+| `source_commit` | `src/.git/HEAD` is not the full hash above |
+| `tools_location` | The runner does not run from `$HOME/t26s2/tools/scripts/target-verify` |
+| `venv` | The venv Python cannot import grpc, yaml and google.protobuf, or grpc is older than 1.80 |
+| `runner_on_isolated_cpu` | The CPU affinity of the runner contains an isolated CPU |
+
+The tool files of later orders (`gpdata_*.py`, `clock_sampler.py`, `recovery_stop.py`) must exist,
+although bundle B does not run them. A leftover `clock_sampler.py` process refuses the run.
+
+### 9.5 One run: `r_case.py`
+
+```bash
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <a|b1|b2> --case <case> --rep 1
+```
+
+The series calls it; by hand it is used only where a request says so. The bundle B cases are
+`B-smoke`, `B-share`, `B-norm-on`, `B-lone-on`. The R cases of section 9.9 are still accepted.
+
+1. **Pre-checks**, section 9.4.
+2. **Start**, each step with a time limit: environment report `env_before.txt`, cgroup, fault
+   sink, timpani-o, consumer, producer, placement and snapshot S0, `scx_watch.py`, timpani-n,
+   `mock_pullpiri.py`, the table. T0 is the stamp of the table line of timpani-o. A missed limit
+   gives `result=setup_failed` and the stop path. (An R case starts `clock_sampler.py` after the
+   cgroup; a B case does not.)
+3. **Window**: it starts at T0+10 s with `irq_start.txt`. Snapshot S2, `env_running.txt` and
+   `ss_running.txt` come at T0+60 s or at the middle of the window if that is earlier: T0+20 s
+   for `B-smoke`, T0+40 s for the other B cases. At the window end come snapshot S3,
+   `irq_end.txt` and `env_end.txt`, and the result becomes `completed`. If the fault sink,
+   timpani-o, the consumer, the producer or timpani-n ends before that, the result is
+   `exited_early`. If `scx_watch.py` ends, or an irq snapshot cannot be written, the run goes on
+   and the event counts as a tool error (`scx_exited_unix`, `irq_start_error`, `irq_end_error`).
+4. **Stop path**, always, only what was started: timpani-n (`SIGINT` 60 s, `SIGTERM` 30 s, then
+   `SIGKILL`), wait for `disabled`, producer and consumer (`SIGINT` 15 s, `SIGTERM` 10 s,
+   `SIGKILL`), the other processes (`SIGTERM`, `SIGKILL`), `env_after.txt`, cgroup, `/dev/shm`
+   files. Then the statistics tools:
+   - `timpani_log_stats.py n.log --window <window start> <window end>` into `n_stats.txt`;
+   - `o_log_stats.py o.log` into `o_stats.txt`;
+   - `app_log_stats.py` over the window into `app_stats.txt`;
+   - `irq_delta.py irq_start.txt irq_end.txt --cpus 31,30` (`3,2` on `b1`, `b2`) into
+     `irq_stats.txt`;
+   - `kmsg_delta.py` over the environment reports into `kmsg_stats.txt`.
+
+   `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
+   `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
+
+Files in `$HOME/t26s2/out/r/<device>_ac9ba39_<case>_<rep>`:
+
+| File | Content |
+|:--|:--|
+| `result.txt` | One `key=value` per line, written as the run goes; the last line is `result=`. A file without that line is from a runner that was killed |
+| `runner.log`, `commands.txt` | Events with unix times; every started command line |
+| `{o,n,producer,consumer,mock}.log`, `sink.log`, `scx.log`, `tools.log` | Stamped output of each process and tool |
+| `sink.txt`, `scx.txt` | Records of `fault_sink.py` and `scx_watch.py` |
+| `env_{before,running,end,after}.txt`, `ss_running.txt`, `irq_{start,end}.txt` | Environment reports, the peers of the timpani-o ports, interrupt snapshots |
+| `placement.txt` | Snapshots S0 to S3 per thread on a task CPU and per timpani-n thread: policy, priority, allowed CPUs, last CPU, migrations, context switches, schedstat; deltas S1 to S3 |
+| `{n,o,app,irq,kmsg}_stats.txt` | Output of the statistics tools |
+
+A B run has no `clock.txt`, `clock.log`, `.gpdata`, `gp_stats.txt` or `gpev_*.txt`.
+
+Important keys of `result.txt`: `placement_S0_ok` to `placement_S3_ok`, `registered_tids_ok`,
+`tt_task_last_cpu_ok`, `tt_task_migrations_delta`, `cbs_task_migrations_delta`,
+`window_start_unix`, `window_end_unix`, `scx_changes_before_stop`, `scx_enabled_until_stop`,
+`foreign_run_ms_S1_S3`, `<process>_stop_signal`, `<process>_exit_status`, `timpani_n_sigkill`,
+`left_running`, `cgroup_removed`, `shm_left`, `sched_ext_state_final`, `<tool>_exit_status`,
+`tool_errors`, `cleanup`, `reason`, `result`.
+
+| `result` | Exit status | Meaning |
+|:--|:--|:--|
+| `completed`, `exited_early` | 0 | The run ended normally, or a process ended by itself (a result) |
+| `setup_failed`, `error`, `interrupted` | 1 | The run did not reach the window end; it was cleaned up |
+| usage error | 2 | Unknown device, case or repetition |
+| `not_started` | 3 | A pre-check refused; nothing was changed |
+| any, with `timpani_n_sigkill=1` or something left | 4 | A process, the cgroup, a `/dev/shm` file or the scheduler is left, or the cleanup could not be checked |
+
+### 9.6 The series: `r_series.py`
+
+```bash
+mkdir -p $HOME/t26s2/out/r
+setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py --device <d> > $HOME/t26s2/out/series_<d>.log 2>&1 < /dev/null &
+tail -n 1 $HOME/t26s2/out/series_<d>.log
+```
+
+Before the first run the series checks that it runs as root through `sudo` by a normal user,
+that `out/r` exists and that no other series holds `series.lock`. Then it runs the four runs of
+section 9.1 with `r_case.py`. The output of each run goes to `out/r/<run>.console.txt`. At the
+end it writes `r_summary.py` into `out/summary_<d>.txt`, also when a stop rule ended the list
+early. It writes no summary when it did not start, or after `series_error`.
+
+The log has one line per event. Each line starts with the event name and `t=<unix time>`:
+
+| Line | When |
+|:--|:--|
+| `run_start index=<i>/4 case= rep=` | A run starts |
+| `run_end case= rep= exit= result= reason= placement= console=` | A run ended. `placement` has one character per snapshot S0 to S3: `1` good, `0` bad, `n` unknown. `exit=4` also stands for a case that timed out |
+| `series_stop reason=` | The series stops early; the reasons are in the table below |
+| `series_error error=` | An internal error of the series |
+| `summary exit= out=` | The summary was written (`summary skipped=exists` if the file existed) |
+| `series_done exit=<n>` | Always the last line |
+
+The series is done when the last line is `series_done exit=<n>`.
+
+Stop rules, applied by the tool:
+
+| `series_stop reason=` | `series_done exit=` | Cause |
+|:--|:--|:--|
+| `not_root`, `missing_dir`, `series_lock_unreadable`, `series_lock_held` | 3 | The series did not start a run |
+| `console_exists` | 3 | The console file of the next run exists |
+| `case_not_started` | 3 | A run exited with 3 (a pre-check refused) |
+| `case_usage` | 2 | A run exited with 2 |
+| `dirty` | 4 | A run exited with 4 |
+| `case_timeout` | 4 | A run took longer than 900 s plus its window plus 10 s. The series sent `SIGTERM`, and `SIGKILL` 400 s later |
+| `smoke_failed` | 4 | `B-smoke` did not end with all of: exit 0, `result=completed`, placement `1111`, `registered_tids_ok=1`, `scx_changes_before_stop=0`. A missing key also fails |
+| `two_errors_in_a_row` | 1 | Two runs in a row exited with 1 |
+| `interrupted` | 1 | The series got `SIGINT`, `SIGTERM` or `SIGHUP`. It passes `SIGTERM` to the running case |
+| `case_exit_<n>` | 4 | A run exited with another code |
+
+| `series_done exit=` | Meaning |
+|:--|:--|
+| 0 | The list ran to its end |
+| 1 | Two errors in a row, interrupted, or an internal error (`series_error`) |
+| 2 | Usage error, or a run had a usage error |
+| 3 | Not started, or a run was not started |
+| 4 | A run left something, timed out, or `B-smoke` failed: stop the device and report at once |
+
+Exit 0 says only that every run ran. Whether the behaviours hold is in the summary.
+
+### 9.7 Summary: `r_summary.py`
+
+```bash
+python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [--r6-0-dir DIR]
+```
+
+`--runs-dir` defaults to `$HOME/t26s2/out/r`. `--r6-0-dir` is read only when `RUN_R6_0` in
+`r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
+read, `2` usage.
+
+The file has one row per run directory `<device>_ac9ba39_<case>_<rep>`, in series order
+(unknown names last, by name), then one last line:
+
+```
+run=<dir> case=<case> rep=<n> result=<result> check_<name>=pass|fail|record ... <key>=<value> ... missing=<keys>|none
+summary runs=<n> all_pass=<rows without a fail> with_fail=<rows with a fail> not_counted=<n>
+```
+
+- A `pass`/`fail` check whose input is missing, `n/a` or `-` gives `fail`, and the key is listed
+  in `missing=`. Exception: in `check_n_kick_slowed`, `-` is the value that passes.
+- `record` is never a failure. `all_pass` counts rows without any `fail`.
+- `not_counted` counts R6-X rows only, so it is 0 for bundle B.
+- Values have spaces replaced by `_`.
+- The inputs are `result.txt` (R), `n_stats.txt` (N), `o_stats.txt` (O), `app_stats.txt` (A),
+  `kmsg_stats.txt` (K) and the `summary` line of `sink.txt` (S, keys with the prefix `sink_`).
+  No B check reads a clock, trace or irq file.
+
+Named constants: `FAULT_TEARDOWN_TOL = 3`, `BE_EPISODE_TOL_LOW = 1`, `BE_EPISODE_TOL_HIGH = 3`
+(in `r_summary_b.py`). BE below is N `faults_forwarded_without_dmiss`.
+
+**Checks of every B case:**
+
+| Check | Class | Passes when |
+|:--|:--|:--|
+| `check_result` | pass/fail | R `result=completed` |
+| `check_placement` | pass/fail | R `placement_S0_ok` to `placement_S3_ok` are all 1 |
+| `check_registered_tids` | pass/fail | R `registered_tids_ok=1`: timpani-n registered the thread ids of `tt_task` and `cbs_task`, each once, and timpani-n and timpani-o name the CPUs of section 9.2 |
+| `check_tt_migrations` | pass/fail; record if `n/a` | R `tt_task_migrations_delta=0` |
+| `check_tt_last_cpu` | pass/fail | R `tt_task_last_cpu_ok=1` |
+| `check_n_zero_counts` | pass/fail | N `bpf_load_failed`, `replenisher_probe_failed`, `replenisher_start_failed`, `replenisher_not_running`, `replenisher_fifo_not_applied`, `cbs_cpu_not_isolated`, `cbs_entries_rejected` are all 0 |
+| `check_n_replenisher` | pass/fail | N `replenisher_started=1`, `stats_running=1`, `replenisher_watches_last=1` |
+| `check_n_kick_slowed` | pass/fail; record in `B-share` | N `kick_runs_failed_last=-` and `slowed_down_last=-` |
+| `check_no_promote_stats` | pass/fail | N has no `stats_promote_stats` (the counters were readable) |
+| `check_o_notify_failed` | pass/fail | O `o_notify_failed=0` |
+| `check_sink_faults` | pass/fail | 0 <= N `faults_forwarded` - S `sink_faults` <= `FAULT_TEARDOWN_TOL` |
+| `check_kmsg_stall` | pass/fail | K `kmsg_new_stall=0` |
+| `check_scx_stable` | pass/fail | R `scx_changes_before_stop=0` |
+| `check_scx_enabled_until_stop` | pass/fail | R `scx_enabled_until_stop=1` |
+| `check_kmsg_abnormal` | pass/fail | K `kmsg_new_disabled_abnormal=0` |
+| `check_stats_final` | pass/fail | N `stats_final=1` (the stats line printed at shutdown, so the counters are whole-run totals) |
+| `check_cbs_registered` | pass/fail | N `cbs_period_us_last=18000` and `cbs_budget_us_last=2000` |
+| `check_tt_dmiss_window` | pass/fail | N `tt_dmiss_lines_in_window=0` and `tt_dmiss_threshold_before_window=0`. A threshold line after the last table and before the window fails the check, because later misses print nothing; a crossing before the last table is cleared by that table and does not count |
+
+**Checks per case:**
+
+| Check | Case | Class | Passes when |
+|:--|:--|:--|:--|
+| `check_no_fault` | `B-smoke`, `B-norm-on` | pass/fail | N `faults_forwarded`, O `o_faults_received` and S `sink_faults` are all 0 |
+| `check_no_throttle` | `B-smoke`, `B-norm-on` | pass/fail | N `stats_promotions=0` and `stats_refills=0` |
+| `check_no_kick` | `B-smoke`, `B-norm-on` | pass/fail | N `stats_kicks=0` |
+| `check_frames` | `B-smoke`, `B-norm-on` | pass/fail | A `p_published` > 0 and `c_frames_in_window` > 0. Without it a run in which the consumer received nothing would pass the three checks above |
+| `check_budget_exceeded` | `B-share`, `B-lone-on` | pass/fail | BE > 0, O `o_faults_received_type_2` > 0, and 0 <= BE - `o_faults_received_type_2` <= `FAULT_TEARDOWN_TOL` |
+| `check_be_per_episode` | `B-share`, `B-lone-on` | pass/fail | -`BE_EPISODE_TOL_LOW` <= BE - N `stats_promotions` <= `BE_EPISODE_TOL_HIGH` |
+| `check_promoted` | `B-share` | pass/fail | N `stats_promotions` > 0 |
+| `check_replenished` | `B-lone-on` | pass/fail | N `stats_promotions` > 0 and `stats_refills` > 0 |
+| `check_kick_ok` | `B-lone-on` | pass/fail | N `stats_failed=0` |
+| `check_runs_again` | `B-lone-on` | pass/fail | A `c_frames_in_window` > 0 |
+
+**Device `b2`, case `B-lone-on`:** these checks are `record`, not `pass`/`fail`:
+`check_budget_exceeded`, `check_be_per_episode`, `check_replenished`, `check_kick_ok`,
+`check_runs_again`, `check_n_kick_slowed`, `check_scx_stable`, `check_scx_enabled_until_stop`,
+`check_kmsg_stall`, `check_kmsg_abnormal`. On kernel 6.18 a migration-disabled task does not
+reach enqueue(), and in the ON build nothing then asks the idle CPU to schedule
+(`timpani-n/src/bpf/timpani.bpf.c:232-238`), so the run can stall. A pass on `b2` is still weak:
+K `scx_ev_enq_skip_migration_disabled_*` shows whether that path was hit.
+
+**Recorded keys** (printed after the checks, never judged):
+
+- Every B case: N `faults_forwarded`, `faults_forwarded_without_dmiss`, `fault_lines`,
+  `tt_dmiss_within_limit`, `tt_dmiss_no_limit`, `tt_dmiss_threshold`, `stats_runs`,
+  `stats_kicks`, `stats_promotions`, `stats_refills`; O `o_faults_received_type_1`; S
+  `sink_type_DMISS`; O `o_retry_queued`, `o_fault_queue_full`; R `cbs_task_migrations_delta`; A
+  `p_published`, `p_frames`, `c_frames_in_window`, `c_cpu_ms_{p50,p99,max}`,
+  `p_resp_ms_{p50,p99,max}`, `p_period_ms_min`, `p_period_ms_max`, `p_flag_deadline_miss`; K
+  `scx_ev_enq_skip_migration_disabled_running`, `scx_ev_enq_skip_migration_disabled_end`
+  (`n/a` on a kernel without the event file).
+- `B-share`: N `slowed_down_last`, `kick_runs_failed_last`, `stats_failed` (a failing kick
+  program shows here, because `check_n_kick_slowed` is `record` in this case), A
+  `backlog_at_window_end`.
+- `B-lone-on`: N `stats_late_avg_us`, `stats_late_max_us`, `stats_late_le_{50,100,500,1000,5000}us`,
+  `late_within_100us_pct`, `late_within_1000us_pct`, `stats_wake_late_max_us`; A
+  `backlog_at_window_end`, `published_not_processed`.
+- Computed, `n/a` if an input is missing or not a whole number: `fault_n_minus_sink` (N
+  `faults_forwarded` - S `sink_faults`) for every B case; `be_minus_promotions` (BE - N
+  `stats_promotions`) and `fault_n_minus_o` (BE - O `o_faults_received_type_2`) for `B-share`
+  and `B-lone-on`.
+
+How to read a fault or a throttle on `b1` or `b2` in `B-smoke` or `B-norm-on`: if A
+`c_cpu_ms_max` is 1.8 or more, a job may really have used its 2 ms budget (the scheduler charges
+wall time, the application measures thread CPU time). Report it as "condition not induced", not
+as a defect. (In the OFF build of `B-smoke` such a job throttles only if it also blocks and wakes
+again inside its 18 ms window, so it is rarer there.)
+
+### 9.8 What the series cannot check
+
+- **The throttle count.** timpani-n does not print the BPF counter of throttle episodes. One
+  `BUDGET_EXCEED` per throttle is judged through the promotions, with the tolerance above.
+- **Lost `BUDGET_EXCEED` events.** Ring buffer drops are counted in BPF, but nothing prints them.
+  FaultMonitor does not drain the ring buffer when it stops.
+- **A TT job that never completes.** A DMISS is reported only when the job completes. A
+  `p_frames` value below the expected one is the only visible sign (recorded).
+- **The backup kick path alone.** Any CPU that enters dispatch can promote a throttled task.
+  `stats_kicks` is recorded, not judged, and may be near 0.
+- **The fault type at Pullpiri.** timpani-o forwards a `BUDGET_EXCEED` as `UNKNOWN`.
+- **Per-throttle latency, overrun per window, "no run while throttled".** These need a trace or
+  a counter that timpani-n does not export. Only the late buckets of the replenisher are
+  recorded.
+- **Counters per window.** Faults and stats are whole-run totals. A table that is applied again
+  resets the counters of timpani-n. Only the DMISS check uses the window.
+
+### 9.9 Kept for a later order
+
+These parts stay in the tools, but the series does not run them:
+
+- The R cases `R-smoke`, `R1-a`, `R1-b`, `R2-a`, `R2-b`, `R3`, `R5`, `R6-T`, `R6-D`, `R6-A`,
+  `R6-S`, `R6-X` stay defined in `r_config.py`, and `r_case.py` still runs one of them. Their
+  checks stay in `r_summary.py`. The R6 cases need `build/n-off`.
+- `clock_sampler.py`: no B case starts it, not even the one-shot `--once` of `env_report.sh`:
+  the runner passes `-k` to `env_report.sh` for B cases, and the section `time` then shows
+  `kernel_clock: (skipped, -k)`. No B check reads `clock.txt`.
+- `gpdata_stats.py`, `gpdata_events.py`, and R6-0 (`gpdata_events.py` over the old stage-1
+  traces): `RUN_R6_0 = False` in `r_config.py`, so the series makes no R6-0 call, does not need
+  `out/r6_0`, and the summary has no `r6_0` lines.
+- The irq-based readings of the R6 cases (`check_r6x_clean`, the `r6` and `r6tt` lines). A B
+  run still writes `irq_stats.txt`, but the summary does not use it.
+
+Tests: `python -m pytest scripts/tests/test_r_*.py` from the TIMPANI root. They run the runner
+against fake `/proc`, `/sys`, cgroup and `/dev/shm` trees with small programs in place of
+timpani-n, timpani-o and the applications. No cgroup, affinity call, BPF scheduler or real
+process of TIMPANI was used, so the first run on a target is `B-smoke`.
