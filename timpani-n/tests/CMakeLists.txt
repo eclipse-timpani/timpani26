@@ -67,3 +67,31 @@ set_tests_properties(ReplenisherTest PROPERTIES
     TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# timpani_evt_shm.h: /timpani_evt layout and the pure Event protocol
+# (feature 008 P1), deterministic tests and thread races. Header-only.
+foreach(evt_test timpani_evt_shm timpani_evt_edge timpani_evt_race)
+    add_executable(test_${evt_test} test_${evt_test}.cpp)
+    target_compile_options(test_${evt_test} PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_${evt_test}
+        GTest::gtest
+        GTest::gtest_main
+        pthread
+    )
+endforeach()
+
+add_test(NAME TimpaniEvtShmTest COMMAND test_timpani_evt_shm)
+set_tests_properties(TimpaniEvtShmTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+add_test(NAME TimpaniEvtEdgeTest COMMAND test_timpani_evt_edge)
+set_tests_properties(TimpaniEvtEdgeTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+add_test(NAME TimpaniEvtRaceTest COMMAND test_timpani_evt_race)
+set_tests_properties(TimpaniEvtRaceTest PROPERTIES
+    TIMEOUT 120
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
