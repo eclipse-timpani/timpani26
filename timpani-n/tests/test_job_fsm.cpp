@@ -943,7 +943,7 @@ ReplenishKickArgs make_dirty_args()
 
 }  // namespace
 
-TEST(ReplenishKickTest, UnknownServerReportsNothingAndIsNotKicked)
+TEST(ReplenishKickTest, UnknownServerReportsNothingAndIsNotDue)
 {
     ReplenishKickArgs args = make_dirty_args();
 
@@ -1051,6 +1051,93 @@ TEST(ReplenishKickTest, KickIsDueExactlyWhenPromotionWouldSucceed)
             << "now - window_end = "
             << static_cast<long long>(now - window_end);
     }
+}
+
+// ---- Rescan after a removed registration (issue #82) ----------------------
+
+// A throttled task whose registration was removed waits in the throttled
+// queue of its CPU. An idle CPU must run its promotion scan once, which
+// moves the task out of that queue.
+
+namespace
+{
+
+constexpr int BANKED = 1;
+constexpr int NOT_BANKED = 0;
+constexpr int CPU_ISOLATED = 1;
+constexpr int CPU_NOT_ISOLATED = 0;
+
+}  // namespace
+
+TEST(ReplenishKickTest, UnknownServerOnIsolatedCpuAsksForRescan)
+{
+    EXPECT_EQ(cbs_replenish_rescan(nullptr, BANKED, CPU_ISOLATED), 1);
+}
+
+// No queue of this scheduler exists on such a CPU; the start-up probe uses
+// such a CPU and must never kick.
+TEST(ReplenishKickTest, UnknownServerOnUnmanagedCpuAsksNoRescan)
+{
+    EXPECT_EQ(cbs_replenish_rescan(nullptr, BANKED, CPU_NOT_ISOLATED), 0);
+}
+
+TEST(ReplenishKickTest, KnownServerNeverAsksForRescan)
+{
+    const CbsState server = make_throttled_server();
+
+    EXPECT_EQ(cbs_replenish_rescan(&server, BANKED, CPU_ISOLATED), 0);
+    EXPECT_EQ(cbs_replenish_rescan(&server, BANKED, CPU_NOT_ISOLATED), 0);
+}
+
+// Without a bank the server could not be looked up at all: it may well be
+// registered.
+TEST(ReplenishKickTest, NoRescanWhenBankWasNotAcquired)
+{
+    EXPECT_EQ(cbs_replenish_rescan(nullptr, NOT_BANKED, CPU_ISOLATED), 0);
+}
+
+// Whether the kick program sends its kick: for a due server on an isolated
+// CPU, or for a rescan.
+
+namespace
+{
+
+constexpr int DUE = 1;
+constexpr int NOT_DUE = 0;
+constexpr int RESCAN = 1;
+constexpr int NO_RESCAN = 0;
+
+}  // namespace
+
+TEST(ReplenishKickTest, DueServerOnIsolatedCpuSendsKick)
+{
+    const int sends = cbs_replenish_sends_kick(DUE, CPU_ISOLATED, NO_RESCAN);
+
+    EXPECT_EQ(sends, 1);
+}
+
+// The program reports such a server as unmanaged instead.
+TEST(ReplenishKickTest, DueServerOnUnmanagedCpuSendsNoKick)
+{
+    const int sends =
+        cbs_replenish_sends_kick(DUE, CPU_NOT_ISOLATED, NO_RESCAN);
+
+    EXPECT_EQ(sends, 0);
+}
+
+TEST(ReplenishKickTest, RescanSendsKick)
+{
+    const int sends = cbs_replenish_sends_kick(NOT_DUE, CPU_ISOLATED, RESCAN);
+
+    EXPECT_EQ(sends, 1);
+}
+
+TEST(ReplenishKickTest, NothingDueAndNoRescanSendsNoKick)
+{
+    const int sends =
+        cbs_replenish_sends_kick(NOT_DUE, CPU_ISOLATED, NO_RESCAN);
+
+    EXPECT_EQ(sends, 0);
 }
 
 // ---- Last runnable task on a CPU (SCX_ENQ_LAST, LLD-008 4.4) --------------

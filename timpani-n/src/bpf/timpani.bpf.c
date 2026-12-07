@@ -1113,6 +1113,12 @@ int BPF_PROG(kick_tt_cpu)
  * ends. The promotion then waits that long (at most the running server's
  * remaining budget); the caller looks at the server again meanwhile.
  *
+ * A key that is not registered on an isolated CPU gets one kick too, and
+ * kicked = 1 (cbs_replenish_rescan(), issue #82): user space runs the
+ * program so after it deleted a registration, and the scan of that CPU
+ * then moves a throttled task of the removed server out of its throttled
+ * queue.
+ *
  * Result: 0, or 1 when the server is due on a CPU this scheduler does not
  * manage. No kick is sent then, and the caller must see that as a failed
  * run and not as a kick that a TT slot held back. */
@@ -1127,17 +1133,20 @@ int timpani_replenish_kick(struct ReplenishKickArgs* args)
     __u32 bank;
     bool banked;
     int due;
+    int rescan;
+    int isolated = cpu_is_isolated(cpu);
     int unmanaged_cpu;
 
     banked = acquire_current_bank(&bank);
     if (banked)
         cbs = lookup_cbs(key, bank);
     due = cbs_replenish_kick(cbs, now, tt_active_on_cpu(cpu, now), &out);
+    rescan = cbs_replenish_rescan(cbs, banked, isolated);
     if (banked)
         release_bank_ref(bank);
 
-    unmanaged_cpu = due && !cpu_is_isolated(cpu);
-    if (due && !unmanaged_cpu) {
+    unmanaged_cpu = due && !isolated;
+    if (cbs_replenish_sends_kick(due, isolated, rescan)) {
         scx_bpf_kick_cpu((__s32)cpu, 0);
         out.kicked = 1;
     }

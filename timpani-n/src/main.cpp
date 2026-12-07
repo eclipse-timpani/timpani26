@@ -93,6 +93,37 @@ static int apply_sched_ext(pid_t pid, const char* id_kind = "pid")
     return 0;
 }
 
+/**
+ * kick_removed_cbs_servers() - Make the CPU of each removed CBS server scan
+ * its throttled queue once (issue #82).
+ *
+ * Call it after the CbsState of the keys is deleted. A throttled task of a
+ * server is then moved out of that queue; left there, it would never run
+ * again and the sched_ext watchdog would end the scheduler.
+ */
+static void kick_removed_cbs_servers(
+    timpani::node::ReplenishKickPort& port,
+    const timpani::node::CbsServerCpus& removed)
+{
+    const timpani::node::CbsServerCpus failed =
+        timpani::node::kick_after_removals(port, removed);
+
+    for (const auto& [cbs_key, cpu] : failed) {
+        std::cerr << "[main] Kick after removal of CBS server [key=0x"
+                  << std::hex << cbs_key << std::dec << " cpu=" << cpu
+                  << "] could not be run; a throttled task of it can stay "
+                     "queued"
+                  << std::endl;
+    }
+}
+
+/* The same for one server. */
+static void kick_removed_cbs_server(timpani::node::ReplenishKickPort& port,
+                                    uint64_t cbs_key, uint32_t cpu)
+{
+    kick_removed_cbs_servers(port, {{cbs_key, cpu}});
+}
+
 namespace {
 struct RuntimeOptions {
     std::string orchestrator_host = "127.0.0.1";
@@ -404,9 +435,13 @@ int main(int argc, char** argv)
         //
         // Built with TIMPANI_SCX_ENQ_LAST, a throttled task that is alone
         // on its CPU leaves that CPU idle and only this thread makes it run
-        // again, so the daemon does not start without it. Otherwise it is
-        // an improvement only: throttled tasks are still promoted whenever
-        // a CPU schedules.
+        // again, so the daemon does not start without it. Otherwise the
+        // daemon starts without it, but each isolated CPU promotes only the
+        // throttled tasks of its own queue: when all runnable CBS tasks of
+        // a CPU are throttled, the CPU can stay idle until a wakeup or a TT
+        // slot, and a task left waiting for more than 30 s ends the
+        // scheduler through the sched_ext watchdog. The kick after a removed
+        // CBS registration (issue #82) needs the same program.
         timpani::node::BpfReplenishKickPort replenish_port(bpf_loader);
         timpani::node::ProgramReplenishKicker replenish_kicker(replenish_port);
         timpani::node::Replenisher replenisher(replenish_kicker);
@@ -588,6 +623,9 @@ int main(int argc, char** argv)
         std::map<std::string, std::vector<TtSlotKey>> workload_to_slots;
         std::map<std::string, uint64_t> workload_to_hash;
         std::map<std::string, std::vector<uint64_t>> workload_to_cbs_keys;
+        // Assigned CPU of each registered CBS key: where its throttled task
+        // waits, for the kick after its removal (issue #82).
+        timpani::node::CbsServerCpus cbs_key_to_cpu;
         std::map<uint64_t, std::string> workload_hash_to_id;
         std::mutex workload_map_mutex;
         // Serializes full-table apply with recovery eviction. Lock order:
@@ -635,7 +673,8 @@ int main(int argc, char** argv)
             node_client.set_recovery_callback([&timer_master, &bpf_loader, &workload_to_pids, &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys, &workload_hash_to_id, &workload_map_mutex,
                                                &table_apply_mutex,
                                                &fault_monitor,
-                                               &replenisher](const auto& recovery_signal) {
+                                               &replenisher, &replenish_port,
+                                               &cbs_key_to_cpu](const auto& recovery_signal) {
                 std::cout << "[main] Received recovery signal for workload: " << recovery_signal.workload_id()
                           << " action: " << recovery_signal.action() << std::endl;
                 if (recovery_signal.action() == timpani::node::v1::RecoverySignal::ACTION_STOP) {
@@ -691,6 +730,12 @@ int main(int argc, char** argv)
                             replenisher.remove(key);
                             bpf_loader.delete_cbs_state(key);
                             std::cout << "[main] Deleted CBS state [key=0x" << std::hex << key << std::dec << "] from BPF." << std::endl;
+                            auto cpu_it = cbs_key_to_cpu.find(key);
+                            if (cpu_it != cbs_key_to_cpu.end()) {
+                                kick_removed_cbs_server(replenish_port, key,
+                                                        cpu_it->second);
+                                cbs_key_to_cpu.erase(cpu_it);
+                            }
                         }
                         workload_to_cbs_keys.erase(cbs_it);
                     }
@@ -740,7 +785,7 @@ int main(int argc, char** argv)
             [&timer_master, &bpf_loader, &runtime_options, &workload_to_pids,
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
              &workload_hash_to_id, &workload_map_mutex, &table_apply_mutex,
-             &fault_monitor, &replenisher
+             &fault_monitor, &replenisher, &replenish_port, &cbs_key_to_cpu
 #ifdef CONFIG_TRACE_BPF_EVENT
              ,
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
@@ -803,11 +848,16 @@ int main(int argc, char** argv)
                         bpf_loader.delete_cbs_state(key);
                     }
                 }
+                // Now, before the new table registers a key again: once a
+                // key is known again, the program would not kick its old
+                // CPU (issue #82).
+                kick_removed_cbs_servers(replenish_port, cbs_key_to_cpu);
 
                 workload_to_pids.clear();
                 workload_to_slots.clear();
                 workload_to_hash.clear();
                 workload_to_cbs_keys.clear();
+                cbs_key_to_cpu.clear();
                 workload_hash_to_id.clear();
             }
             // Reset FaultMonitor dmiss counters and limits for fresh table
@@ -1019,8 +1069,10 @@ int main(int argc, char** argv)
                         // The window-end kick is sent to isolated CPUs
                         // only. Built with TIMPANI_SCX_ENQ_LAST, a server
                         // elsewhere could wait for it for ever, so it is
-                        // rejected; otherwise it is registered as before
-                        // and only not watched.
+                        // rejected; otherwise it is registered and not
+                        // watched. Only isolated CPUs have L2 queues: BPF
+                        // runs such a task from the global queue, without
+                        // its budget.
                         const std::optional<timpani::node::ReplenishServer>
                             replenish_server =
                                 timpani::node::make_replenish_server(
@@ -1030,7 +1082,8 @@ int main(int argc, char** argv)
                         if (!replenish_server) {
                             std::cerr << "[main] CBS cpu=" << partition_cpu
                                       << " is not an isolated CPU, no "
-                                         "window-end kick for: "
+                                         "window-end kick and no budget "
+                                         "enforcement for: "
                                       << task_id << std::endl;
                             if (TIMPANI_SCX_ENQ_LAST) {
                                 record_apply_error(
@@ -1100,6 +1153,8 @@ int main(int argc, char** argv)
                                       << task_id << " " << id_kind << "=" << pid
                                       << std::endl;
                             bpf_loader.delete_cbs_state(cbs_key);
+                            kick_removed_cbs_server(replenish_port, cbs_key,
+                                                    partition_cpu);
                             record_apply_error("CBS task_meta update failed: " +
                                                task_id);
                             continue;
@@ -1109,6 +1164,8 @@ int main(int argc, char** argv)
                             bpf_loader.delete_task_meta(
                                 static_cast<uint32_t>(pid));
                             bpf_loader.delete_cbs_state(cbs_key);
+                            kick_removed_cbs_server(replenish_port, cbs_key,
+                                                    partition_cpu);
                             record_apply_error("CBS SCHED_EXT failed: " +
                                                task_id);
                             continue;
@@ -1129,6 +1186,7 @@ int main(int argc, char** argv)
                             std::lock_guard<std::mutex> wl_lock(workload_map_mutex);
                             workload_to_pids[cbs_entry.workload_id()].push_back(pid);
                             workload_to_cbs_keys[cbs_entry.workload_id()].push_back(cbs_key);
+                            cbs_key_to_cpu[cbs_key] = partition_cpu;
                             if (replenish_server) {
                                 replenish_servers.push_back(*replenish_server);
                             }

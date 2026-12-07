@@ -240,6 +240,16 @@ TEST(FruitlessChecksTest, ThrottledInsideWindowStartsAgainFromZero)
     EXPECT_EQ(next_fruitless_checks(waiting, 1000, 7), 0u);
 }
 
+// The program kicks the CPU of a server it does not know (issue #82). For a
+// watched server that happens only while its registration is removed; the
+// answer must not count as a kick without effect.
+TEST(FruitlessChecksTest, KickForUnknownServerStartsAgainFromZero)
+{
+    const ReplenishSnapshot unknown{true, false, 0, 0, /*kicked=*/true};
+
+    EXPECT_EQ(next_fruitless_checks(unknown, 1000, 7), 0u);
+}
+
 TEST(FruitlessChecksTest, CountSaturates)
 {
     const ReplenishSnapshot kicked{true, true, 0, 900, true};
@@ -264,11 +274,13 @@ TEST(KickHeldBackTest, EveryOtherStateWasNotHeldBack)
     const ReplenishSnapshot promoted{true, false, 2000, 900,
                                      /*kicked=*/false};
     const ReplenishSnapshot waiting{true, true, 0, 5000, /*kicked=*/false};
+    const ReplenishSnapshot unknown{true, false, 0, 0, /*kicked=*/true};
 
     EXPECT_FALSE(replenish_kick_held_back(kicked, 1000));
     EXPECT_FALSE(replenish_kick_held_back(failed, 1000));
     EXPECT_FALSE(replenish_kick_held_back(promoted, 1000));
     EXPECT_FALSE(replenish_kick_held_back(waiting, 1000));
+    EXPECT_FALSE(replenish_kick_held_back(unknown, 1000));
 }
 
 // ---- replenish_retry_ns ----------------------------------------------------
@@ -361,6 +373,17 @@ TEST(NextCheckTest, NoOpenWindowIsCheckedAfterOnePeriod)
 
     EXPECT_EQ(next_never_ran, 1000 + PERIOD_NS);
     EXPECT_EQ(next_ended, 1000 + PERIOD_NS);
+}
+
+// No fast retry for the kick of an unknown server: the loop does not spin.
+TEST(NextCheckTest, KickForUnknownServerIsCheckedAfterOnePeriod)
+{
+    const ReplenishSnapshot unknown{true, false, 0, 0, /*kicked=*/true};
+
+    const uint64_t next =
+        next_replenish_check_ns(unknown, 1000, PERIOD_NS, RETRY_NS);
+
+    EXPECT_EQ(next, 1000 + PERIOD_NS);
 }
 
 TEST(NextCheckTest, WindowEndingNowWithoutThrottleCountsAsNoOpenWindow)

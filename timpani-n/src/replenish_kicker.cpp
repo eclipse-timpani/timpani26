@@ -77,5 +77,27 @@ std::optional<ReplenishServer> make_replenish_server(
                            /*next_ns=*/0, /*fruitless_checks=*/0};
 }
 
+RemovalKick kick_after_removal(ReplenishKickPort& port, uint64_t cbs_key,
+                               uint32_t cpu)
+{
+    ::ReplenishKickArgs args = make_args(cbs_key, cpu);
+
+    if (!port.run_replenish_kick(args))
+        return RemovalKick::RunFailed;
+    return args.kicked != 0 ? RemovalKick::Kicked : RemovalKick::NotKicked;
+}
+
+CbsServerCpus kick_after_removals(ReplenishKickPort& port,
+                                  const CbsServerCpus& removed)
+{
+    CbsServerCpus failed;
+
+    for (const auto& [cbs_key, cpu] : removed) {
+        if (kick_after_removal(port, cbs_key, cpu) == RemovalKick::RunFailed)
+            failed.emplace(cbs_key, cpu);
+    }
+    return failed;
+}
+
 }  // namespace node
 }  // namespace timpani

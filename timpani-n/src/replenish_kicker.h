@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <optional>
 
 #include "bpf/maps.h"
@@ -78,6 +79,42 @@ private:
 std::optional<ReplenishServer> make_replenish_server(
     uint64_t cbs_key, uint32_t cpu, uint32_t period_us,
     uint64_t isolated_cpu_mask);
+
+/// Result of kick_after_removal().
+enum class RemovalKick {
+    Kicked,     ///< the CPU was asked to reschedule
+    NotKicked,  ///< no kick needed: CPU not isolated, or key known again
+    RunFailed,  ///< the program could not be run
+};
+
+/**
+ * @brief Runs the kick program once for a CBS server whose registration was
+ *        just deleted (issue #82).
+ *
+ * The program does not know the key any more and asks the isolated `cpu`
+ * to reschedule, so that its promotion scan moves a throttled task of the
+ * removed server out of the throttled queue. Call it after the CbsState of
+ * the key is deleted from the map that BPF reads. Not counted by any
+ * ProgramReplenishKicker on the same port.
+ */
+RemovalKick kick_after_removal(ReplenishKickPort& port, uint64_t cbs_key,
+                               uint32_t cpu);
+
+/// Assigned CPU of each CBS server, by its key.
+using CbsServerCpus = std::map<uint64_t, uint32_t>;
+
+/**
+ * @brief Runs kick_after_removal() once for each server in `removed`, with
+ *        the CPU the server was assigned to.
+ *
+ * Call it after the CbsState of all these keys is deleted, and before any
+ * of them is registered again: the program kicks only for a key it does
+ * not know.
+ *
+ * @return the servers whose run failed; their CPU was not asked to scan.
+ */
+CbsServerCpus kick_after_removals(ReplenishKickPort& port,
+                                  const CbsServerCpus& removed);
 
 }  // namespace node
 }  // namespace timpani

@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -29,11 +30,15 @@ namespace
 
 using timpani::node::BpfLoader;
 using timpani::node::BpfReplenishKickPort;
+using timpani::node::CbsServerCpus;
 using timpani::node::ProgramReplenishKicker;
+using timpani::node::RemovalKick;
 using timpani::node::ReplenishKickPort;
 using timpani::node::ReplenishServer;
 using timpani::node::ReplenishSnapshot;
 using timpani::node::Replenisher;
+using timpani::node::kick_after_removal;
+using timpani::node::kick_after_removals;
 using timpani::node::make_replenish_server;
 
 constexpr uint64_t NS_PER_US = 1000ULL;
@@ -319,6 +324,133 @@ TEST(ProgramReplenishKickerTest, ProbeFailsWhenProgramCannotRun)
 TEST(ProgramReplenishKickerTest, ProbeCpuIsOutsideTheCpuMaskRange)
 {
     EXPECT_GE(ProgramReplenishKicker::PROBE_CPU, 64u);
+}
+
+// ---- kick_after_removal (issue #82) ---------------------------------------
+
+// After a CBS registration is deleted, the program is run once for the
+// removed server so that its CPU scans its throttled queue again.
+
+TEST(KickAfterRemovalTest, RunsProgramOnceWithKeyAndCpu)
+{
+    FakePort port(report_nothing);
+
+    kick_after_removal(port, KEY, CPU);
+
+    const std::vector<::ReplenishKickArgs> seen = port.seen();
+    ASSERT_EQ(seen.size(), 1u);
+    EXPECT_EQ(seen[0].cbs_key, KEY);
+    EXPECT_EQ(seen[0].cpu, CPU);
+    EXPECT_EQ(seen[0].kicked, 0u);
+}
+
+TEST(KickAfterRemovalTest, ReportsTheKick)
+{
+    FakePort port([](::ReplenishKickArgs& args) {
+        args.kicked = 1;
+        return true;
+    });
+
+    EXPECT_EQ(kick_after_removal(port, KEY, CPU), RemovalKick::Kicked);
+}
+
+// The program sends no kick to a CPU without L2 queues, or for a key that
+// is registered again.
+TEST(KickAfterRemovalTest, RunWithoutKickIsReportedAsNotKicked)
+{
+    FakePort port(report_nothing);
+
+    EXPECT_EQ(kick_after_removal(port, KEY, CPU), RemovalKick::NotKicked);
+}
+
+TEST(KickAfterRemovalTest, FailedRunIsReported)
+{
+    FakePort port([](::ReplenishKickArgs& args) {
+        args.kicked = 1;  // not valid after a failed run
+        return false;
+    });
+
+    EXPECT_EQ(kick_after_removal(port, KEY, CPU), RemovalKick::RunFailed);
+}
+
+// The counters of the backup replenisher stay about the servers it watches.
+TEST(KickAfterRemovalTest, IsNotCountedAsARunOfTheKicker)
+{
+    FakePort port([](::ReplenishKickArgs& args) {
+        args.kicked = 1;
+        return true;
+    });
+    ProgramReplenishKicker kicker(port);
+
+    kick_after_removal(port, KEY, CPU);
+
+    EXPECT_EQ(kicker.runs(), 0u);
+    EXPECT_EQ(kicker.kicks_sent(), 0u);
+    EXPECT_EQ(kicker.failed_runs(), 0u);
+}
+
+// ---- kick_after_removals (issue #82, all removed servers of a table) ------
+
+namespace
+{
+
+constexpr uint64_t OTHER_KEY = 0x1122334455667788ULL;
+constexpr uint32_t OTHER_CPU = 2;
+
+}  // namespace
+
+TEST(KickAfterRemovalsTest, RunsProgramOncePerServerWithItsOwnCpu)
+{
+    FakePort port(report_nothing);
+    const CbsServerCpus removed = {{KEY, CPU}, {OTHER_KEY, OTHER_CPU}};
+
+    kick_after_removals(port, removed);
+
+    const std::vector<::ReplenishKickArgs> seen = port.seen();
+    ASSERT_EQ(seen.size(), 2u);
+    CbsServerCpus seen_cpus;
+    for (const ::ReplenishKickArgs& args : seen) {
+        seen_cpus[args.cbs_key] = args.cpu;
+    }
+    EXPECT_EQ(seen_cpus, removed);
+}
+
+TEST(KickAfterRemovalsTest, NoServerRunsNothing)
+{
+    FakePort port(report_nothing);
+
+    const CbsServerCpus failed = kick_after_removals(port, {});
+
+    EXPECT_TRUE(port.seen().empty());
+    EXPECT_TRUE(failed.empty());
+}
+
+// A run that sends no kick is no failure: the CPU may not be isolated.
+TEST(KickAfterRemovalsTest, RunsThatWorkedAreNotListed)
+{
+    bool kick_next = true;
+    FakePort port([&kick_next](::ReplenishKickArgs& args) {
+        args.kicked = kick_next ? 1 : 0;
+        kick_next = !kick_next;
+        return true;
+    });
+
+    const CbsServerCpus failed =
+        kick_after_removals(port, {{KEY, CPU}, {OTHER_KEY, OTHER_CPU}});
+
+    EXPECT_TRUE(failed.empty());
+}
+
+TEST(KickAfterRemovalsTest, ListsServersWhoseRunFailed)
+{
+    FakePort port(
+        [](::ReplenishKickArgs& args) { return args.cbs_key != OTHER_KEY; });
+
+    const CbsServerCpus failed =
+        kick_after_removals(port, {{KEY, CPU}, {OTHER_KEY, OTHER_CPU}});
+
+    const CbsServerCpus expected = {{OTHER_KEY, OTHER_CPU}};
+    EXPECT_EQ(failed, expected);
 }
 
 // ---- make_replenish_server -------------------------------------------------

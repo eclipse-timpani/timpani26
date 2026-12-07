@@ -254,6 +254,28 @@ static __always_inline int cbs_replenish_kick(const struct CbsState* c,
     return c->throttled && !tt_active && cbs_promote_due(c, now);
 }
 
+/* Whether the kick program asks the CPU to reschedule for a server it does
+ * not know (issue #82). After a registration is removed, a throttled task
+ * of that server can still wait in the throttled queue of its CPU, and an
+ * idle CPU does not scan that queue by itself. The scan then moves the task
+ * out. Returns 1 only if the bank was acquired (the lookup was made), the
+ * key is not registered and the CPU has L2 queues (isolated). */
+static __always_inline int cbs_replenish_rescan(const struct CbsState* c,
+                                                int banked, int cpu_isolated)
+{
+    return banked && !c && cpu_isolated;
+}
+
+/* Whether the kick program sends its kick (flag 0): for a server that is
+ * due on an isolated CPU (`due` from cbs_replenish_kick()), or for a rescan
+ * (cbs_replenish_rescan()). A due server on another CPU gets no kick; the
+ * program reports it as unmanaged instead. */
+static __always_inline int cbs_replenish_sends_kick(int due, int cpu_isolated,
+                                                    int rescan)
+{
+    return (due && cpu_isolated) || rescan;
+}
+
 /* Whether the CPU must be asked to schedule once more after this enqueue.
  * `verdict` is the result of cbs_on_enqueue() for it. `is_last` says that
  * the task was the last one runnable on its CPU (SCX_ENQ_LAST): the CPU
