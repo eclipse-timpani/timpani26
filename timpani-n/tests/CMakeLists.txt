@@ -47,6 +47,29 @@ set_tests_properties(JobFsmTest PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
 
+# l2_queue.h: per-CPU L2 queue ids and the routing rules of the scheduler.
+add_executable(test_l2_queue test_l2_queue.cpp)
+target_include_directories(test_l2_queue PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/bpf
+)
+if(NOT TIMPANI_HAVE_LINUX_TYPES_H)
+    target_include_directories(test_l2_queue PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/compat
+    )
+endif()
+target_compile_options(test_l2_queue PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_l2_queue
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME L2QueueTest COMMAND test_l2_queue)
+set_tests_properties(L2QueueTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
 # replenisher.{h,cpp}: backup replenishment loop, with a fake kick backend.
 add_executable(test_replenisher
     test_replenisher.cpp

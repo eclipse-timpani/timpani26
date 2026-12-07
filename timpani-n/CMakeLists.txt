@@ -232,6 +232,7 @@ if(CONFIG_TRACE_BPF)
     ADD_BPF(src/bpf_loader.cpp src/bpf/timpani.bpf.c timpani.bpf.o timpani.skel.h
         "${CMAKE_SOURCE_DIR}/src/bpf/maps.h"
         "${CMAKE_SOURCE_DIR}/src/bpf/job_fsm.h"
+        "${CMAKE_SOURCE_DIR}/src/bpf/l2_queue.h"
         "${CMAKE_SOURCE_DIR}/../sample-apps/src/tt_completion.h")
 
     if(TIMPANI_ENABLE_GPDATA)
