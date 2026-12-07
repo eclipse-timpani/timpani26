@@ -129,3 +129,40 @@ set_tests_properties(TimpaniEvtLibTest PROPERTIES
     RUN_SERIAL ON
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# evt_shm_owner.{h,cpp} and deadline_monitor.{h,cpp}: daemon side of the
+# Event object (feature 008 P1). They use the library's test object name,
+# so they run serially with the library test.
+foreach(evtd_test evt_shm_owner deadline_monitor)
+    add_executable(test_${evtd_test}
+        test_${evtd_test}.cpp
+        ../src/evt_shm_owner.cpp
+        ../src/deadline_monitor.cpp
+    )
+    target_include_directories(test_${evtd_test} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    )
+    target_compile_options(test_${evtd_test} PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(test_${evtd_test}
+        timpani_evt_hosttest
+        GTest::gtest
+        GTest::gtest_main
+        pthread
+    )
+    if(NOT APPLE)
+        target_link_libraries(test_${evtd_test} rt)
+    endif()
+endforeach()
+
+add_test(NAME EvtShmOwnerTest COMMAND test_evt_shm_owner)
+set_tests_properties(EvtShmOwnerTest PROPERTIES
+    TIMEOUT 60
+    RUN_SERIAL ON
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+add_test(NAME DeadlineMonitorTest COMMAND test_deadline_monitor)
+set_tests_properties(DeadlineMonitorTest PROPERTIES
+    TIMEOUT 120
+    RUN_SERIAL ON
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)

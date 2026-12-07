@@ -241,6 +241,9 @@ set(TIMPANI_N_SOURCES
     src/phase0_prepare.cpp
     src/phase0_handover.cpp
     src/phase0_attempt.cpp
+    # Feature 008 P1: L2 Event object /timpani_evt (daemon side)
+    src/evt_shm_owner.cpp
+    src/deadline_monitor.cpp
     src/grpc/node_client.cpp
     ${NODE_CONTROL_PROTO_SRC}
     ${NODE_CONTROL_GRPC_SRC}
