@@ -80,3 +80,9 @@ target_compile_options(sample_apps
 target_link_libraries(sample_apps PUBLIC m ttsched)
 
 add_executable(cbstask src/cbstask.c)
+
+# Event (L2) test app for target verification, feature 008 P1.
+add_executable(evttask src/evttask.c)
+set_target_properties(evttask PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(evttask PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(evttask PRIVATE timpani_evt pthread)
