@@ -258,7 +258,8 @@ static __always_inline int cbs_replenish_kick(const struct CbsState* c,
  * `verdict` is the result of cbs_on_enqueue() for it. `is_last` says that
  * the task was the last one runnable on its CPU (SCX_ENQ_LAST): the CPU
  * goes idle after the enqueue, and dispatch does not run on an idle CPU.
- * Returns 1 only for a last task, and then:
+ * Returns 1 only for a last task, and then the assigned CPU of the task is
+ * asked, because only it looks at the task's queues:
  * - ready task: dispatch must pick it up from the ready queue;
  * - throttled task whose window has already ended: dispatch must run the
  *   promotion scan now. The backup replenisher would find it only at its

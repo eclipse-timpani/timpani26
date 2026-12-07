@@ -11,14 +11,11 @@
                         // vmlinux.h
 #include "maps.h"
 #include "job_fsm.h"
+#include "l2_queue.h"
 #include "../../../sample-apps/src/tt_completion.h"
 
-// SCX DSQ IDs
+// SCX DSQ IDs: see l2_queue.h.
 // TT tasks use SCX_DSQ_LOCAL_ON | cpu directly — no per-CPU TT DSQs.
-#define DSQ_CBS 101
-#define DSQ_THROTTLED 102
-#define DSQ_BE 103
-#define DSQ_TT_HELD_BASE 104
 #define PROMOTE_BUDGET 16
 #define TT_ACTIVE_RUNNING 0xffffffffffffffffULL
 #define TT_HELD_RETIRED_BASE 0x80000000U
@@ -209,6 +206,8 @@ extern int bpf_iter_scx_dsq_new(struct bpf_iter_scx_dsq* it, __u64 dsq_id,
 extern struct task_struct* bpf_iter_scx_dsq_next(
     struct bpf_iter_scx_dsq* it) __ksym;
 extern void bpf_iter_scx_dsq_destroy(struct bpf_iter_scx_dsq* it) __ksym;
+extern s32 scx_bpf_task_cpu(const struct task_struct* p) __ksym;
+extern bool bpf_cpumask_test_cpu(u32 cpu, const struct cpumask* cpumask) __ksym;
 
 static __always_inline __u64 cbs_key_from_meta(const struct TaskMeta* meta)
 {
@@ -241,13 +240,44 @@ static __always_inline __u64 cbs_key_from_meta(const struct TaskMeta* meta)
  * - The option applies to every SCHED_EXT task: a TT task that uses up its
  *   slice while it is alone goes through enqueue() as well.
  *
- * Known limits, until the per-CPU ordered queues of LLD-008 4.2 and 4.4:
- * - DSQ_CBS and DSQ_THROTTLED are one queue each for the node, so the CPU
- *   that runs the promotion scan or consumes a ready task need not be the
- *   assigned CPU of the task.
- * - DSQ_THROTTLED is FIFO and the promotion scan looks at PROMOTE_BUDGET
- *   entries. With more throttled servers than that on a node, a server
- *   whose window has ended can wait behind servers that are not due yet. */
+ * Per-CPU L2 queues (LLD-008 4.2, SRS-008 FR-B-010): each isolated CPU has
+ * a ready queue dsq_cbs(cpu) and a throttled queue dsq_throttled(cpu)
+ * (l2_queue.h). A CBS task goes only into the queues of its assigned CPU,
+ * and only that CPU consumes its ready queue and scans its throttled
+ * queue. A CBS task without a server, of a CPU that is not isolated, or
+ * that its assigned CPU cannot take (affinity, migration disabled) goes to
+ * the global queue and runs there without its budget.
+ *
+ * Known limits:
+ * - The queues are FIFO. LLD-008 4.2 orders them by priority (vtime); that
+ *   order is not implemented.
+ * - The promotion scan looks at PROMOTE_BUDGET entries of the CPU's own
+ *   throttled queue. With more throttled servers than that on one CPU, a
+ *   server whose window has ended can wait behind servers that are not due.
+ * - A table update that moves a task while it waits in the ready queue of
+ *   its old CPU: the task runs one more stretch from there.
+ * - An idle CPU scans its throttled queue only when something makes it
+ *   schedule: the backup replenisher at a window end, a wakeup, a TT slot,
+ *   or the kick after a removed registration. Built with
+ *   TIMPANI_SCX_ENQ_LAST, the daemon does not start without the backup
+ *   replenisher. Built without it, the daemon still starts when the
+ *   replenisher fails, and such a CPU can then stay idle until the watchdog
+ *   ends the scheduler.
+ * - A throttled task whose registration is removed (issue #82) is moved to
+ *   the global queue by the next scan of its CPU and runs there once more
+ *   without a budget. In a full-table apply the same can happen to a task
+ *   of a workload that stays, between the delete of its old server and the
+ *   write of the new one.
+ * - Whether the assigned CPU can take a task is judged with
+ *   p->migration_disabled (l2_migration_disabled()). For the task that runs
+ *   this program, one level is taken to be the BPF entry's own. Not
+ *   verified on a target.
+ * - A CPU whose TT runnable count does not return to 0 keeps its TT gate
+ *   closed, and its L2 queues are then never consumed or scanned: their
+ *   tasks wait until the watchdog ends the scheduler. Before the per-CPU
+ *   queues, other CPUs ran them. The count is not lowered when the daemon
+ *   rewrites (tt_runnable = 0) or deletes the TaskMeta of a TT task that
+ *   is runnable, for example in a full-table apply. */
 
 static __always_inline void emit_l2_fault(const struct TaskMeta* meta,
                                           __u8 fault_type,
@@ -504,17 +534,36 @@ static __always_inline __u64 cbs_enqueue_flags(__u64 enq_flags)
 
 static __always_inline bool cpu_is_isolated(__u32 cpu)
 {
-    return cpu < 64 && (isolated_cpu_mask & (1ULL << cpu));
+    return l2_cpu_is_isolated(isolated_cpu_mask, cpu);
+}
+
+/* Whether `cpu` can take p from one of its user queues (l2_task_can_move()).
+ * A queued task that no CPU can take ends the scheduler through the
+ * watchdog. p is the task that runs this program when enqueue() is called
+ * at the end of its slice; compared by pid (low half of pid_tgid). */
+static __always_inline bool task_can_move_to(struct task_struct* p, __u32 cpu)
+{
+    int is_current = p->pid == (__s32)(__u32)bpf_get_current_pid_tgid();
+
+    return l2_task_can_move((__u32)scx_bpf_task_cpu(p), cpu,
+                            bpf_cpumask_test_cpu(cpu, p->cpus_ptr),
+                            l2_migration_disabled(p->migration_disabled,
+                                                  is_current));
 }
 
 /* SCX_ENQ_LAST (passed by the kernel only with TIMPANI_SCX_ENQ_LAST=1):
  * the task was the last one runnable on this CPU, and the CPU goes idle
- * after this enqueue. Ask it to schedule once more, so that it looks at
- * its queues again. Flag 0: no preemption, also not idle-only, because the
- * CPU is not idle yet. */
+ * after this enqueue. Ask the CPU that holds the task's queue to schedule
+ * once more, so that it looks at its queues again. Flag 0: no preemption,
+ * also not idle-only, because the CPU is not idle yet. */
+static __always_inline void resched_cpu(__u32 cpu)
+{
+    scx_bpf_kick_cpu((__s32)cpu, 0);
+}
+
 static __always_inline void resched_this_cpu(void)
 {
-    scx_bpf_kick_cpu((__s32)bpf_get_smp_processor_id(), 0);
+    resched_cpu(bpf_get_smp_processor_id());
 }
 
 /* Tasks this scheduler has no queue for. The global DSQ is consumed by the
@@ -649,47 +698,85 @@ static __always_inline void release_held_tt_tasks(__u32 bank, __u32 cpu)
     bpf_iter_scx_dsq_destroy(&it);
 }
 
-static __always_inline void promote_throttled_if_replenished(
-    __u64 now, __u32 bank)
+/* Rule 3: refill once the window has ended; the new window starts now and
+ * the task is appended behind the ones already waiting in the ready queue
+ * of this CPU. Only this CPU scans its throttled queue, and only a
+ * successful move touches the server. No kick: dispatch() consumes the
+ * ready queue right after the scan. */
+static __always_inline void promote_here(struct bpf_iter_scx_dsq* it,
+                                         struct task_struct* p,
+                                         struct TaskMeta* meta,
+                                         struct CbsState* cbs, __u32 cpu,
+                                         __u64 now)
+{
+    __u64 late_ns;
+    int is_refill;
+
+    if (!scx_bpf_dispatch_from_dsq(it, p, dsq_cbs(cpu), 0))
+        return;
+    is_refill = cbs_promote_is_refill(cbs, now, &late_ns);
+    cbs_try_promote(cbs, now);
+    promote_stats_add(&promote_stats, is_refill, late_ns);
+    job_fsm_on_promote(meta, now);
+}
+
+/* The task is registered on another isolated CPU, for example after a
+ * table update. That CPU's own scan decides about the promotion. */
+static __always_inline void move_to_assigned_cpu(struct bpf_iter_scx_dsq* it,
+                                                 struct task_struct* p,
+                                                 __u32 assigned_cpu)
+{
+    if (scx_bpf_dispatch_from_dsq(it, p, dsq_throttled(assigned_cpu), 0))
+        scx_bpf_kick_cpu((__s32)assigned_cpu, SCX_KICK_IDLE);
+}
+
+/* One entry of the throttled queue of `cpu` (verdict: l2_scan_verdict()).
+ * An orphan goes to the global queue, as enqueue() would send it; left here
+ * it would never run again (issue #82). */
+static __always_inline void scan_throttled_task(struct bpf_iter_scx_dsq* it,
+                                                struct task_struct* p,
+                                                __u32 cpu, __u32 bank,
+                                                __u64 now)
+{
+    struct TaskMeta* meta = lookup_task_meta(p->pid, bank);
+    struct CbsState* cbs = NULL;
+    int movable = 0;
+    int verdict;
+
+    if (meta && meta->scheduling_type == SCHED_TYPE_CBS) {
+        cbs = lookup_cbs(cbs_key_from_meta(meta), bank);
+        movable = task_can_move_to(p, meta->assigned_cpu);
+    }
+    verdict = l2_scan_verdict(meta, cbs, cpu, isolated_cpu_mask, movable,
+                              now);
+    if (verdict == L2_SCAN_ORPHAN) {
+        scx_bpf_dispatch_from_dsq(it, p, SCX_DSQ_GLOBAL, 0);
+        return;
+    }
+    /* Not ORPHAN means both were found; checked again for the verifier. */
+    if (!meta || !cbs)
+        return;
+    if (verdict == L2_SCAN_WRONG_CPU)
+        move_to_assigned_cpu(it, p, meta->assigned_cpu);
+    else if (verdict == L2_SCAN_PROMOTE)
+        promote_here(it, p, meta, cbs, cpu, now);
+}
+
+/* Promotion scan of the throttled queue of the isolated CPU `cpu`, at most
+ * PROMOTE_BUDGET entries. */
+static __always_inline void promote_throttled_if_replenished(__u32 cpu,
+                                                             __u64 now,
+                                                             __u32 bank)
 {
     struct bpf_iter_scx_dsq it;
     struct task_struct* p;
     int scanned = 0;
 
-    bpf_iter_scx_dsq_new(&it, DSQ_THROTTLED, 0);
+    bpf_iter_scx_dsq_new(&it, dsq_throttled(cpu), 0);
     while ((p = bpf_iter_scx_dsq_next(&it))) {
-        struct TaskMeta* meta;
-        struct CbsState* cbs;
-        __u32 pid;
-        __u64 key;
-
         if (scanned++ >= PROMOTE_BUDGET)
             break;
-
-        pid = p->pid;
-        meta = lookup_task_meta(pid, bank);
-        if (!meta || meta->scheduling_type != SCHED_TYPE_CBS)
-            continue;
-
-        key = cbs_key_from_meta(meta);
-        cbs = lookup_cbs(key, bank);
-        if (!cbs)
-            continue;
-
-        /* Rule 3: refill once the window has ended; the new window starts
-         * now and the task is appended behind the ones already waiting.
-         * Every CPU scans DSQ_THROTTLED: only the one whose move succeeds
-         * touches the server. */
-        if (cbs_promote_due(cbs, now) &&
-            scx_bpf_dispatch_from_dsq(&it, p, DSQ_CBS, 0)) {
-            __u64 late_ns;
-            int is_refill = cbs_promote_is_refill(cbs, now, &late_ns);
-
-            cbs_try_promote(cbs, now);
-            promote_stats_add(&promote_stats, is_refill, late_ns);
-            job_fsm_on_promote(meta, now);
-            scx_bpf_kick_cpu(meta->assigned_cpu, SCX_KICK_IDLE);
-        }
+        scan_throttled_task(&it, p, cpu, bank, now);
     }
     bpf_iter_scx_dsq_destroy(&it);
 }
@@ -744,6 +831,48 @@ void BPF_PROG(runnable, struct task_struct* p, u64 enq_flags)
     release_bank_ref(bank);
 }
 
+/* N1: CBS budget check. Rule 2: a server without budget that is still
+ * runnable waits in the throttled queue of its CPU; BUDGET_EXCEED is
+ * reported once per throttle episode. No refill here, also when the window
+ * is already over: the next promotion scan of that CPU refills it (rule 3).
+ * A task the queues of its CPU cannot hold goes to the global queue
+ * (l2_enqueue_is_global()). */
+static __always_inline void enqueue_cbs(struct task_struct* p,
+                                        struct TaskMeta* meta, __u32 bank,
+                                        __u64 enq_flags)
+{
+    __u32 acpu = meta->assigned_cpu;
+    __u64 cbs_flags = cbs_enqueue_flags(enq_flags);
+    struct CbsState* cbs = lookup_cbs(cbs_key_from_meta(meta), bank);
+    __u64 now;
+    int verdict;
+
+    /* !cbs first: the verifier must see the NULL check. */
+    if (!cbs || l2_enqueue_is_global(cbs != NULL, isolated_cpu_mask, acpu,
+                                     task_can_move_to(p, acpu))) {
+        scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, cbs_flags);
+        if (enq_flags & SCX_ENQ_LAST)
+            resched_this_cpu();
+        return;
+    }
+
+    now = bpf_ktime_get_ns();
+    verdict = cbs_on_enqueue(cbs, meta);
+    if (verdict == CBS_ENQ_THROTTLE_ENTER)
+        emit_l2_fault(meta, FAULT_BUDGET_EXCEED, cbs->replenish_at_ns, now);
+    scx_bpf_dispatch(p, l2_enqueue_dsq(verdict, acpu), SCX_SLICE_DFL,
+                     cbs_flags);
+    /* The last task of this CPU: a ready one must be picked up again by
+     * dispatch() of its CPU; a throttled one runs again only through
+     * replenishment, which its CPU does itself if the window has already
+     * ended and the backup replenisher triggers otherwise. */
+    if (cbs_enqueue_needs_resched(cbs, verdict,
+                                  (enq_flags & SCX_ENQ_LAST) != 0, now))
+        resched_cpu(acpu);
+    else if (l2_enqueue_kicks_cpu(verdict, acpu, bpf_get_smp_processor_id()))
+        scx_bpf_kick_cpu((__s32)acpu, SCX_KICK_IDLE);
+}
+
 SEC("struct_ops/enqueue")
 void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
 {
@@ -792,41 +921,7 @@ void BPF_PROG(enqueue, struct task_struct* p, u64 enq_flags)
             }
         }
     } else if (meta->scheduling_type == SCHED_TYPE_CBS) {
-        /* N1: CBS budget check — throttle if budget exhausted */
-        __u64 key = cbs_key_from_meta(meta);
-        __u64 cbs_flags = cbs_enqueue_flags(enq_flags);
-        struct CbsState* cbs = lookup_cbs(key, bank);
-        if (cbs) {
-            /* Rule 2: a server without budget that is still runnable
-             * waits in DSQ_THROTTLED; BUDGET_EXCEED is reported once per
-             * throttle episode. No refill here, also when the window is
-             * already over: the next promotion scan refills it (rule 3). */
-            __u64 now = bpf_ktime_get_ns();
-            int verdict = cbs_on_enqueue(cbs, meta);
-
-            if (verdict != CBS_ENQ_READY) {
-                if (verdict == CBS_ENQ_THROTTLE_ENTER)
-                    emit_l2_fault(meta, FAULT_BUDGET_EXCEED,
-                                  cbs->replenish_at_ns, now);
-                scx_bpf_dispatch(p, DSQ_THROTTLED, SCX_SLICE_DFL,
-                                 cbs_flags);
-            } else {
-                scx_bpf_dispatch(p, DSQ_CBS, SCX_SLICE_DFL, cbs_flags);
-            }
-            /* The last task of this CPU: a ready one must be picked up
-             * again by dispatch(); a throttled one runs again only through
-             * replenishment, which this CPU does itself if the window has
-             * already ended and the backup replenisher triggers
-             * otherwise. */
-            if (cbs_enqueue_needs_resched(cbs, verdict,
-                                          (enq_flags & SCX_ENQ_LAST) != 0,
-                                          now))
-                resched_this_cpu();
-        } else {
-            scx_bpf_dispatch(p, SCX_DSQ_GLOBAL, SCX_SLICE_DFL, cbs_flags);
-            if (enq_flags & SCX_ENQ_LAST)
-                resched_this_cpu();
-        }
+        enqueue_cbs(p, meta, bank, enq_flags);
     } else {
         scx_bpf_dispatch(p, DSQ_BE, SCX_SLICE_DFL, enq_flags);
     }
@@ -845,16 +940,17 @@ void BPF_PROG(dispatch, s32 cpu, struct task_struct* prev)
         return;
     if (!kernel_control.tt_handover_gate)
         release_held_tt_tasks(bank, (__u32)cpu);
-    if (tt_active_on_cpu((__u32)cpu, now)) {
+    /* A CPU that is not isolated has no L2 queues. LLD-008 4.4 lets it
+     * consume DSQ_BE here; DSQ_BE handling is not part of this change. */
+    if (tt_active_on_cpu((__u32)cpu, now) || !cpu_is_isolated((__u32)cpu)) {
         release_bank_ref(bank);
         return;
     }
-    promote_throttled_if_replenished(now, bank);
+    promote_throttled_if_replenished((__u32)cpu, now, bank);
     release_bank_ref(bank);
 
-    /* 2nd priority: CBS */
-    if (scx_bpf_consume(DSQ_CBS))
-        return;
+    /* 2nd priority: CBS, from this CPU's own ready queue only */
+    scx_bpf_consume(dsq_cbs((__u32)cpu));
 }
 
 SEC("struct_ops/running")
@@ -1053,16 +1149,32 @@ int timpani_replenish_kick(struct ReplenishKickArgs* args)
     return unmanaged_cpu;
 }
 
+/* Ready and throttled queue of one isolated CPU. A queue that is missing
+ * later ends the scheduler at the first insert, so a failed create fails
+ * the load instead. */
+static __always_inline s32 create_l2_queues(__u32 cpu)
+{
+    s32 err = scx_bpf_create_dsq(dsq_cbs(cpu), -1);
+
+    if (err)
+        return err;
+    return scx_bpf_create_dsq(dsq_throttled(cpu), -1);
+}
+
 SEC("struct_ops.s/init")
 s32 BPF_PROG(init)
 {
-    scx_bpf_create_dsq(DSQ_CBS, -1);
-    scx_bpf_create_dsq(DSQ_THROTTLED, -1);
     scx_bpf_create_dsq(DSQ_BE, -1);
     #pragma unroll
-    for (int cpu = 0; cpu < 64; ++cpu) {
-        if (isolated_cpu_mask & (1ULL << cpu))
-            scx_bpf_create_dsq(DSQ_TT_HELD_BASE + (__u32)cpu, -1);
+    for (int cpu = 0; cpu < L2_MAX_CPUS; ++cpu) {
+        s32 err;
+
+        if (!cpu_is_isolated((__u32)cpu))
+            continue;
+        scx_bpf_create_dsq(DSQ_TT_HELD_BASE + (__u32)cpu, -1);
+        err = create_l2_queues((__u32)cpu);
+        if (err)
+            return err;
     }
 
     return 0;
