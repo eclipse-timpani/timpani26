@@ -61,6 +61,7 @@ PROGRAMS = (
     ("build/o/timpani-o", "fake_timpani_o.py"),
     ("build/ex/radar_based_fcw/fcw_consumer", "fake_consumer.py"),
     ("build/ex/radar_based_fcw/mock_radar_producer", "fake_producer.py"),
+    ("build/sa/evttask", "fake_evttask.py"),
     ("src/scripts/mock_pullpiri.py", "fake_mock_pullpiri.py"),
 )
 TOOLS = (
@@ -72,7 +73,8 @@ TOOLS = (
     ("r_place_exec.py", "fake_place_exec.py"),
 ) + tuple((name, "fake_stat.py") for name in (
     "timpani_log_stats.py", "gpdata_stats.py", "gpdata_events.py",
-    "app_log_stats.py", "o_log_stats.py", "irq_delta.py", "kmsg_delta.py"))
+    "app_log_stats.py", "o_log_stats.py", "irq_delta.py", "kmsg_delta.py",
+    "evt_stats.py", "evt_log_parse.py"))
 N_CACHE = {"n-off-norm": ("OFF", "OFF"), "n-on-norm": ("ON", "OFF"),
            "n-off": ("OFF", "ON")}
 INTERRUPTS = ("           CPU0       CPU1       CPU2       CPU3\n"
@@ -132,7 +134,7 @@ def _home(paths: r_config.Paths) -> None:
                 "src/scripts/schedinfo_pb2_grpc.py",
                 "tools/scripts/schedinfo_pb2.py",
                 "tools/scripts/schedinfo_pb2_grpc.py",
-                "build/ex/libtimpani_rt.so"):
+                "build/ex/libtimpani_rt.so", "build/sa/libtimpani_evt.so"):
         write(paths.base / rel, "")
     for name, fake in TOOLS:
         install(FAKES / fake, paths.tools_dir / name)
@@ -143,7 +145,7 @@ def _home(paths: r_config.Paths) -> None:
               f"CONFIG_TRACE_BPF_EVENT:BOOL={event}\n"
               f"TIMPANI_SCX_ENQ_LAST:BOOL={enq}\n"
               "TIMPANI_SCX_API:STRING=AUTO\n")
-    for name in ("o", "ex"):
+    for name in ("o", "ex", "sa"):
         write(paths.build / name / "CMakeCache.txt",
               "CMAKE_BUILD_TYPE:STRING=\n")
     write(paths.src / ".git/HEAD", r_config.CODE_COMMIT + "\n")

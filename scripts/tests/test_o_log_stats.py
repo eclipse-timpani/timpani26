@@ -14,6 +14,8 @@ Run from the TIMPANI root:
 import os
 import sys
 
+import pytest
+
 SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(SCRIPTS_DIR, "target-verify"))
 
@@ -45,7 +47,7 @@ EXAMPLE_LOG = f"""\
 
 EXPECTED_REPORT = """\
 tool=o_log_stats
-tool_version=1
+tool_version=2
 o_file=o.log
 o_lines_total=13
 o_unstamped_lines=1
@@ -71,6 +73,7 @@ o_faults_received_type_0=0
 o_faults_received_type_1=0
 o_faults_received_type_2=1
 o_faults_received_type_3=0
+o_faults_received_type_4=0
 o_faults_received_type_other=0
 o_dmiss_limit_reached=0
 o_fault_queue_full=0
@@ -78,6 +81,9 @@ o_fault_forward_failed=0
 o_notify_attempts=1
 o_notify_type_unknown=1
 o_notify_type_dmiss=0
+o_notify_type_budget_exceed=0
+o_notify_type_watchdog=0
+o_notify_type_mit_violation=0
 o_notify_type_invalid=0
 o_notify_rpc_error=0
 o_notify_status_error=0
@@ -300,3 +306,46 @@ def test_main_returns_0_with_zero_counts_when_log_is_empty(tmp_path, capsys):
 def test_main_returns_2_when_two_logs_are_given(tmp_path, capsys):
     assert olog.main(["a.log", "b.log"]) == 2
     capsys.readouterr()
+
+
+# ------------------------------------------- fault lines of 1678138 on
+
+NEW_FAULT_LINE = ("1733560030.000000 [Orchestrator] Fault from t26s2 "
+                  "task=cbs_task type=4 count=3 dmiss_count=0 "
+                  "current_limit=0")
+
+
+def test_collect_counts_a_fault_line_with_count_as_type_4():
+    # Arrange
+    lines = [NEW_FAULT_LINE]
+
+    # Act
+    facts = olog.collect(lines)
+
+    # Assert
+    assert count_of(facts, "o_faults_received") == 1
+    assert count_of(facts, "o_faults_received_type_4") == 1
+    assert facts.malformed == 0
+
+
+def test_collect_counts_a_notify_line_with_a_new_type_and_count():
+    line = ("10:27:10.030 [I] Notifying Pullpiri - Workload: verify_wl_cbs, "
+            "Node: t26s2, Task: cbs_task, Fault Type: MIT_VIOLATION, "
+            "Count: 3")
+
+    facts = olog.collect([line])
+
+    assert count_of(facts, "o_notify_attempts") == 1
+    assert count_of(facts, "o_notify_type_mit_violation") == 1
+    assert facts.malformed == 0
+
+
+@pytest.mark.parametrize("name, key", [
+    ("BUDGET_EXCEED", "o_notify_type_budget_exceed"),
+    ("WATCHDOG", "o_notify_type_watchdog"),
+    ("DMISS", "o_notify_type_dmiss")])
+def test_collect_counts_every_notify_type_name_with_count(name, key):
+    line = ("Notifying Pullpiri - Workload: w, Node: t26s2, Task: t, "
+            f"Fault Type: {name}, Count: 1")
+
+    assert count_of(olog.collect([line]), key) == 1

@@ -5,8 +5,9 @@ The run loop of the bundle R case runner (runner.md 6.5.1): from T0 to the
 end of the window, on the monotonic clock, with three events in time order:
 
 - window start: irq_start.txt;
-- S2: snapshot, env_running, ss_running.txt; R5 also sends the recovery
-  STOP for verify_wl_cbs and records stop_sent_unix;
+- S2: series E reads the Event slot (evt_slot_mid.txt), snapshot,
+  env_running, ss_running.txt; R5 and E-stop also send the recovery
+  STOP for verify_wl_cbs and record stop_sent_unix;
 - window end: snapshot S3, irq_end.txt, env_end; result "completed".
 
 Between events, and once more after the window-end work, the loop checks
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Tuple
 
 from r_case_ctx import RunContext
+from r_case_evt import write_mid_slot
 from r_case_ready import EARLY_WATCH
 from r_case_record import fmt3
 from r_case_steps import (Timeline, UNBUFFERED, recovery_lines, run_env,
@@ -70,6 +72,7 @@ def send_recovery(ctx: RunContext) -> None:
 
 
 def at_s2(ctx: RunContext) -> None:
+    write_mid_slot(ctx)
     snapshot(ctx, "S2")
     ctx.events.event("s2")
     run_env(ctx, "running")

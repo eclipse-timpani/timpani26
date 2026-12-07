@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import IO, Callable, Dict, List, Optional, Sequence, Tuple
 
 import irq_delta
-from r_config import HOME_TEXT, Roots
+from r_config import CBS_TASK, HOME_TEXT, Roots
 
 NA = "n/a"
 US_PER_S = 1_000_000
@@ -37,6 +37,7 @@ GPDATA_FILE = "t26s2.gpdata"
 CLOCK_FILE = "clock.txt"
 STAT_KEYS = ("n_stats", "o_stats", "app_stats", "irq_stats", "kmsg_stats",
              "gp_stats", "gpev_tt", "gpev_cbs")
+EVT_STATS_KEY = "evt_stats"           # series E only, after STAT_KEYS
 
 
 def fmt3(value: Optional[float]) -> str:
@@ -204,6 +205,7 @@ class StatInputs:
     gpdata: bool
     consumer: bool
     cpus: str                                # "<TT>,<CBS>[,<extra>]"
+    evt: bool = False                        # a series E case
 
 
 @dataclass(frozen=True)
@@ -290,8 +292,20 @@ def stat_calls(inputs: StatInputs) -> Tuple[StatCall, ...]:
         "gpev_cbs": _gpev(inputs, "cbs") if inputs.consumer else None,
     }
     outs = {"gpev_tt": "gpev_tt.txt", "gpev_cbs": "gpev_cbs.txt"}
-    return tuple(StatCall(key, outs.get(key, f"{key}.txt"), argvs[key])
-                 for key in STAT_KEYS)
+    calls = tuple(StatCall(key, outs.get(key, f"{key}.txt"), argvs[key])
+                  for key in STAT_KEYS)
+    if not inputs.evt:
+        return calls
+    return calls + (StatCall(EVT_STATS_KEY, f"{EVT_STATS_KEY}.txt",
+                             _evt_call(inputs)),)
+
+
+def _evt_call(inputs: StatInputs) -> Tuple[str, ...]:
+    """evt_stats.py over the run files; a missing file gives n/a keys."""
+    return _tool(inputs, "evt_stats.py", "--task", CBS_TASK,
+                 "--app", "consumer.log", "--n", "n.log", "--o", "o.log",
+                 "--sink", "sink.txt", "--slot", "evt_slot.txt",
+                 "--slot-mid", "evt_slot_mid.txt")
 
 
 # ----------------------------------------------------------------- irq

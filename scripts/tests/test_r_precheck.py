@@ -38,7 +38,7 @@ TOOLS = ("env_report.sh", "scx_watch.py", "timpani_log_stats.py",
          "gpdata_stats.py", "gpdata_events.py", "clock_sampler.py",
          "fault_sink.py", "recovery_stop.py", "app_log_stats.py",
          "o_log_stats.py", "irq_delta.py", "kmsg_delta.py",
-         "r_place_exec.py")
+         "r_place_exec.py", "evt_stats.py", "evt_log_parse.py")
 
 
 def tcp_row(port, state="0A", address="0100007F"):
@@ -246,7 +246,7 @@ def test_refuses_when_run_directory_exists(world):
     refusal = only(world)
 
     assert refusal.message == (
-        "the run directory $HOME/t26s2/out/r/a_72c5fde_R2-b_1 exists")
+        "the run directory $HOME/t26s2/out/r/a_1678138_R2-b_1 exists")
 
 
 def test_refuses_when_sched_ext_is_enabled(world):

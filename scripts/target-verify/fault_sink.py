@@ -16,17 +16,27 @@ overwritten. Stop it with SIGINT or SIGTERM. It needs the Python
 environment of scripts/mock_pullpiri.py (scripts/requirements.txt).
 
 Lines of the record (one per event, each flushed):
-    fault_sink_version=1
+    fault_sink_version=2
     listening port=<n> address=<host> t=<unix time>
     fault t=<unix time> workload_id=<..> node_id=<..> task_name=<..>
-          type=<UNKNOWN|DMISS|INVALID_<n>> cumulative_dmiss=<n>
+          type=<UNKNOWN|DMISS|BUDGET_EXCEED|WATCHDOG|MIT_VIOLATION|
+          INVALID_<n>> cumulative_dmiss=<n> type_value=<n> count=<n|n/a>
     stop signal=<SIGTERM|SIGINT|n/a> t=<unix time>
     summary faults=<n> type_UNKNOWN=<n> type_DMISS=<n> type_other=<n>
             first_t=<unix time|n/a> last_t=<unix time|n/a>
 Standard output carries the listening and the summary line only.
 
+The summary line counts UNKNOWN and DMISS by name and every other type
+as type_other (its format is unchanged since version 1). count is n/a when
+the generated stubs have no count field (stubs older than 1678138).
+
 Usage:
     fault_sink.py --out <new file> [--port 50071] [--host 127.0.0.1]
+                  [--stubs-dir DIR]
+--stubs-dir: the directory of schedinfo_pb2.py and schedinfo_pb2_grpc.py
+(default: scripts/ of this tree). The case runner gives the scripts/
+directory of the code under test, whose stubs know the fault types and
+the count field of that code.
 """
 
 from __future__ import annotations
@@ -49,7 +59,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 
-VERSION = 1
+VERSION = 2                  # 2: fault lines end with type_value= count=
 MISSING = "n/a"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 50071
@@ -59,8 +69,11 @@ WORKER_THREADS = 4
 STOP_GRACE_S = 1.0
 WAIT_SLICE_S = 0.2
 STATUS_OK = 0
-# schedinfo.proto, enum FaultType.
+# The types counted by name in the summary line (version 1 format).
 FAULT_TYPE_NAMES = {0: "UNKNOWN", 1: "DMISS"}
+# schedinfo.proto enum FaultType at 1678138 (schedinfo.proto:94-106).
+TYPE_NAMES = {0: "UNKNOWN", 1: "DMISS", 2: "BUDGET_EXCEED", 3: "WATCHDOG",
+              4: "MIT_VIOLATION"}
 # gRPC enables SO_REUSEPORT on Linux by default; then a second listener on
 # the same port would not fail, and a busy port would go unnoticed.
 GRPC_OPTIONS = (("grpc.so_reuseport", 0),)
@@ -78,6 +91,7 @@ class FaultRecord:
     task_name: str
     type_value: int
     cumulative_dmiss: int
+    count: Optional[int] = None       # None: the stubs have no count field
 
 
 @dataclass(frozen=True)
@@ -101,12 +115,15 @@ def display_path(path: str) -> str:
     return path
 
 
-def load_modules() -> Tuple[Any, Any, Any]:
-    """The gRPC package and the generated modules of scripts/.
+def load_modules(stubs_dir: Optional[str] = None) -> Tuple[Any, Any, Any]:
+    """The gRPC package and the generated modules of scripts/ (or of
+    stubs_dir, searched first).
 
     Loaded on demand: a wrong argument or a missing package then gives the
     error line of this tool, not a traceback.
     """
+    if stubs_dir is not None:
+        sys.path.insert(0, stubs_dir)
     import grpc
     import schedinfo_pb2
     import schedinfo_pb2_grpc
@@ -114,7 +131,7 @@ def load_modules() -> Tuple[Any, Any, Any]:
 
 
 def type_name(value: int) -> str:
-    return FAULT_TYPE_NAMES.get(value, f"INVALID_{value}")
+    return TYPE_NAMES.get(value, f"INVALID_{value}")
 
 
 def format_value(text: str) -> str:
@@ -130,7 +147,14 @@ def record_from_request(request: Any, now: Callable[[], float]) -> FaultRecord:
                        node_id=str(request.node_id),
                        task_name=str(request.task_name),
                        type_value=int(request.type),
-                       cumulative_dmiss=int(request.cumulative_dmiss))
+                       cumulative_dmiss=int(request.cumulative_dmiss),
+                       count=request_count(request))
+
+
+def request_count(request: Any) -> Optional[int]:
+    """The count field, None if the generated stubs do not have it."""
+    value = getattr(request, "count", None)
+    return None if value is None else int(value)
 
 
 def format_fault(record: FaultRecord) -> str:
@@ -139,7 +163,9 @@ def format_fault(record: FaultRecord) -> str:
             f"node_id={format_value(record.node_id)} "
             f"task_name={format_value(record.task_name)} "
             f"type={type_name(record.type_value)} "
-            f"cumulative_dmiss={record.cumulative_dmiss}")
+            f"cumulative_dmiss={record.cumulative_dmiss} "
+            f"type_value={record.type_value} "
+            f"count={MISSING if record.count is None else record.count}")
 
 
 def format_listening(port: int, host: str, t_unix: float) -> str:
@@ -266,6 +292,7 @@ def parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
                         help="new file for the record")
     parser.add_argument("--port", type=port_number, default=DEFAULT_PORT)
     parser.add_argument("--host", type=host_text, default=DEFAULT_HOST)
+    parser.add_argument("--stubs-dir", type=host_text, default=None)
     return parser.parse_args(argv)
 
 
@@ -314,7 +341,7 @@ def main(argv: Optional[Sequence[str]] = None,
     except SystemExit as stop:
         return EXIT_OK if stop.code == 0 else EXIT_USAGE
     try:
-        loaded = (modules or load_modules)()
+        loaded = (modules or (lambda: load_modules(args.stubs_dir)))()
     except (ImportError, RuntimeError) as error:
         # RuntimeError: the generated module refuses a grpcio that is older
         # than the one it was generated with.

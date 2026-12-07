@@ -35,16 +35,18 @@ SIGTERM_EXIT_LIMIT_S = 5.0
 
 
 def request(workload_id="verify_wl_cbs", node_id="t26s2",
-            task_name="cbs_task", type_value=0, cumulative_dmiss=0):
+            task_name="cbs_task", type_value=0, cumulative_dmiss=0,
+            **extra):
     return SimpleNamespace(workload_id=workload_id, node_id=node_id,
                            task_name=task_name, type=type_value,
-                           cumulative_dmiss=cumulative_dmiss)
+                           cumulative_dmiss=cumulative_dmiss, **extra)
 
 
-def record(type_value=0, t_unix=FAULT_T):
+def record(type_value=0, t_unix=FAULT_T, count=None):
     return fault_sink.FaultRecord(
         t_unix=t_unix, workload_id="verify_wl_cbs", node_id="t26s2",
-        task_name="cbs_task", type_value=type_value, cumulative_dmiss=0)
+        task_name="cbs_task", type_value=type_value, cumulative_dmiss=0,
+        count=count)
 
 
 class FakeServer:
@@ -104,12 +106,59 @@ def test_formats_a_fault_line_with_every_field():
 
     assert line == (f"fault t={FAULT_T:.6f} workload_id=verify_wl_cbs "
                     "node_id=t26s2 task_name=cbs_task type=UNKNOWN "
-                    "cumulative_dmiss=0")
+                    "cumulative_dmiss=0 type_value=0 count=n/a")
+
+
+def test_fault_line_carries_type_number_name_and_count():
+    # Arrange
+    mit = record(type_value=4, count=3)
+
+    # Act
+    line = fault_sink.format_fault(mit)
+
+    # Assert
+    assert line.endswith("type=MIT_VIOLATION cumulative_dmiss=0 "
+                         "type_value=4 count=3")
 
 
 def test_names_type_0_unknown_and_type_1_dmiss():
     assert fault_sink.type_name(0) == "UNKNOWN"
     assert fault_sink.type_name(1) == "DMISS"
+
+
+@pytest.mark.parametrize("value, name", [
+    (2, "BUDGET_EXCEED"), (3, "WATCHDOG"), (4, "MIT_VIOLATION")])
+def test_names_the_fault_types_of_the_code_under_test(value, name):
+    assert fault_sink.type_name(value) == name
+
+
+def test_count_is_read_from_the_request_when_the_stubs_have_it():
+    # Arrange
+    with_count = request(type_value=4, count=7)
+
+    # Act
+    found = fault_sink.record_from_request(with_count, lambda: FAULT_T)
+
+    # Assert
+    assert found.count == 7
+
+
+def test_count_is_none_when_the_stubs_have_no_count_field():
+    found = fault_sink.record_from_request(request(), lambda: FAULT_T)
+
+    assert found.count is None
+
+
+def test_summary_keeps_its_version_1_keys_with_new_types_as_other():
+    # Arrange
+    records = (record(1, 10.0), record(2, 11.0), record(4, 12.0, count=2))
+
+    # Act
+    line = fault_sink.format_summary(fault_sink.summarize(records))
+
+    # Assert
+    assert line == ("summary faults=3 type_UNKNOWN=0 type_DMISS=1 "
+                    "type_other=2 first_t=10.000000 last_t=12.000000")
 
 
 def test_names_an_undefined_type_invalid_with_its_number():
@@ -206,7 +255,7 @@ def test_main_returns_1_when_the_port_is_busy(tmp_path, capsys):
 
     assert status == fault_sink.EXIT_ERROR
     assert "cannot listen on 127.0.0.1:50071" in capsys.readouterr().err
-    assert out.read_text() == "fault_sink_version=1\n"
+    assert out.read_text() == "fault_sink_version=2\n"
 
 
 def test_main_returns_1_when_binding_raises(tmp_path, capsys):
@@ -284,7 +333,7 @@ def test_main_writes_stop_and_summary_lines_after_a_stop_request(
     lines = out.read_text().splitlines()
     stdout = capsys.readouterr().out.splitlines()
     assert status == fault_sink.EXIT_OK
-    assert lines[0] == "fault_sink_version=1"
+    assert lines[0] == "fault_sink_version=2"
     assert lines[1] == (f"listening port=50071 address=127.0.0.1 "
                         f"t={START_T:.6f}")
     assert lines[2] == f"stop signal=n/a t={START_T:.6f}"
@@ -328,6 +377,40 @@ def test_wait_for_stop_sleeps_in_slices_until_asked():
     fault_sink.wait_for_stop(lambda: next(answers), slept.append)
 
     assert slept == [fault_sink.WAIT_SLICE_S] * 2
+
+
+def test_main_loads_the_stubs_of_the_given_directory(tmp_path, monkeypatch):
+    # Arrange
+    asked = []
+    stubs = FakeStubs()
+
+    def fake_load(stubs_dir=None):
+        asked.append(stubs_dir)
+        return SimpleNamespace(), None, stubs
+    monkeypatch.setattr(fault_sink, "load_modules", fake_load)
+
+    # Act
+    status = fault_sink.main(
+        ["--out", str(tmp_path / "s.txt"), "--stubs-dir", "/code/scripts"],
+        make_server=lambda executor, options: FakeServer(),
+        should_stop=lambda: True, now=lambda: START_T)
+
+    # Assert
+    assert status == fault_sink.EXIT_OK
+    assert asked == ["/code/scripts"]
+
+
+def test_main_without_stubs_dir_loads_the_default_stubs(tmp_path,
+                                                        monkeypatch):
+    asked = []
+    monkeypatch.setattr(fault_sink, "load_modules", lambda stubs_dir=None: (
+        asked.append(stubs_dir) or (SimpleNamespace(), None, FakeStubs())))
+
+    fault_sink.main(["--out", str(tmp_path / "s.txt")],
+                    make_server=lambda executor, options: FakeServer(),
+                    should_stop=lambda: True, now=lambda: START_T)
+
+    assert asked == [None]
 
 
 def test_stub_directory_is_the_parent_of_the_tool_directory():

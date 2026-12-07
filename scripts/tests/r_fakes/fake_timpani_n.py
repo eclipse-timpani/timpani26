@@ -11,11 +11,17 @@ timpani-n/src/main.cpp:922-926 and 1120-1125 (the CBS CPU is the one the
 fake timpani-o placed, shared/o_cbs_cpu), sets their policy to 7 and
 creates applied_<k>. With -g it writes t26s2.gpdata into its cwd.
 On SIGINT/SIGTERM it detaches (writes "disabled") and exits 0.
+With mode evt_object it also creates /dev/shm/timpani_evt with the slot
+of cbs_task (layout of sample-apps/src/timpani_evt_shm.h), prints the
+activation line of main.cpp:1201-1202 and removes the object on exit,
+as the real one does (evt_runtime.cpp EvtRuntime::stop).
 Modes: n_ignores_sigint, n_ignores_sigterm, n_no_enable, n_bpf_fails,
-task_not_found, two_tables, n_no_gpdata_file, n_exits_on_recovery.
+task_not_found, two_tables, n_no_gpdata_file, n_exits_on_recovery,
+evt_object.
 """
 import os
 import signal
+import struct
 import sys
 import time
 
@@ -31,11 +37,38 @@ FINAL_STATS = ("[main] Backup replenisher stats: running=1 runs=3 kicks=0 "
                "late_le_100us=0 late_le_500us=0 late_le_1000us=0 "
                "late_le_5000us=0 late_gt_5000us=0 final=1")
 EARLY_DMISS = "[FaultMonitor] Dmiss within limit: task_hash=0x1 dmiss=1/2"
+EVT_SLOT = 3
+# arrivals, accepted, overflow, revoked, started, completed, discarded,
+# cancelled, abandoned, missed, mit_viol: the counts of the fake evttask.
+EVT_COUNTS = (10, 10, 0, 0, 10, 10, 0, 0, 0, 0, 0)
+
+
+def evt_path():
+    return fk.root() / "dev" / "shm" / "timpani_evt"
+
+
+def write_evt_object():
+    data = bytearray(64 + 32 * 1216)
+    struct.pack_into("<IIIIQ", data, 0, 0x54455654, 1, 32, 1216, 77)
+    base = 64 + EVT_SLOT * 1216
+    struct.pack_into("<16sIIQIIII", data, base, b"cbs_task", 9, 1,
+                     (77 << 32) | 1, 18000, 5000, 10, 10)
+    struct.pack_into("<11Q", data, base + 64, *EVT_COUNTS)
+    evt_path().write_bytes(bytes(data))
+
+
+def remove_evt_object():
+    if fk.has("evt_object"):
+        try:
+            evt_path().unlink()
+        except FileNotFoundError:
+            pass
 
 
 def detach_and_exit(status):
     fk.say("Shutting down...")
     fk.say(FINAL_STATS)
+    remove_evt_object()
     fk.exit_cleanly(status, lambda: fk.set_sched_ext("disabled", None))
 
 
@@ -67,6 +100,8 @@ def register(ids):
         fk.say(f"[main] Registered CBS task in BPF: cbs_task tid={cbs[1]} "
                f"cpu={cpu} budget=2000us period=18000us hash=0x2")
         fk.set_policy(cbs[0], cbs[1], 7)
+        if fk.has("evt_object"):
+            fk.say("[main] Activated L2 Event source cbs_task")
     name = "applied_2" if fk.has("two_tables") and cbs else "applied_1"
     (fk.shared() / name).write_text("")
 
@@ -95,6 +130,8 @@ def main():
             open("t26s2.gpdata", "w").write(
                 "tt_task          0 0 t26s2-C3 0 1 2 3 0\n")
     fk.say(EARLY_DMISS)
+    if fk.has("evt_object"):
+        write_evt_object()
     (fk.shared() / "n_connected").write_text("")
     if fk.wait_file(fk.shared() / "injected", 60):
         register((fk.shared() / "injected").read_text().split())

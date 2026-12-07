@@ -22,8 +22,9 @@ import r_case_ready as ready
 from r_case_ctx import RunContext, SetupFailed
 from r_case_ready import exit_reason
 from r_case_record import fmt3, fmt6, write_irq
-from r_config import (BUILD_EX, BUILD_O, CBS_WORKLOAD_ID,
-                      EXAMPLE_REL_CONSUMER, EXAMPLE_REL_PRODUCER, LOCAL_HOST,
+from r_config import (APP_EVT, BUILD_EX, BUILD_O, BUILD_SA, CBS_WORKLOAD_ID,
+                      EVT_LIB, EVT_REL, EXAMPLE_REL_CONSUMER,
+                      EXAMPLE_REL_PRODUCER, LOCAL_HOST,
                       NODE_NAME, PORT_SCHEDINFO, PORT_SINK, RT_CGROUP,
                       RUN_CGROUP, RUNNER_VERSION, TT_WORKLOAD_ID, WL_BOTH,
                       Case, Device, ordered_task_cpus, show_path, task_cpus)
@@ -140,6 +141,10 @@ def run_env(ctx: RunContext, moment: str) -> None:
             "-f", str(ex / EXAMPLE_REL_PRODUCER),
             "-f", str(ex / "libtimpani_rt.so"),
             "-f", str(paths.src / "scripts" / "mock_pullpiri.py")]
+    if ctx.case.app == APP_EVT:
+        sa = paths.build / BUILD_SA
+        argv += ["-b", str(sa), "-f", str(sa / EVT_REL),
+                 "-f", str(sa / EVT_LIB)]
     for name in env_processes(ctx.case):
         argv += ["-p", name]
     if not ctx.case.sampler:
@@ -221,7 +226,8 @@ def start_clock(ctx: RunContext) -> Optional[str]:
 
 def start_sink(ctx: RunContext) -> Optional[str]:
     argv = (str(ctx.paths.venv_py), "-u", _tools(ctx, "fault_sink.py"),
-            "--port", str(PORT_SINK), "--out", str(ctx.run_file("sink.txt")))
+            "--port", str(PORT_SINK), "--out", str(ctx.run_file("sink.txt")),
+            "--stubs-dir", str(ctx.paths.src / "scripts"))
     return _start_or_detail(ctx, "sink", argv, ctx.run_dir, UNBUFFERED) or \
         await_ready(ctx, "sink", lambda: ready.sink_ready(ctx),
                     ctx.limits.sink_ready_s)
@@ -246,18 +252,29 @@ def _app_argv(ctx: RunContext, rel: str,
         (f"./{rel}",) + args
 
 
+def app_program(build: Path, case: Case, label: str) -> Tuple[Path, str]:
+    """(build directory, program relative to it) of an application: the
+    producer and the FCW consumer from build/ex, evttask from build/sa."""
+    if label != "consumer":
+        return build / BUILD_EX, EXAMPLE_REL_PRODUCER
+    if case.app == APP_EVT:
+        return build / BUILD_SA, EVT_REL
+    return build / BUILD_EX, EXAMPLE_REL_CONSUMER
+
+
 def start_app(ctx: RunContext, label: str) -> Optional[str]:
     consumer = label == "consumer"
-    rel = EXAMPLE_REL_CONSUMER if consumer else EXAMPLE_REL_PRODUCER
+    directory, rel = app_program(ctx.paths.build, ctx.case, label)
     args = ctx.case.consumer_args if consumer else ctx.case.producer_args
-    ex = ctx.paths.build / BUILD_EX
-    detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args), ex,
-                              (("LD_LIBRARY_PATH", str(ex)),))
+    detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args),
+                              directory,
+                              (("LD_LIBRARY_PATH", str(directory)),))
     if detail is not None:
         return detail
     ctx.pids[label] = ctx.children[label].popen.pid
     check = ready.consumer_ready if consumer else ready.producer_ready
-    failures = ready.CONSUMER_FAILURES if consumer else (ready.SHM_FALLBACK,)
+    failures = ready.consumer_failures(ctx.case.app) if consumer \
+        else (ready.SHM_FALLBACK,)
     return await_ready(ctx, label, lambda: check(ctx),
                        ctx.limits.app_ready_s, ((f"{label}.log", failures),))
 
@@ -269,7 +286,8 @@ def place_tasks(ctx: RunContext) -> Optional[str]:
                                     threads_of(proc, ctx.pids["producer"])))
         if ctx.case.consumer:
             roles.update(consumer_roles(
-                ctx.pids["consumer"], threads_of(proc, ctx.pids["consumer"])))
+                ctx.pids["consumer"], threads_of(proc, ctx.pids["consumer"]),
+                ctx.case.app))
     except ValueError as exc:
         return str(exc)
     ctx.roles = roles

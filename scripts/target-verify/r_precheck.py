@@ -21,7 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, FrozenSet, List, Optional, Tuple
 
-from r_config import (CMAKE_BUILD_TYPE_KEY, CODE_COMMIT, EXAMPLE_LIB,
+from r_config import (APP_EVT, BUILD_SA, CMAKE_BUILD_TYPE_KEY, CODE_COMMIT,
+                      EVT_LIB, EVT_REL, EXAMPLE_LIB,
                       EXAMPLE_REL_CONSUMER, EXAMPLE_REL_PRODUCER,
                       GRPC_MIN_VERSION, OPEN_1_EXAMPLE_BUILD_TYPE,
                       OUR_THREAD_NAMES, PARTITION_ISOLATED, RT_CGROUP,
@@ -43,7 +44,7 @@ TOOLS = ("env_report.sh", "scx_watch.py", "timpani_log_stats.py",
          "gpdata_stats.py", "gpdata_events.py", "clock_sampler.py",
          "fault_sink.py", "recovery_stop.py", "app_log_stats.py",
          "o_log_stats.py", "irq_delta.py", "kmsg_delta.py",
-         "r_place_exec.py")
+         "r_place_exec.py", "evt_stats.py", "evt_log_parse.py")
 STUBS = ("schedinfo_pb2.py", "schedinfo_pb2_grpc.py")
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)")
 CMAKE_CACHE = "CMakeCache.txt"
@@ -221,6 +222,9 @@ def _required_files(inp: PrecheckInput) -> Tuple[List[Path], List[Path]]:
               inp.paths.data_dir / inp.case.workload]
     files += [tools / tool for tool in TOOLS]
     files.append(inp.paths.venv_py)
+    if inp.case.app == APP_EVT:
+        executables.append(build / BUILD_SA / EVT_REL)
+        files.append(build / BUILD_SA / EVT_LIB)
     return executables, files
 
 
@@ -259,6 +263,13 @@ def _cache_problems(name: str, path: Path,
             for key, wanted in expected if values.get(key) != wanted]
 
 
+def _plain_builds(case: Case) -> Tuple[str, ...]:
+    """Builds whose CMAKE_BUILD_TYPE must be empty (OPEN-1): timpani-o,
+    the example, and sample-apps for a series E case."""
+    return (BUILD_O, BUILD_EX) + ((BUILD_SA,) if case.app == APP_EVT
+                                  else ())
+
+
 def check_build_config(inp: PrecheckInput) -> Optional[Refusal]:
     build = inp.build
     n_expected = tuple(zip(N_CACHE_KEYS, ("ON", build.trace_event,
@@ -267,7 +278,7 @@ def check_build_config(inp: PrecheckInput) -> Optional[Refusal]:
     problems = _cache_problems(
         build.directory, inp.paths.build / build.directory / CMAKE_CACHE,
         n_expected)
-    for name in (BUILD_O, BUILD_EX):
+    for name in _plain_builds(inp.case):
         problems += _cache_problems(
             name, inp.paths.build / name / CMAKE_CACHE, plain)
     if not problems:

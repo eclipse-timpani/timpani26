@@ -3,24 +3,26 @@
 # SPDX-License-Identifier: MIT
 """
 Series runner of bundle R/B: the whole list of runs of one device, in the
-fixed order of r_config.series_for (the bundle B cases), with the operator
-rule per exit code applied by the tool itself (design H, D-22, C-2;
-runner.md section 7; bundle B C1, C7, C9).
+fixed order of r_config.series_for (series B: the bundle B cases; series E:
+the Event core cases), with the operator rule per exit code applied by the
+tool itself (design H, D-22, C-2; runner.md section 7; bundle B C1, C7,
+C9).
 
 1. R6-0 (only with r_config.RUN_R6_0, off for bundle B): gpdata_events.py
    over the old stage-1 .gpdata files, as the user who called sudo.
 2. Every run with r_case.py; output of each run in
    $HOME/t26s2/out/r/<run>.console.txt.
 3. Rules: exit 0 continue; exit 1 continue, stop after two in a row;
-   exit 2, 3, 4 stop; B-smoke stops the series unless it completed with
-   every placement_S<k>_ok=1, registered_tids_ok=1 and
-   scx_changes_before_stop=0.
-4. r_summary.py into $HOME/t26s2/out/summary_<device>.txt.
+   exit 2, 3, 4 stop; the first case (B-smoke, E-norm) stops the series
+   unless it completed with every placement_S<k>_ok=1,
+   registered_tids_ok=1 and scx_changes_before_stop=0.
+4. r_summary.py into $HOME/t26s2/out/summary_<device>.txt (series B) or
+   summary_<device>_E.txt (series E).
 
 Launch (detached, design H):
     setsid nohup sudo -n env "PATH=$PATH" python3 \\
         $HOME/t26s2/tools/scripts/target-verify/r_series.py --device <d> \\
-        > $HOME/t26s2/out/series_<d>.log 2>&1 < /dev/null &
+        [--series E] > $HOME/t26s2/out/series_<d>.log 2>&1 < /dev/null &
 The last line is always "series_done exit=<n>".
 
 Series exit status: 0 the list ran; 1 two errors in a row, interrupted or
@@ -49,9 +51,9 @@ from typing import (IO, Callable, Dict, List, Mapping,  # noqa: E402
                     Optional, Sequence, Tuple)
 
 from r_config import (CONSOLE_SUFFIX, DEFAULT_CONFIG, OLD_BPFSTATS_RUNS,
-                      OLD_BPFSTATS_SET, OLD_RUNS, RUN_R6_0, Paths,
-                      RunnerConfig, paths_for, run_name, series_for,
-                      show_path, usage_error)
+                      OLD_BPFSTATS_SET, OLD_RUNS, RUN_R6_0, SERIES_B,
+                      SERIES_BY_NAME, Paths, RunnerConfig, paths_for,
+                      run_name, series_for, show_path, usage_error)
 from r_proc import REAL_CLOCK, Clock, wait_until
 
 EXIT_OK = 0
@@ -67,7 +69,7 @@ NO_BYTECODE_KEY = "PYTHONDONTWRITEBYTECODE"
 NO_BYTECODE_VALUE = "1"
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 BOTH_SUFFIX = "-s9-both"
-SMOKE_CASE = "B-smoke"
+SMOKE_CASES = ("B-smoke", "E-norm")      # the first case of each series
 SMOKE_PLACEMENT = "1111"
 SMOKE_TIDS_OK = "1"
 SMOKE_SCX_CHANGES = "0"
@@ -121,6 +123,7 @@ class SeriesDeps:
     outer_margin_s: float = OUTER_MARGIN_S
     case_grace_s: float = CASE_GRACE_S
     poll_s: float = POLL_S
+    series: str = SERIES_B
 
 
 class SeriesState:
@@ -324,7 +327,7 @@ def rule(case_name: str, end: RunEnd, errors_in_row: int,
         return ("dirty", EXIT_DIRTY), errors_in_row
     if interrupted:
         return ("interrupted", EXIT_ERROR), errors_in_row
-    if case_name == SMOKE_CASE and not smoke_ok(end):
+    if case_name in SMOKE_CASES and not smoke_ok(end):
         return ("smoke_failed", EXIT_DIRTY), errors_in_row
     if end.exit == 0:
         return None, 0
@@ -337,7 +340,7 @@ def rule(case_name: str, end: RunEnd, errors_in_row: int,
 
 
 def run_list(series: Series) -> int:
-    runs = series_for(series.deps.config, series.device)
+    runs = series_for(series.deps.config, series.device, series.deps.series)
     errors_in_row = 0
     for index, (case_name, rep) in enumerate(runs, start=1):
         if series.state.stop_requested:
@@ -365,8 +368,16 @@ def run_list(series: Series) -> int:
     return EXIT_OK
 
 
+def summary_name(device: str, series_name: str) -> str:
+    """summary_<d>.txt for series B (as before), summary_<d>_<S>.txt for
+    another series, so that series E does not meet the B summary."""
+    if series_name == SERIES_B:
+        return f"summary_{device}.txt"
+    return f"summary_{device}_{series_name}.txt"
+
+
 def write_summary(series: Series) -> None:
-    out = series.paths.out / f"summary_{series.device}.txt"
+    out = series.paths.out / summary_name(series.device, series.deps.series)
     try:
         handle = open(out, "x", encoding="utf-8")
     except FileExistsError:
@@ -375,7 +386,7 @@ def write_summary(series: Series) -> None:
     with handle:
         argv = (series.deps.python,
                 str(series.paths.tools_dir / "r_summary.py"),
-                "--device", series.device)
+                "--device", series.device, "--series", series.deps.series)
         status = run_as_user(argv, handle, sys.stderr,
                              series.deps.config.limits.stats_tool_s, None,
                              series.deps.base_env)
@@ -438,7 +449,8 @@ def run_series(device: str, deps: SeriesDeps) -> int:
     return code
 
 
-def real_series_deps(home: Path, environ: Mapping[str, str]) -> SeriesDeps:
+def real_series_deps(home: Path, environ: Mapping[str, str],
+                     series_name: str = SERIES_B) -> SeriesDeps:
     def sudo_ids() -> Optional[Tuple[int, int]]:
         try:
             return int(environ["SUDO_UID"]), int(environ["SUDO_GID"])
@@ -450,13 +462,16 @@ def real_series_deps(home: Path, environ: Mapping[str, str]) -> SeriesDeps:
         sudo_ids=sudo_ids(), python=sys.executable, config=DEFAULT_CONFIG,
         clock=REAL_CLOCK, chown=os.chown,
         base_env={**environ, NO_BYTECODE_KEY: NO_BYTECODE_VALUE},
-        emit=lambda line: print(line, flush=True), run_as=run_as_user)
+        emit=lambda line: print(line, flush=True), run_as=run_as_user,
+        series=series_name)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run the bundle B series of one device.")
+        description="Run series B (default) or E of one device.")
     parser.add_argument("--device", required=True)
+    parser.add_argument("--series", default=SERIES_B,
+                        choices=sorted(SERIES_BY_NAME))
     try:
         args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     except SystemExit:
@@ -473,7 +488,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         home = Path(pwd.getpwnam(user).pw_dir) if user else Path.home()
     except KeyError:
         home = Path.home()
-    return run_series(args.device, real_series_deps(home, environ))
+    return run_series(args.device,
+                      real_series_deps(home, environ, args.series))
 
 
 if __name__ == "__main__":

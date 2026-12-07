@@ -29,14 +29,16 @@ from typing import (Callable, FrozenSet, List, Mapping, Optional, Sequence,
                     Tuple)
 
 from r_case_ctx import RunContext
+from r_case_evt import is_evt_case, stop_evt_app
 from r_case_ready import sched_ext_state, texts_of
 from r_case_record import (NA, StatInputs, fmt3, parse_scx,
                            scx_changes_before_stop,
                            scx_disabled_after_stop_s, scx_enabled_until_stop,
                            stat_calls)
 from r_case_steps import run_env
-from r_config import (RT_CGROUP, RUN_CGROUP, SHM_FILES, SHM_MAGIC_BYTES,
-                      STATE_DISABLED, Limits, ordered_task_cpus)
+from r_config import (APP_FCW, RT_CGROUP, RUN_CGROUP, SHM_FILES,
+                      SHM_MAGIC_BYTES, STATE_DISABLED, Limits,
+                      ordered_task_cpus)
 from r_place import ROLES, deltas, expected_allowed, placement_keys
 from r_place_report import (Registrations, format_placement,
                             parse_registrations, registered_tids_ok)
@@ -44,7 +46,7 @@ from r_proc import StopStep, run_tool, stop_child, wait_until
 
 APP_LABELS = ("producer", "consumer")
 TOOL_LABELS = ("mock", "recovery", "o", "sink", "scx", "clock")
-EXAMPLE_NAMES = ("fcw_consumer", "mock_radar_producer")
+EXAMPLE_NAMES = ("fcw_consumer", "mock_radar_producer", "evttask")
 GPDATA_FILE = "t26s2.gpdata"
 UNREADABLE = "unreadable"
 ROOT_UID = 0
@@ -268,7 +270,9 @@ def statistics(ctx: RunContext) -> None:
     inputs = StatInputs(python=ctx.deps.python,
                         tools_dir=ctx.paths.tools_dir, run_dir=ctx.run_dir,
                         window=ctx.window, gpdata=ctx.build.gpdata,
-                        consumer=ctx.case.consumer, cpus=_stat_cpus(ctx))
+                        consumer=ctx.case.consumer and
+                        ctx.case.app == APP_FCW, cpus=_stat_cpus(ctx),
+                        evt=is_evt_case(ctx))
     for call in stat_calls(inputs):
         if call.argv is None:
             ctx.note(f"{call.key}_exit_status", "skipped")
@@ -331,7 +335,10 @@ def run_stop_path(ctx: RunContext) -> None:
         ctx.events.event("stop_path_start", reason=ctx.result)
     except Exception:  # never skip the steps below
         ctx.cleanup_failed.append("start")
-    steps: Tuple[Tuple[str, Callable[[], None]], ...] = (
+    first: Tuple[Tuple[str, Callable[[], None]], ...] = (
+        (("evt_app", lambda: stop_evt_app(ctx, app_ladder(ctx.limits))),)
+        if is_evt_case(ctx) else ())
+    steps: Tuple[Tuple[str, Callable[[], None]], ...] = first + (
         ("n", lambda: stop_n(ctx)), ("detach", lambda: wait_detach(ctx)),
         ("apps", lambda: stop_apps(ctx)), ("tools", lambda: stop_tools(ctx)),
         ("reader", lambda: stop_reader(ctx)),

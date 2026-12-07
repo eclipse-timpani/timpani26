@@ -11,8 +11,9 @@ The runner places the example applications through r_place_exec.py
 tt_task and cbs_task to the task CPUs, all before timpani-n starts.
 timpani-n changes no affinity when it registers a task (timpani-n/src/
 main.cpp:916-948, 1040-1125 at ac9ba39), so the expected lists hold from
-S0 to S3; the one exception is cbs_task in R5 S3: the recovery STOP gives
-it a full mask (main.cpp:659-665), which the kernel clips to the cpuset.
+S0 to S3; the one exception is cbs_task in S3 of R5 and E-stop
+(STOP_CASES): the recovery STOP gives it a full mask (main.cpp:659-665;
+main.cpp:731 at 1678138), which the kernel clips to the cpuset.
 
 Every OS access goes through a path parameter (the proc root) or an
 injected function (setaffinity), so the tests run on a fake tree.
@@ -25,8 +26,9 @@ from pathlib import Path
 from typing import (Callable, Dict, FrozenSet, List, Mapping, Optional,
                     Sequence, Tuple)
 
-from r_config import (CONSUMER_THREADS, POLICY_SCHED_EXT, PRODUCER_THREADS,
-                      Case, Device, Layout, task_cpus)
+from r_config import (APP_FCW, CONSUMER_SPECS, POLICY_SCHED_EXT,
+                      PRODUCER_THREADS, STOP_CASES, Case, Device, Layout,
+                      task_cpus)
 from r_place_cpus import format_cpu_list, join_and_pin, parse_cpu_list
 from r_place_proc import (list_pids, list_tids, read_comm,
                           read_nr_migrations, read_schedstat,
@@ -47,7 +49,6 @@ __all__ = (
     "ThreadSample", "Snapshot", "SnapshotCheck", "ThreadDelta", "MoveResult",
 )
 
-R5_CASE = "R5"
 R5_FULL_MASK_LABEL = "S3"
 LABELS = ("S0", "S1", "S2", "S3")
 LABELS_WITH_TABLE = ("S1", "S2", "S3")
@@ -99,12 +100,14 @@ def producer_roles(pid: int, threads: Sequence[ThreadId]) -> Mapping[str, int]:
             ROLE_TT: _tid_named(threads, ROLE_TT, pid)}
 
 
-def consumer_roles(pid: int, threads: Sequence[ThreadId]) -> Mapping[str, int]:
-    """Main, rx (the other fcw_consumer thread) and cbs_task tids."""
-    main_comm = CONSUMER_THREADS[0][0]
-    _require(threads, CONSUMER_THREADS, pid, main_comm)
+def consumer_roles(pid: int, threads: Sequence[ThreadId],
+                   app: str = APP_FCW) -> Mapping[str, int]:
+    """Main, rx and cbs_task tids. rx is the other fcw_consumer thread of
+    the FCW consumer, or the evt_poster thread of evttask."""
+    spec = CONSUMER_SPECS[app]
+    _require(threads, spec.threads, pid, spec.main_comm)
     return {ROLE_CONSUMER_MAIN: pid,
-            ROLE_CONSUMER_RX: _tid_named(threads, main_comm, pid),
+            ROLE_CONSUMER_RX: _tid_named(threads, spec.rx_comm, pid),
             ROLE_CBS: _tid_named(threads, ROLE_CBS, pid)}
 
 
@@ -233,7 +236,8 @@ def expected_allowed(device: Device, layout: Layout, case_name: str,
         return unregistered
     if not layout.moves:
         return device.isolated_cpus
-    if (case_name, label, role) == (R5_CASE, R5_FULL_MASK_LABEL, ROLE_CBS):
+    if case_name in STOP_CASES and (label, role) == (R5_FULL_MASK_LABEL,
+                                                     ROLE_CBS):
         return device.isolated_cpus
     return task_move_cpus(device, open2_pair, role)
 
@@ -269,8 +273,8 @@ def _rule_policy(present: Mapping[str, ThreadSample], case: Case,
         thread = present.get(role)
         if thread is None or thread.policy == POLICY_SCHED_EXT:
             continue
-        if (case.name, label, role) == (R5_CASE, R5_FULL_MASK_LABEL,
-                                        ROLE_CBS):
+        if case.name in STOP_CASES and (label, role) == (
+                R5_FULL_MASK_LABEL, ROLE_CBS):
             continue                 # after the STOP: recorded only
         failures.append(f"{role} policy={thread.policy} "
                         f"expected={POLICY_SCHED_EXT}")

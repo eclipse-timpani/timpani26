@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence, Tuple
 
 from r_case_ctx import RunContext
-from r_config import (CONSUMER_THREADS, NODE_NAME, PORT_ORCHESTRATOR,
+from r_config import (APP_EVT, CONSUMER_THREADS,
+                      EVT_THREADS, NODE_NAME, PORT_ORCHESTRATOR,
                       PORT_SCHEDINFO, PORT_SINK, PORT_SOMEIP_UDP,
                       PRODUCER_THREADS, STATE_ENABLED, OPS_NAME,
                       node_cpu_text, task_cpus)
@@ -136,10 +137,24 @@ def _threads_ok(ctx: RunContext, label: str,
 
 
 def consumer_ready(ctx: RunContext) -> bool:
+    if ctx.case.app == APP_EVT:
+        return evt_ready(ctx)
     texts = texts_of(ctx.run_file("consumer.log"))
     return _threads_ok(ctx, "consumer", CONSUMER_THREADS) and \
         has_all(texts, (CONSUMER_LISTENING, SHM_CONNECTED)) and \
         PORT_SOMEIP_UDP in bound_udp_ports(ctx.deps.roots.proc)
+
+
+def evt_ready(ctx: RunContext) -> bool:
+    """evttask prints nothing before its summary line: ready when its
+    three threads (evttask, cbs_task, evt_poster) exist."""
+    return _threads_ok(ctx, "consumer", EVT_THREADS)
+
+
+def consumer_failures(app: str) -> Tuple[str, ...]:
+    """Failure lines of the consumer; evttask has none before it exits
+    (an exit of the awaited process ends the wait anyway)."""
+    return () if app == APP_EVT else CONSUMER_FAILURES
 
 
 def producer_ready(ctx: RunContext) -> bool:

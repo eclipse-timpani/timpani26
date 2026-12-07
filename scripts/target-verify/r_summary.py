@@ -6,11 +6,15 @@ Summary of the bundle B (and old bundle R) runs of one device (design F,
 G with C-1; runner.md section 9; bundle B spec section 2): one row per run
 with check_<name>=pass|fail|record and the recorded keys, one reading line
 per R6 case, the R6-0 lines (only with r_config.RUN_R6_0, off for bundle
-B) and a summary line. The checks of B cases are in r_summary_b.py. Only
-reads; output on stdout.
+B) and a summary line. The checks of B cases are in r_summary_b.py, those
+of E cases (series E, the Event core) in r_summary_e.py. Only reads;
+output on stdout.
 
 Usage:
-    r_summary.py --device <a|b1|b2> [--runs-dir DIR] [--r6-0-dir DIR]
+    r_summary.py --device <a|b1|b2> [--series B|E] [--runs-dir DIR]
+                 [--r6-0-dir DIR]
+With --series only the runs of the cases of that series are rows, in its
+order; without it every run of the code commit is a row.
 Defaults: $HOME/t26s2/out/r and $HOME/t26s2/out/r6_0 of the user who
 called sudo (or of the current user).
 
@@ -35,12 +39,14 @@ from typing import (Callable, Dict, List, Mapping, Optional, Sequence,
 
 from r_config import (CODE_COMMIT7, DEFAULT_CONFIG, OPEN_7_DOMINANT_SHARE,
                       OPEN_7_R6X_MAX_FOREIGN_RUN_MS, OPEN_7_R6X_MAX_IRQ,
-                      RUN_R6_0, Device, paths_for, series_for)
+                      RUN_R6_0, SERIES_B, SERIES_BY_NAME, Device, paths_for,
+                      series_for, series_of_case)
 from r_summary_b import (B_DERIVED, B_RECORDS, KICK_SLOWED_RECORD_CASES,
                          b_checks, is_b_case)
 from r_summary_core import (FAIL, NA, PASS, RECORD, UNKNOWN_VALUES, Check,
                             Run, check_keys, device_of, equals, positive,
                             value)
+from r_summary_e import E_DERIVED, E_RECORDS, e_checks, is_e_case
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -48,7 +54,7 @@ EXIT_USAGE = 2
 SOURCES = {"R": "result.txt", "N": "n_stats.txt", "O": "o_stats.txt",
            "A": "app_stats.txt", "K": "kmsg_stats.txt",
            "I": "irq_stats.txt", "G": "gp_stats.txt", "ET": "gpev_tt.txt",
-           "EC": "gpev_cbs.txt"}
+           "EC": "gpev_cbs.txt", "E": "evt_stats.txt"}
 KEY_RE = re.compile(r"^([A-Za-z0-9_]+)=(.*)$")
 CPU_LINE_RE = re.compile(r"^cpu (\S+) (.*)$")
 CPU_COUNT_RE = re.compile(r"C(\d+)=(\d+)")
@@ -72,7 +78,8 @@ C1_RECORDS = ("published_not_processed", "backlog_at_window_end",
     for q in ("p50", "p99", "max"))
 RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Tuple[str, str], ...]],
                ...] = (
-    (lambda c: not is_b_case(c), (("N", "faults_forwarded"),
+    (lambda c: not is_b_case(c) and not is_e_case(c),
+     (("N", "faults_forwarded"),
                       ("N", "faults_forwarded_without_dmiss"),
                       ("O", "o_retry_queued"),
                       ("R", "cbs_task_migrations_delta"))),
@@ -93,9 +100,9 @@ RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Tuple[str, str], ...]],
     (lambda c: c.startswith("R6-"), tuple(("ET", k) for k in TT_KEYS)),
     (lambda c: c.startswith("R6-") and c != "R6-T",
      tuple(("EC", k) for k in CBS_KEYS)),
-) + B_RECORDS
+) + B_RECORDS + E_RECORDS
 # Records computed from two keys: (applies to case, name, run -> text).
-DERIVED = B_DERIVED
+DERIVED = B_DERIVED + E_DERIVED
 
 
 @dataclass(frozen=True)
@@ -161,16 +168,22 @@ def read_run(run_dir: Path, case: str, rep: int) -> Run:
                read_cpu_tt(run_dir / "gp_stats.txt"))
 
 
-def find_runs(device: str, runs_dir: Path) -> Tuple[Run, ...]:
-    """Runs of the device, in series order; unknown names last by name."""
+def find_runs(device: str, runs_dir: Path,
+              series: Optional[str] = None) -> Tuple[Run, ...]:
+    """Runs of the device, in series order; unknown names last by name.
+    With a series, only the runs of its cases."""
     pattern = re.compile(rf"^{re.escape(device)}_{CODE_COMMIT7}_"
                          r"(?P<case>.+)_(?P<rep>\d+)$")
     order = {item: index for index, item in
-             enumerate(series_for(DEFAULT_CONFIG, device))}
+             enumerate(series_for(DEFAULT_CONFIG, device,
+                                  series or SERIES_B))}
     found = []
     for entry in runs_dir.iterdir():
         match = pattern.match(entry.name)
         if match is None or not entry.is_dir():
+            continue
+        if series is not None and \
+                series_of_case(match.group("case")) != series:
             continue
         key = (match.group("case"), int(match.group("rep")))
         found.append((order.get(key, len(order)), entry.name,
@@ -280,6 +293,8 @@ def run_checks(run: Run) -> Tuple[Check, ...]:
     """Every check of a run; B cases get theirs from r_summary_b."""
     if is_b_case(run.case):
         return b_checks(run, common_checks(run))
+    if is_e_case(run.case):
+        return e_checks(run, common_checks(run))
     return tuple(common_checks(run) + case_checks(run))
 
 
@@ -424,11 +439,11 @@ def r6_0_lines(directory: Path) -> List[str]:
     return lines
 
 
-def summary_lines(device: str, runs_dir: Path,
-                  r6_0_dir: Path) -> List[str]:
+def summary_lines(device: str, runs_dir: Path, r6_0_dir: Path,
+                  series: Optional[str] = None) -> List[str]:
     """Every output line; OSError if runs_dir cannot be read."""
     rows = [RunRow(run, run_checks(run))
-            for run in find_runs(device, runs_dir)]
+            for run in find_runs(device, runs_dir, series)]
     lines = [row_line(row) for row in rows]
     lines += r6_lines(rows)
     if RUN_R6_0:                     # bundle B C7: R6-0 is off the series
@@ -456,6 +471,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Summarise the bundle B runs of one device.")
     parser.add_argument("--device", required=True,
                         choices=sorted(DEFAULT_CONFIG.devices))
+    parser.add_argument("--series", choices=sorted(SERIES_BY_NAME))
     parser.add_argument("--runs-dir", type=Path)
     parser.add_argument("--r6-0-dir", type=Path)
     try:
@@ -466,7 +482,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     runs_dir = args.runs_dir or out / "r"
     r6_0_dir = args.r6_0_dir or out / "r6_0"
     try:
-        lines = summary_lines(args.device, runs_dir, r6_0_dir)
+        lines = summary_lines(args.device, runs_dir, r6_0_dir, args.series)
     except OSError as exc:
         print(f"error: the runs directory cannot be read: {exc}",
               file=sys.stderr)

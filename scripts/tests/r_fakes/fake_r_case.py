@@ -62,7 +62,7 @@ def main():
     with open(Path(os.environ["FAKE_SHARED"]) / "cases.txt", "a") as out:
         out.write(f"{case} {rep} euid={os.geteuid()}\n")
     plan = plan_for(f"{case}_{rep}")
-    run_dir = BASE / "out" / "r" / f"{device}_72c5fde_{case}_{rep}"
+    run_dir = BASE / "out" / "r" / f"{device}_1678138_{case}_{rep}"
     print(f"fake r_case {case} {rep}", flush=True)
     if plan[0] == "sleep":
         stop = []

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """
 Fixed settings of the bundle R/B runner: devices, builds, layouts, cases,
-series, time limits and paths. The series runs the bundle B cases (P1
-basic behaviour); the R cases stay defined for their tests.
+series, time limits and paths. Series B runs the bundle B cases (P1
+basic behaviour), series E the Event core cases (P1, evttask in place of
+the FCW consumer); the R cases stay defined for their tests.
 
 Pure data and small pure functions; this module reads and writes nothing.
 r_case.py and r_series.py take every value from here, so the operator
@@ -12,7 +13,7 @@ constants; a decision of the project leader changes one line.
 
 Sources: bundle R design (sections A-I), the author's corrections (C-1 ..
 C-4) and the runner spec (runner.md section 2). Code references are to
-commit ac9ba39.
+commit ac9ba39; those of the E cases to commit 1678138.
 """
 
 from __future__ import annotations
@@ -24,8 +25,8 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-CODE_COMMIT = "72c5fde5114bef222f33b708981dd9f0ccdbac93"
-CODE_COMMIT7 = "72c5fde"
+CODE_COMMIT = "1678138d15a4a0bd9ac86b570952cec6f7e77fbc"
+CODE_COMMIT7 = "1678138"
 BASE_DIR_NAME = "t26s2"
 NODE_NAME = "t26s2"                       # D-3
 LOCAL_HOST = "127.0.0.1"
@@ -38,7 +39,8 @@ UDP_PORTS = (PORT_SOMEIP_UDP,)
 RT_CGROUP = "rt-isolated"                 # cgroup_setup_x86.txt:30
 RUN_CGROUP = "t26r"                       # D-7
 PARTITION_ISOLATED = "isolated"
-SHM_FILES = ("timpani_rt", "timpani_ttsched")
+EVT_SHM_FILE = "timpani_evt"              # evt_shm_owner.h DEFAULT_SHM_NAME
+SHM_FILES = ("timpani_rt", "timpani_ttsched", EVT_SHM_FILE)
 TIMPANI_RT_MAGIC = 0x54525400             # timpani_rt_shm.h:24
 SHM_MAGIC_BYTES = 4                       # first field uint32 magic
 POLICY_SCHED_EXT = 7                      # Linux SCHED_EXT
@@ -70,10 +72,19 @@ CBS_TASK = "cbs_task"
 CBS_WORKLOAD_ID = "verify_wl_cbs"         # scripts/mock_pullpiri.yaml:18
 TT_WORKLOAD_ID = "fcw_producer_tt"        # scripts/mock_pullpiri.yaml:5
 OUR_BINARIES = ("timpani-n", "timpani-o", "fcw_consumer",
-                "mock_radar_producer")
+                "mock_radar_producer", "evttask")
 OUR_SCRIPTS = ("mock_pullpiri.py", "fault_sink.py", "recovery_stop.py",
                "clock_sampler.py", "scx_watch.py")
 OUR_THREAD_NAMES = (TT_TASK, CBS_TASK)
+# Series E: evttask (sample-apps/src/evttask.c) in place of the consumer.
+APP_FCW = "fcw"
+APP_EVT = "evt"
+BUILD_SA = "sa"                           # sample-apps build directory
+EVT_REL = "evttask"                       # CMake target evttask
+EVT_LIB = "libtimpani_evt.so"             # CMake target timpani_evt
+EVT_MAIN = "evttask"                      # main thread (process name)
+EVT_POSTER = "evt_poster"                 # evttask.c:32
+EVT_THREADS = ((EVT_MAIN, 1), (CBS_TASK, 1), (EVT_POSTER, 1))
 CMAKE_BUILD_TYPE_KEY = "CMAKE_BUILD_TYPE:STRING"
 # Open points (C-3); one line each changes a decision.
 OPEN_1_EXAMPLE_BUILD_TYPE = ""            # unoptimised build/ex and build/o
@@ -106,6 +117,17 @@ R6_REPS = 3
 R5_REPS = 3
 B_WINDOW_S = 60                           # bundle B D6
 B_REPS = 1
+E_WINDOW_S = 30
+E_STOP_OFFSET_S = 25                      # S2 = window middle = T0+25 s
+# evttask options of the E cases (NOTES "case table"). The worker thread is
+# named cbs_task, so r_data/wl_both.yaml stays unchanged.
+EVT_BASE = ("--name", CBS_TASK, "--drain-ms", "5000")
+EVT_NORM = EVT_BASE + ("--period-us", "25000", "--work-us", "500")
+EVT_MISS = EVT_NORM + ("--slow-every", "10", "--slow-work-us", "8000")
+EVT_BURST = EVT_BASE + ("--period-us", "40000", "--work-us", "500",
+                        "--burst", "3", "--burst-gap-us", "1000")
+EVT_FULL = EVT_BASE + ("--period-us", "40000", "--work-us", "10000",
+                       "--burst", "12", "--burst-gap-us", "0")
 RUN_R6_0 = False                          # bundle B C7: R6-0 not in series
 
 
@@ -172,6 +194,25 @@ class Case:
     devices: FrozenSet[str]
     pin_exact: bool = False   # each task on its own CPU, not on the pair
     sampler: bool = True      # start clock_sampler.py (P2 tool, not in B)
+    app: str = APP_FCW        # consumer program: FCW consumer or evttask
+
+
+@dataclass(frozen=True)
+class ConsumerThreads:
+    """Thread set of a consumer program: (comm, count) pairs, the comm of
+    the main thread and of the other unregistered thread (role rx)."""
+    threads: Tuple[Tuple[str, int], ...]
+    main_comm: str
+    rx_comm: str
+
+
+CONSUMER_SPECS: Mapping[str, ConsumerThreads] = types.MappingProxyType({
+    APP_FCW: ConsumerThreads(CONSUMER_THREADS, CONSUMER_THREADS[0][0],
+                             CONSUMER_THREADS[0][0]),
+    APP_EVT: ConsumerThreads(EVT_THREADS, EVT_MAIN, EVT_POSTER)})
+# Cases that send the recovery STOP of the CBS workload at S2: cbs_task is
+# not judged on its mask and policy at S3 (r_place.py).
+STOP_CASES = ("R5", "E-stop")
 
 
 @dataclass(frozen=True)
@@ -198,6 +239,12 @@ class Limits:
     stats_tool_s: float = 300.0
     recovery_s: float = 30.0
     reader_join_s: float = 5.0
+    # Series E: wait after evttask ended, before the slot is read and
+    # timpani-n is stopped. The fault poller ticks every 100 ms
+    # (evt_fault_poller.h:146 POLL_PERIOD_NS) and closes an MIT window at
+    # the first tick T_s (18 ms) or more after it opened, so every report
+    # is out after 2 ticks (200 ms); 1 s leaves room for a late tick.
+    evt_flush_s: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -267,12 +314,12 @@ def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
           window_s: int, reps: int, workload: str = WL_BOTH,
           consumer: bool = True, stop_offset_s: Optional[int] = None,
           devices: FrozenSet[str] = ALL_DEVICES, pin_exact: bool = False,
-          sampler: bool = True) -> Case:
+          sampler: bool = True, app: str = APP_FCW) -> Case:
     return Case(name=name, build=build, layout=layout, workload=workload,
                 consumer=consumer, consumer_args=consumer_args,
                 producer_args=(), window_s=window_s, reps=reps,
                 stop_offset_s=stop_offset_s, devices=devices,
-                pin_exact=pin_exact, sampler=sampler)
+                pin_exact=pin_exact, sampler=sampler, app=app)
 
 
 def _b_case(name: str, build: str, layout: str,
@@ -287,6 +334,24 @@ B_CASES: Tuple[Case, ...] = (
     _b_case("B-share", "n-off-norm", "L-1", OVERRUN_SHARE, B_WINDOW_S),
     _b_case("B-norm-on", "n-on-norm", "L-C", (), B_WINDOW_S),
     _b_case("B-lone-on", "n-on-norm", "L-C", OVERRUN_LONE, B_WINDOW_S),
+)
+
+
+def _e_case(name: str, evt_args: Tuple[str, ...],
+            stop_offset_s: Optional[int] = None) -> Case:
+    """An E case: build and layout of B-lone-on (ON build, cbs_task alone
+    on its CPU), evttask in place of the FCW consumer."""
+    return _case(name, "n-on-norm", "L-C", evt_args, E_WINDOW_S, B_REPS,
+                 stop_offset_s=stop_offset_s, pin_exact=True, sampler=False,
+                 app=APP_EVT)
+
+
+E_CASES: Tuple[Case, ...] = (
+    _e_case("E-norm", EVT_NORM),
+    _e_case("E-miss", EVT_MISS),
+    _e_case("E-burst", EVT_BURST),
+    _e_case("E-full", EVT_FULL),
+    _e_case("E-stop", EVT_NORM, stop_offset_s=E_STOP_OFFSET_S),
 )
 
 
@@ -311,7 +376,7 @@ def make_cases(r6_s_control: bool) -> Mapping[str, Case]:
     )
     if r6_s_control:
         cases += (_case("R6-S", "n-off", "L-S", (), WINDOW_S, R6_REPS),)
-    return _read_only(cases + B_CASES, "name")
+    return _read_only(cases + B_CASES + E_CASES, "name")
 
 
 def make_config(r6_s_control: bool = OPEN_6_R6_S_CONTROL,
@@ -325,9 +390,16 @@ DEFAULT_CONFIG: RunnerConfig = make_config()
 # Order of the series (bundle B section 1). Runs whose case is not in the
 # config or not allowed on the device are left out. The R cases are not in
 # the series any more.
-SERIES: Tuple[Tuple[str, int], ...] = tuple(
-    (case.name, rep) for case in B_CASES
-    for rep in range(1, case.reps + 1))
+def _series_of(cases: Tuple[Case, ...]) -> Tuple[Tuple[str, int], ...]:
+    return tuple((case.name, rep) for case in cases
+                 for rep in range(1, case.reps + 1))
+
+
+SERIES_B = "B"
+SERIES_E = "E"
+SERIES: Tuple[Tuple[str, int], ...] = _series_of(B_CASES)
+SERIES_BY_NAME: Mapping[str, Tuple[Tuple[str, int], ...]] = \
+    types.MappingProxyType({SERIES_B: SERIES, SERIES_E: _series_of(E_CASES)})
 
 
 def paths_for(home: Path) -> Paths:
@@ -373,10 +445,16 @@ def usage_error(config: RunnerConfig, device_id: str, case_name: str,
     return None
 
 
-def series_for(config: RunnerConfig,
-               device_id: str) -> Tuple[Tuple[str, int], ...]:
-    return tuple((case, rep) for case, rep in SERIES
+def series_for(config: RunnerConfig, device_id: str,
+               series: str = SERIES_B) -> Tuple[Tuple[str, int], ...]:
+    return tuple((case, rep) for case, rep in SERIES_BY_NAME[series]
                  if usage_error(config, device_id, case, rep) is None)
+
+
+def series_of_case(case_name: str) -> Optional[str]:
+    """The name of the series that runs the case, None for an R case."""
+    return next((name for name, runs in SERIES_BY_NAME.items()
+                 if any(case == case_name for case, _ in runs)), None)
 
 
 def case_device(device: Device, layout: Layout) -> Device:

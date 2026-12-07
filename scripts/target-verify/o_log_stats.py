@@ -16,6 +16,7 @@ Parsed lines (timpani-o/src):
     orchestrator_service.cpp:95, 123       "[Orchestrator] Node (dis)connected: "
     orchestrator_service.cpp:194-195       "[Orchestrator] TableApplied from ..."
     orchestrator_service.cpp:140-143       "[Orchestrator] Fault from ..."
+                                           (1678138: 141-145, with count=)
     main.cpp:355-356                       "push_full_table(\"<n>\") => OK"
     fault_client.cpp:67-125                notify, retry queue lines
     and the other fixed lines in RULES below (file:line next to each).
@@ -44,7 +45,7 @@ EXIT_USAGE = 2
 
 NA = "n/a"
 TOOL_NAME = "o_log_stats"
-TOOL_VERSION = "1"
+TOOL_VERSION = "2"
 
 # Placement lines; "\S+" accepts the arrow U+2192 and its replacement form.
 TT_TRIGGER_RE = re.compile(r"TT workload '[^']*' \S+ CPU")
@@ -60,15 +61,20 @@ TABLE_APPLIED_RE = re.compile(
     r"\[Orchestrator\] TableApplied from (\S+) table=(\S*) success=([01])$")
 PUSH_TRIGGER_RE = re.compile(r'push_full_table\(".*"\) => ')
 PUSH_RE = re.compile(r'push_full_table\("([^"]*)"\) => (OK|FAILED)$')
+# count= is printed from 1678138 on (orchestrator_service.cpp:143).
 FAULT_FROM_RE = re.compile(
     r"\[Orchestrator\] Fault from (\S+) task=(\S*) type=(\d+) "
-    r"dmiss_count=(\d+) current_limit=(\d+)$")
+    r"(?:count=\d+ )?dmiss_count=(\d+) current_limit=(\d+)$")
+# Type names and ", Count: <n>" from 1678138 on (fault_client.cpp:88-91,
+# 178-196).
 NOTIFY_RE = re.compile(
     r"Notifying Pullpiri - Workload: .*, Node: .*, Task: .*, "
-    r"Fault Type: (UNKNOWN|DMISS|INVALID)$")
+    r"Fault Type: (UNKNOWN|DMISS|BUDGET_EXCEED|WATCHDOG|MIT_VIOLATION|"
+    r"INVALID)(?:, Count: \d+)?$")
 RETRY_QUEUED_RE = re.compile(r"Fault queued for retry\. queue_size=(\d+)$")
 
-FAULT_TYPE_KEYS = {0: "type_0", 1: "type_1", 2: "type_2", 3: "type_3"}
+FAULT_TYPE_KEYS = {0: "type_0", 1: "type_1", 2: "type_2", 3: "type_3",
+                   4: "type_4"}
 FAULT_TYPE_OTHER = "type_other"
 TABLE_SUCCESS = "1"
 PUSH_OK = "OK"
@@ -191,9 +197,11 @@ COUNT_KEYS = (
     "o_workloads_scheduled", "o_workloads_rejected", "o_faults_received",
     "o_faults_received_type_0", "o_faults_received_type_1",
     "o_faults_received_type_2", "o_faults_received_type_3",
-    "o_faults_received_type_other", "o_dmiss_limit_reached",
+    "o_faults_received_type_4", "o_faults_received_type_other", "o_dmiss_limit_reached",
     "o_fault_queue_full", "o_fault_forward_failed", "o_notify_attempts",
-    "o_notify_type_unknown", "o_notify_type_dmiss", "o_notify_type_invalid",
+    "o_notify_type_unknown", "o_notify_type_dmiss",
+    "o_notify_type_budget_exceed", "o_notify_type_watchdog",
+    "o_notify_type_mit_violation", "o_notify_type_invalid",
     "o_notify_rpc_error", "o_notify_status_error", "o_retry_queued",
     "o_retry_queue_full", "o_retry_flush_failed", "o_no_cpu_config_warn",
     "o_node_config_failed", "o_node_config_missing", "o_recovery_commands",

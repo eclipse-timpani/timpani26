@@ -30,7 +30,7 @@ import r_summary  # noqa: E402
 import r_summary_b  # noqa: E402
 import timpani_log_stats  # noqa: E402
 
-COMMIT = "72c5fde"
+COMMIT = "1678138"
 
 RESULT = {"result": "completed", "exit_status": "0", "placement_S0_ok": "1",
           "placement_S1_ok": "1", "placement_S2_ok": "1",
