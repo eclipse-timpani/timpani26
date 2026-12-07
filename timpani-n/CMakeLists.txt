@@ -244,6 +244,7 @@ set(TIMPANI_N_SOURCES
     # Feature 008 P1: L2 Event object /timpani_evt (daemon side)
     src/evt_shm_owner.cpp
     src/deadline_monitor.cpp
+    src/evt_fault_poller.cpp
     src/grpc/node_client.cpp
     ${NODE_CONTROL_PROTO_SRC}
     ${NODE_CONTROL_GRPC_SRC}

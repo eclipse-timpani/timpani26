@@ -166,3 +166,25 @@ set_tests_properties(DeadlineMonitorTest PROPERTIES
     RUN_SERIAL ON
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# evt_fault_poller.{h,cpp}: count path of FaultMonitor for L2 sources
+# (feature 008 P1). Uses an object on the heap only, no shared memory.
+add_executable(test_evt_fault_poller
+    test_evt_fault_poller.cpp
+    ../src/evt_fault_poller.cpp
+)
+target_include_directories(test_evt_fault_poller PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_evt_fault_poller PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_evt_fault_poller
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME EvtFaultPollerTest COMMAND test_evt_fault_poller)
+set_tests_properties(EvtFaultPollerTest PROPERTIES
+    TIMEOUT 60
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
