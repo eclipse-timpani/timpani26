@@ -188,3 +188,34 @@ set_tests_properties(EvtFaultPollerTest PROPERTIES
     TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# evt_runtime.{h,cpp}: daemon wiring of the Event object (owner, monitor,
+# fault poller) for main.cpp (feature 008 P1). Posts through the library
+# under its test object name, so it runs serially with the other tests.
+add_executable(test_evt_runtime
+    test_evt_runtime.cpp
+    ../src/evt_runtime.cpp
+    ../src/evt_shm_owner.cpp
+    ../src/deadline_monitor.cpp
+    ../src/evt_fault_poller.cpp
+)
+target_include_directories(test_evt_runtime PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_evt_runtime PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_evt_runtime
+    timpani_evt_hosttest
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+if(NOT APPLE)
+    target_link_libraries(test_evt_runtime rt)
+endif()
+
+add_test(NAME EvtRuntimeTest COMMAND test_evt_runtime)
+set_tests_properties(EvtRuntimeTest PROPERTIES
+    TIMEOUT 60
+    RUN_SERIAL ON
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
