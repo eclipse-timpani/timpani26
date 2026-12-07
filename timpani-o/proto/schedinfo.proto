@@ -96,6 +96,13 @@ enum FaultType {
   UNKNOWN = 0;
   // Deadline miss
   DMISS = 1;
+  // Informational: CBS budget throttle entry (one report per episode)
+  BUDGET_EXCEED = 2;
+  // Reserved (P2)
+  WATCHDOG = 3;
+  // L2: arrivals of one Event source closer than its minimum inter-arrival
+  // time (MIT; the CBS period in P1). Counted at post, the Event is accepted.
+  MIT_VIOLATION = 4;
 }
 
 message FaultInfo {
@@ -109,4 +116,9 @@ message FaultInfo {
   // correctly through the pipeline (Pullpiri → O → N → O → Pullpiri).
   // Do NOT use this field for policy decision-making.
   uint32 cumulative_dmiss = 5;
+  // Field 6 is kept free for a later timestamp_ns.
+  // Occurrences covered by this report: misses of the registration,
+  // violations in the window, or 1 per BUDGET_EXCEED episode. 0 = not set.
+  // Not cumulative_dmiss, which stays verification-only.
+  uint32 count = 7;
 }
