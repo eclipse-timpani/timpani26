@@ -1,0 +1,405 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+"""
+Fixed settings of the bundle R/B runner: devices, builds, layouts, cases,
+series, time limits and paths. The series runs the bundle B cases (P1
+basic behaviour); the R cases stay defined for their tests.
+
+Pure data and small pure functions; this module reads and writes nothing.
+r_case.py and r_series.py take every value from here, so the operator
+chooses nothing. The open points of the design (OPEN-1 .. OPEN-7) are named
+constants; a decision of the project leader changes one line.
+
+Sources: bundle R design (sections A-I), the author's corrections (C-1 ..
+C-4) and the runner spec (runner.md section 2). Code references are to
+commit ac9ba39.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import types
+from dataclasses import dataclass
+from pathlib import Path
+from typing import FrozenSet, Mapping, Optional, Tuple
+
+RUNNER_VERSION = 1
+CODE_COMMIT = "ac9ba39f7369d2f5cc0bba5b4d3414119e8bef47"
+CODE_COMMIT7 = "ac9ba39"
+BASE_DIR_NAME = "t26s2"
+NODE_NAME = "t26s2"                       # D-3
+LOCAL_HOST = "127.0.0.1"
+PORT_SCHEDINFO = 50052                    # timpani-o/src/main.cpp:139
+PORT_ORCHESTRATOR = 50060                 # hardcoded, main.cpp:188
+PORT_SINK = 50071                         # D-5, D-10
+PORT_SOMEIP_UDP = 30490                   # vsomeip.hpp:159
+TCP_PORTS = (PORT_SCHEDINFO, PORT_ORCHESTRATOR, PORT_SINK)
+UDP_PORTS = (PORT_SOMEIP_UDP,)
+RT_CGROUP = "rt-isolated"                 # cgroup_setup_x86.txt:30
+RUN_CGROUP = "t26r"                       # D-7
+PARTITION_ISOLATED = "isolated"
+SHM_FILES = ("timpani_rt", "timpani_ttsched")
+TIMPANI_RT_MAGIC = 0x54525400             # timpani_rt_shm.h:24
+SHM_MAGIC_BYTES = 4                       # first field uint32 magic
+POLICY_SCHED_EXT = 7                      # Linux SCHED_EXT
+STATE_DISABLED = "disabled"
+STATE_ENABLED = "enabled"
+OPS_NAME = "timpani"                      # timpani.bpf.c:1098
+GRPC_MIN_VERSION = (1, 80)                # schedinfo_pb2_grpc.py:8
+VENV_REL = "verify-53-v3/patched/scripts/.venv"
+VENV_PY_REL = VENV_REL + "/bin/python3"
+OLD_LOGS_REL = "verify-53-v3/logs"
+OLD_RUN_COUNT = 5
+OLD_BPFSTATS_RUN_COUNT = 2
+OLD_VARIANTS = ("base", "verify")
+OLD_RUNS = tuple(f"s9-r{r}-{v}" for r in range(1, OLD_RUN_COUNT + 1)
+                 for v in OLD_VARIANTS)
+OLD_BPFSTATS_SET = "bpfstats-runs"
+OLD_BPFSTATS_RUNS = tuple(f"s9-r{r}-{v}"
+                          for r in range(1, OLD_BPFSTATS_RUN_COUNT + 1)
+                          for v in OLD_VARIANTS)
+EXAMPLE_REL_CONSUMER = "radar_based_fcw/fcw_consumer"
+EXAMPLE_REL_PRODUCER = "radar_based_fcw/mock_radar_producer"
+EXAMPLE_LIB = "libtimpani_rt.so"
+BUILD_O = "o"
+BUILD_EX = "ex"
+PRODUCER_THREADS = (("mock_radar_prod", 1), ("tt_task", 1))
+CONSUMER_THREADS = (("fcw_consumer", 2), ("cbs_task", 1))
+TT_TASK = "tt_task"
+CBS_TASK = "cbs_task"
+CBS_WORKLOAD_ID = "verify_wl_cbs"         # scripts/mock_pullpiri.yaml:18
+TT_WORKLOAD_ID = "fcw_producer_tt"        # scripts/mock_pullpiri.yaml:5
+OUR_BINARIES = ("timpani-n", "timpani-o", "fcw_consumer",
+                "mock_radar_producer")
+OUR_SCRIPTS = ("mock_pullpiri.py", "fault_sink.py", "recovery_stop.py",
+               "clock_sampler.py", "scx_watch.py")
+OUR_THREAD_NAMES = (TT_TASK, CBS_TASK)
+CMAKE_BUILD_TYPE_KEY = "CMAKE_BUILD_TYPE:STRING"
+# Open points (C-3); one line each changes a decision.
+OPEN_1_EXAMPLE_BUILD_TYPE = ""            # unoptimised build/ex and build/o
+OPEN_2_TASKS_ON_PAIR = True               # tt_task, cbs_task on {TT, CBS}
+ALLOW_SIGKILL_TIMPANI_N = True            # OPEN-3 (name fixed by C-3)
+OPEN_4_ACCEPT_D18 = True                  # content superseded by C-1
+OPEN_5_DEFAULT_LAYOUT = "L-T"
+OPEN_6_R6_S_CONTROL = True                # R6-S is defined (not in SERIES)
+OPEN_7_DOMINANT_SHARE = 0.7
+OPEN_7_R6X_MAX_IRQ = 120
+OPEN_7_R6X_MAX_FOREIGN_RUN_MS = 120.0
+RUN_NAME_FORMAT = "{device}_{commit7}_{case}_{rep}"
+CONSOLE_SUFFIX = ".console.txt"
+
+HOME_TEXT = "$HOME"
+WL_BOTH = "wl_both.yaml"
+WL_TT = "wl_tt.yaml"
+OVERRUN_LONE = ("--overrun-ms", "10")     # fcw_consumer.cpp:157-160
+OVERRUN_SHARE = ("--overrun-ms", "25")    # bundle B D2: > 20 ms TT period
+OVERRUN = OVERRUN_LONE
+ALL_DEVICES = frozenset({"a", "b1", "b2"})
+X86_ONLY = frozenset({"a"})
+SMOKE_WINDOW_S = 20                       # C-2
+WINDOW_S = 120                            # design G
+R3_WINDOW_S = 1800                        # design G
+R5_WINDOW_S = 140                         # [T0+10, T0+150], deviation 13
+R5_STOP_OFFSET_S = 60                     # design E
+R12_REPS = 2
+R6_REPS = 3
+R5_REPS = 3
+B_WINDOW_S = 60                           # bundle B D6
+B_REPS = 1
+RUN_R6_0 = False                          # bundle B C7: R6-0 not in series
+
+
+@dataclass(frozen=True)
+class Roots:
+    proc: Path
+    sys: Path
+    shm: Path
+    cgroup: Path
+
+    @staticmethod
+    def real() -> "Roots":
+        return Roots.under(Path("/"))
+
+    @staticmethod
+    def under(base: Path) -> "Roots":
+        return Roots(proc=base / "proc", sys=base / "sys",
+                     shm=base / "dev" / "shm",
+                     cgroup=base / "sys" / "fs" / "cgroup")
+
+
+@dataclass(frozen=True)
+class Device:
+    device_id: str
+    kernel_release: str
+    isolated_cpus: FrozenSet[int]
+    tt_cpu: int
+    cbs_cpu: int
+    extra_cpu: Optional[int]
+    node_file: str
+    old_prefix: str
+    old_sets: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Build:
+    name: str
+    directory: str
+    enq_last: str
+    trace_event: str
+    gpdata: bool
+
+
+@dataclass(frozen=True)
+class Layout:
+    name: str
+    unregistered: str
+    moves: bool
+    shared: bool = False      # tt_task and cbs_task share the TT CPU (L-1)
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    build: str
+    layout: str
+    workload: str
+    consumer: bool
+    consumer_args: Tuple[str, ...]
+    producer_args: Tuple[str, ...]
+    window_s: int
+    reps: int
+    stop_offset_s: Optional[int]
+    devices: FrozenSet[str]
+    pin_exact: bool = False   # each task on its own CPU, not on the pair
+    sampler: bool = True      # start clock_sampler.py (P2 tool, not in B)
+
+
+@dataclass(frozen=True)
+class Limits:
+    clock_first_sample_s: float = 5.0
+    sink_ready_s: float = 10.0
+    o_ready_s: float = 20.0
+    app_ready_s: float = 10.0
+    scx_first_sample_s: float = 10.0
+    n_ready_s: float = 30.0
+    mock_exit_s: float = 30.0
+    table_ready_s: float = 20.0
+    settle_s: float = 10.0
+    s2_offset_s: float = 60.0
+    poll_s: float = 0.2
+    n_sigint_s: float = 60.0
+    n_sigterm_s: float = 30.0
+    kill_wait_s: float = 10.0
+    detach_wait_s: float = 10.0
+    app_sigint_s: float = 15.0
+    app_sigterm_s: float = 10.0
+    sigterm_s: float = 10.0
+    tool_s: float = 120.0
+    stats_tool_s: float = 300.0
+    recovery_s: float = 30.0
+    reader_join_s: float = 5.0
+
+
+@dataclass(frozen=True)
+class Paths:
+    home: Path
+    base: Path
+    src: Path
+    tools_tree: Path
+    tools_dir: Path
+    data_dir: Path
+    build: Path
+    runs: Path
+    r6_0: Path
+    out: Path
+    lock: Path
+    series_lock: Path
+    venv_py: Path
+    venv_dir: Path
+    old_logs: Path
+
+
+@dataclass(frozen=True)
+class RunnerConfig:
+    devices: Mapping[str, Device]
+    builds: Mapping[str, Build]
+    layouts: Mapping[str, Layout]
+    cases: Mapping[str, Case]
+    limits: Limits
+
+
+def _read_only(items: Tuple[object, ...], key: str) -> Mapping[str, object]:
+    return types.MappingProxyType({getattr(item, key): item
+                                   for item in items})
+
+
+DEVICES: Mapping[str, Device] = _read_only((
+    Device("a", "6.12.77-rt-timpani", frozenset(range(24, 32)), 31, 30, 29,
+           "nodes_x86.yaml", "x86",
+           ("x86-s9-tt", "x86-s9-both", OLD_BPFSTATS_SET)),
+    Device("b1", "6.12.87-rt-timpani-rpi5", frozenset({2, 3}), 3, 2, None,
+           "nodes_rpi.yaml", "b1", ("b1-s9-tt", "b1-s9-both")),
+    Device("b2", "6.18.50-rt-timpani-rpi5", frozenset({2, 3}), 3, 2, None,
+           "nodes_rpi.yaml", "b2", ("b2-s9-tt", "b2-s9-both")),
+), "device_id")
+
+BUILDS: Mapping[str, Build] = _read_only((
+    Build("n-off-norm", "n-off-norm", "OFF", "OFF", False),
+    Build("n-on-norm", "n-on-norm", "ON", "OFF", False),
+    Build("n-off", "n-off", "OFF", "ON", True),
+), "name")
+
+LAYOUTS: Mapping[str, Layout] = _read_only((
+    Layout("L-T", "cbs", True),
+    Layout("L-C", "tt", True),
+    Layout("L-X", "extra", True),
+    Layout("L-S", "isolated", False),
+    Layout("L-1", "extra", True, shared=True),
+), "name")
+
+# timpani-o node files with the one shared CPU (bundle B C3).
+ONE_CPU_NODE_FILES: Mapping[str, str] = types.MappingProxyType({
+    "a": "nodes_x86_one.yaml", "b1": "nodes_rpi_one.yaml",
+    "b2": "nodes_rpi_one.yaml"})
+
+
+def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
+          window_s: int, reps: int, workload: str = WL_BOTH,
+          consumer: bool = True, stop_offset_s: Optional[int] = None,
+          devices: FrozenSet[str] = ALL_DEVICES, pin_exact: bool = False,
+          sampler: bool = True) -> Case:
+    return Case(name=name, build=build, layout=layout, workload=workload,
+                consumer=consumer, consumer_args=consumer_args,
+                producer_args=(), window_s=window_s, reps=reps,
+                stop_offset_s=stop_offset_s, devices=devices,
+                pin_exact=pin_exact, sampler=sampler)
+
+
+def _b_case(name: str, build: str, layout: str,
+            consumer_args: Tuple[str, ...], window_s: int) -> Case:
+    """A bundle B case: tasks pinned one CPU each, no clock sampler."""
+    return _case(name, build, layout, consumer_args, window_s, B_REPS,
+                 pin_exact=True, sampler=False)
+
+
+B_CASES: Tuple[Case, ...] = (
+    _b_case("B-smoke", "n-off-norm", "L-C", (), SMOKE_WINDOW_S),
+    _b_case("B-share", "n-off-norm", "L-1", OVERRUN_SHARE, B_WINDOW_S),
+    _b_case("B-norm-on", "n-on-norm", "L-C", (), B_WINDOW_S),
+    _b_case("B-lone-on", "n-on-norm", "L-C", OVERRUN_LONE, B_WINDOW_S),
+)
+
+
+def make_cases(r6_s_control: bool) -> Mapping[str, Case]:
+    """The cases of runner.md 2.6; R6-S only with the OPEN-6 control run."""
+    default = OPEN_5_DEFAULT_LAYOUT
+    cases = (
+        _case("R-smoke", "n-off-norm", default, (), SMOKE_WINDOW_S, 1),
+        _case("R1-a", "n-off-norm", default, (), WINDOW_S, R12_REPS),
+        _case("R1-b", "n-off-norm", default, OVERRUN, WINDOW_S, R12_REPS),
+        _case("R2-a", "n-off-norm", "L-C", OVERRUN, WINDOW_S, R12_REPS),
+        _case("R2-b", "n-on-norm", "L-C", OVERRUN, WINDOW_S, R12_REPS),
+        _case("R3", "n-on-norm", "L-C", OVERRUN, R3_WINDOW_S, 1),
+        _case("R5", "n-off-norm", default, OVERRUN, R5_WINDOW_S, R5_REPS,
+              stop_offset_s=R5_STOP_OFFSET_S),
+        _case("R6-T", "n-off", default, (), WINDOW_S, R6_REPS,
+              workload=WL_TT, consumer=False),
+        _case("R6-D", "n-off", default, (), WINDOW_S, R6_REPS),
+        _case("R6-A", "n-off", "L-C", (), WINDOW_S, R6_REPS),
+        _case("R6-X", "n-off", "L-X", (), WINDOW_S, R6_REPS,
+              devices=X86_ONLY),
+    )
+    if r6_s_control:
+        cases += (_case("R6-S", "n-off", "L-S", (), WINDOW_S, R6_REPS),)
+    return _read_only(cases + B_CASES, "name")
+
+
+def make_config(r6_s_control: bool = OPEN_6_R6_S_CONTROL,
+                limits: Limits = Limits()) -> RunnerConfig:
+    return RunnerConfig(devices=DEVICES, builds=BUILDS, layouts=LAYOUTS,
+                        cases=make_cases(r6_s_control), limits=limits)
+
+
+DEFAULT_CONFIG: RunnerConfig = make_config()
+
+# Order of the series (bundle B section 1). Runs whose case is not in the
+# config or not allowed on the device are left out. The R cases are not in
+# the series any more.
+SERIES: Tuple[Tuple[str, int], ...] = tuple(
+    (case.name, rep) for case in B_CASES
+    for rep in range(1, case.reps + 1))
+
+
+def paths_for(home: Path) -> Paths:
+    base = home / BASE_DIR_NAME
+    tools_dir = base / "tools" / "scripts" / "target-verify"
+    return Paths(home=home, base=base, src=base / "src",
+                 tools_tree=base / "tools", tools_dir=tools_dir,
+                 data_dir=tools_dir / "r_data", build=base / "build",
+                 runs=base / "out" / "r", r6_0=base / "out" / "r6_0",
+                 out=base / "out", lock=base / "r.lock",
+                 series_lock=base / "series.lock",
+                 venv_py=home / VENV_PY_REL, venv_dir=home / VENV_REL,
+                 old_logs=home / OLD_LOGS_REL)
+
+
+def run_name(device_id: str, case_name: str, rep: int) -> str:
+    return RUN_NAME_FORMAT.format(device=device_id, commit7=CODE_COMMIT7,
+                                  case=case_name, rep=rep)
+
+
+def show_path(path: Path, home: Path) -> str:
+    """The path with the home directory printed as $HOME (C-4)."""
+    try:
+        relative = path.relative_to(home)
+    except ValueError:
+        return str(path)
+    if relative == Path("."):
+        return HOME_TEXT
+    return f"{HOME_TEXT}/{relative}"
+
+
+def usage_error(config: RunnerConfig, device_id: str, case_name: str,
+                rep: int) -> Optional[str]:
+    if device_id not in config.devices:
+        return f"unknown device {device_id}"
+    case = config.cases.get(case_name)
+    if case is None:
+        return f"unknown case {case_name}"
+    if device_id not in case.devices:
+        return f"case {case_name} is not run on device {device_id}"
+    if not 1 <= rep <= case.reps:
+        return f"rep must be 1..{case.reps} for case {case_name}"
+    return None
+
+
+def series_for(config: RunnerConfig,
+               device_id: str) -> Tuple[Tuple[str, int], ...]:
+    return tuple((case, rep) for case, rep in SERIES
+                 if usage_error(config, device_id, case, rep) is None)
+
+
+def case_device(device: Device, layout: Layout) -> Device:
+    """The device as a case sees it: for a shared layout (L-1) cbs_task
+    shares the TT CPU, the old CBS CPU takes the unregistered threads and
+    timpani-o gets the one-CPU node file; otherwise the device itself."""
+    if not layout.shared:
+        return device
+    return dataclasses.replace(
+        device, cbs_cpu=device.tt_cpu, extra_cpu=device.cbs_cpu,
+        node_file=ONE_CPU_NODE_FILES[device.device_id])
+
+
+def task_cpus(device: Device) -> FrozenSet[int]:
+    return frozenset({device.tt_cpu, device.cbs_cpu})
+
+
+def ordered_task_cpus(device: Device) -> Tuple[int, ...]:
+    """TT CPU first, then the CBS CPU if it is another one."""
+    return tuple(dict.fromkeys((device.tt_cpu, device.cbs_cpu)))
+
+
+def node_cpu_text(device: Device) -> str:
+    """The CPU list as timpani-o logs it (node_config.cpp:53), TT first,
+    each CPU once."""
+    return "[" + ", ".join(map(str, ordered_task_cpus(device))) + "]"

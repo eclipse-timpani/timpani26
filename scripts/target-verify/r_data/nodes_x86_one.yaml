@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+# timpani-o node file for bundle B layout L-1 on the x86 target: one CPU, TT and CBS share it.
+nodes:
+  t26s2:
+    available_cpus: [31]
