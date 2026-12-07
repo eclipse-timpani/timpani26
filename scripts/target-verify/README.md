@@ -31,8 +31,9 @@ cannot be compared or reproduced. The rules below remove those gaps:
 | `fault_sink.py` | Answers and records the faults that timpani-o forwards, in place of Pullpiri | No. It listens on one local port |
 | `mask_out.py` | Makes a masked copy of the results of one device for a public place | No. It writes only the new directory |
 | `r_case.py` | Runner: one run of one case (bundle B, or an old bundle R case), from the checks to the statistics | **Yes**: cgroup, scheduler, processes. Use it only where a request says so |
-| `r_series.py` | Runner: the four bundle B runs of one device in a fixed order, with the stop rules | **Yes**, through `r_case.py` |
+| `r_series.py` | Runner: the four bundle B runs (or with `--series E` the five series E runs, section 10) of one device in a fixed order, with the stop rules | **Yes**, through `r_case.py` |
 | `r_summary.py` | Runner: one row per run with the checks | No |
+| `evt_stats.py` | Series E: reads the evttask summary line, the Event lines of timpani-n and timpani-o, the fault sink record and the slot counters of one run (`evt_log_parse.py`, `evt_slot.py` are its modules) | No |
 
 The tools need `bash`, the usual Linux tools (`ps`, `ss`, `find`, `awk`, `git`, `dmesg`) and
 Python 3.9 or later. `recovery_stop.py` and `fault_sink.py` also need the Python environment of
@@ -519,6 +520,10 @@ per request. Start timpani-o with `-f 127.0.0.1 -p 50071` to use it. It prints
 `summary faults= type_UNKNOWN= type_DMISS= type_other= first_t= last_t=`. timpani-o maps a budget
 fault to `UNKNOWN`. Run it with the Python of `scripts/mock_pullpiri.py`. Exit status `0`, `1`
 the port is in use, the file exists or the gRPC package is missing, `2` usage.
+Each fault line also carries `type_value=<n> count=<n|n/a>`: the type number of the request
+(`0` UNKNOWN, `1` DMISS, `2` BUDGET_EXCEED, `3` WATCHDOG, `4` MIT_VIOLATION) and its `count`
+field (`n/a` when the stubs have none). `--stubs-dir <dir>` loads the gRPC stubs from that
+directory (series E uses `src/scripts`, generated from the proto of the code commit).
 
 ### 8.8 `mask_out.py`
 
@@ -612,7 +617,7 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at 72c5fde5114bef222f33b708981dd9f0ccdbac93
+  src/              sources: a git clone (.git is a directory), detached at 1678138d15a4a0bd9ac86b570952cec6f7e77fbc
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
@@ -692,7 +697,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_72c5fde_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_1678138_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -783,7 +788,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_72c5fde_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_1678138_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -913,3 +918,60 @@ Tests: `python -m pytest scripts/tests/test_r_*.py` from the TIMPANI root. They 
 against fake `/proc`, `/sys`, cgroup and `/dev/shm` trees with small programs in place of
 timpani-n, timpani-o and the applications. No cgroup, affinity call, BPF scheduler or real
 process of TIMPANI was used, so the first run on a target is `B-smoke`.
+
+## 10. Series E: Event core (feature 008 P1)
+
+`r_series.py --series E` runs five cases of the Event core of code `1678138`. In place of the FCW
+consumer each case starts `build/sa/evttask --name cbs_task ...` (sample-apps), whose worker thread
+`cbs_task` runs one Job per Event that its thread `evt_poster` posts. The TT producer runs as in
+`B-lone-on`. Build `n-on-norm`, layout `L-C`, one run per case, window 30 s.
+
+| Case | evttask options after `--name cbs_task --drain-ms 5000` | What it shows |
+|:--|:--|:--|
+| `E-norm` | `--period-us 25000 --work-us 500` | every post becomes one Job; no DMISS, MIT, overflow, budget fault |
+| `E-miss` | `E-norm` + `--slow-every 10 --slow-work-us 8000` | every 10th Job misses D = 5000 us; DMISS counted and reported once |
+| `E-burst` | `--period-us 40000 --work-us 500 --burst 3 --burst-gap-us 1000` | MIT violations counted (2 of 3 posts per burst) and reported |
+| `E-full` | `--period-us 40000 --work-us 10000 --burst 12 --burst-gap-us 0` | queue of 8 full: `E_FULL`, overflow counted and logged; MIT and DMISS too |
+| `E-stop` | as `E-norm`, recovery STOP at T0+25 s | source deactivated once; later posts rejected `E_INACTIVE` |
+
+Build (on top of section 9.3; `build/ex` is unchanged):
+
+```bash
+cmake -S "$HOME/t26s2/src/timpani-o" -B "$HOME/t26s2/build/o" && cmake --build "$HOME/t26s2/build/o" -j"$(nproc)"
+cmake -S "$HOME/t26s2/src/timpani-n" -B "$HOME/t26s2/build/n-on-norm" -DCONFIG_TRACE_BPF:BOOL=ON \
+  -DCONFIG_TRACE_BPF_EVENT:BOOL=OFF -DTIMPANI_SCX_API:STRING=AUTO -DTIMPANI_SCX_ENQ_LAST:BOOL=ON \
+  && cmake --build "$HOME/t26s2/build/n-on-norm" -j"$(nproc)"
+cmake -S "$HOME/t26s2/src/sample-apps" -B "$HOME/t26s2/build/sa" \
+  && cmake --build "$HOME/t26s2/build/sa" --target evttask -j"$(nproc)"
+```
+
+The pre-check needs `build/sa/evttask` and `build/sa/libtimpani_evt.so`, and refuses a run while
+`/dev/shm/timpani_evt` exists.
+
+Start (one fixed command per device):
+
+```bash
+mkdir -p $HOME/t26s2/out/r
+setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
+  --device <d> --series E > $HOME/t26s2/out/series_<d>_E.log 2>&1 < /dev/null &
+```
+
+The log ends with one `run` line per case and `series_done`. `E-norm` is the smoke case: if its
+placement, thread or scheduler checks fail, the series stops (as `B-smoke`). The summary is `out/summary_<d>_E.txt` (`r_summary.py --series E`).
+
+Stop path of an E run: SIGINT to evttask first, then 1 s for the fault poller of timpani-n
+(100 ms period), then `evt_slot.txt` (the slot of `cbs_task` in `/dev/shm/timpani_evt`), then
+timpani-n, which removes the object. `evt_stats.py` writes `evt_stats.txt`. At S2 (middle of the
+window, before the STOP of `E-stop`) the runner also reads the slot once while evttask still posts
+(`evt_slot_mid.txt`, keys `evt_mid_*`): in `E-full` the queue is full then, so more misses than
+completed Jobs + 1 show that the DeadlineMonitor marked queued Jobs (`check_evt_monitor_marked`).
+
+One activation is judged from the slot (bind generation 1 in the low 32 bits of `gen`), not from
+the number of `Activated` lines: a re-pushed table that keeps the binding prints the line again.
+
+Checks (`check_evt_*`, from `r_summary_e*.py`): every number is compared with an exact identity
+of two counters or with a bound derived from the case options (`r_summary_e_rules.py`, stamp
+tolerance 0.5 s, sink tolerance 0..3 reports in flight at teardown). Counters, response time and
+the L2 report lines are also printed as records; what the code does not guarantee is a record,
+not a check. On `b2`, `E-miss` and `E-full` treat the throttling checks as records, like
+`B-lone-on`.
