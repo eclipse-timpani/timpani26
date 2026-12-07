@@ -607,3 +607,173 @@ def test_source_section_reports_a_directory_that_is_no_checkout(sysroot,
 
     assert "(not available:" in source
     assert "head:" not in source
+
+
+# --------------------------------------------------------- bundle R: time
+
+def write_fake(tmp_path: Path, name: str, text: str) -> None:
+    write_program(tmp_path / "bin" / name, text)
+
+
+def test_lists_the_fault_sink_port(sysroot, tmp_path):
+    write_fake(tmp_path, "ss",
+               "#!/usr/bin/env bash\n"
+               "echo 'tcp LISTEN 0 4096 127.0.0.1:50071 0.0.0.0:* "
+               "users:((\"python3\",pid=950,fd=6))'\n")
+
+    ports = section(run_report(sysroot).stdout, "listening ports")
+
+    assert "127.0.0.1:50071 " in ports
+
+
+def test_listening_ports_note_names_the_fault_sink_port(sysroot, tmp_path):
+    write_fake(tmp_path, "ss", "#!/usr/bin/env bash\nexit 0\n")
+
+    ports = section(run_report(sysroot).stdout, "listening ports")
+
+    assert "(none of 50052|50053|50060|50071|30490)" in ports
+
+
+def test_time_section_comes_after_kernel_settings_and_before_kernel_log(
+        sysroot):
+    report = run_report(sysroot).stdout
+
+    settings = report.index("== kernel settings ==")
+    time_section = report.index("== time ==")
+    kernel_log = report.index("== kernel log ==")
+    assert settings < time_section < kernel_log
+
+
+def test_time_section_prints_timedatectl_show(sysroot, tmp_path):
+    write_fake(tmp_path, "timedatectl",
+               "#!/usr/bin/env bash\n"
+               "if [ \"$1\" = show ]; then\n"
+               "    printf 'NTP=yes\\nNTPSynchronized=yes\\n"
+               "TimeUSec=Mon 2026-12-07 09:00:00 KST\\n'\n"
+               "else\n    echo other\nfi\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("timedatectl:\n  NTP=yes\n  NTPSynchronized=yes\n"
+            "  TimeUSec=Mon 2026-12-07 09:00:00 KST\n") in time_section
+
+
+def test_time_section_prints_timesync_status(sysroot, tmp_path):
+    write_fake(tmp_path, "timedatectl",
+               "#!/usr/bin/env bash\n"
+               "if [ \"$1\" = timesync-status ]; then\n"
+               "    printf '       Server: 192.168.0.10 (ntp.example)\\n"
+               "Poll interval: 34min 8s\\n'\n"
+               "else\n    echo NTP=yes\nfi\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("timesync_status:\n         Server: 192.168.0.10 (ntp.example)\n"
+            "  Poll interval: 34min 8s\n") in time_section
+
+
+def test_time_section_reports_a_timedatectl_that_fails(sysroot, tmp_path):
+    write_fake(tmp_path, "timedatectl",
+               "#!/usr/bin/env bash\n"
+               "echo 'System has not been booted with systemd' >&2\nexit 1\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("timedatectl: (failed, exit 1) System has not been booted "
+            "with systemd") in time_section
+    assert "timesync_status: (failed, exit 1)" in time_section
+
+
+def test_time_section_prints_chronyc_tracking_with_numeric_addresses(
+        sysroot, tmp_path):
+    write_fake(tmp_path, "chronyc",
+               "#!/usr/bin/env bash\n"
+               "[ \"$*\" = '-n tracking' ] || { echo \"args: $*\"; exit 3; }\n"
+               "printf 'Reference ID    : C0A80101 (192.168.1.1)\\n"
+               "System time     : 0.000001234 seconds fast of NTP time\\n'\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("chronyc_tracking:\n"
+            "  Reference ID    : C0A80101 (192.168.1.1)\n"
+            "  System time     : 0.000001234 seconds fast of NTP time\n"
+            ) in time_section
+
+
+def test_time_section_reports_a_chronyc_that_fails(sysroot, tmp_path):
+    write_fake(tmp_path, "chronyc",
+               "#!/usr/bin/env bash\necho '506 Cannot talk to daemon'\n"
+               "exit 1\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("chronyc_tracking: (failed, exit 1) 506 Cannot talk to daemon"
+            in time_section)
+
+
+def test_time_section_prints_the_kernel_clock_keys(sysroot):
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    kernel_clock = time_section[time_section.index("kernel_clock:"):]
+    assert "\n  realtime_minus_monotonic_ns=" in kernel_clock
+    assert "\n  adjtimex_state=" in kernel_clock
+    assert "\n  adjtimex_tai_s=" in kernel_clock
+
+
+def test_option_k_skips_the_kernel_clock_and_runs_no_clock_sampler(
+        sysroot, tmp_path):
+    # Arrange: a python3 that leaves a mark if anything starts it
+    mark = tmp_path / "python3_started"
+    write_fake(tmp_path, "python3",
+               f"#!/usr/bin/env bash\necho \"$*\" >> {mark}\nexit 0\n")
+
+    # Act
+    result = run_report(sysroot, "-k")
+
+    # Assert
+    time_section = section(result.stdout, "time")
+    assert "kernel_clock: (skipped, -k)" in time_section
+    assert "realtime_minus_monotonic_ns=" not in time_section
+    assert not mark.exists() or "clock_sampler.py" not in mark.read_text()
+
+
+def test_time_section_lists_the_current_frequency_of_every_cpu(sysroot):
+    cpu_dir = sysroot / "sys/devices/system/cpu"
+    write(cpu_dir / "cpu0/cpufreq/scaling_cur_freq", "1500000\n")
+    write(cpu_dir / "cpu3/cpufreq/scaling_cur_freq", "2400000\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("scaling_cur_freq_khz:\n  cpu0 1500000\n  cpu3 2400000\n"
+            in time_section)
+
+
+def test_time_section_reports_missing_frequency_files(sysroot):
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert "scaling_cur_freq_khz:\n  (not available)\n" in time_section
+
+
+def test_time_section_reads_the_temperature_of_a_preferred_zone_only(
+        sysroot):
+    thermal = sysroot / "sys/class/thermal"
+    write(thermal / "thermal_zone0/type", "acpitz\n")
+    write(thermal / "thermal_zone0/temp", "27800\n")
+    write(thermal / "thermal_zone1/type", "cpu-thermal\n")
+    write(thermal / "thermal_zone1/temp", "52300\n")
+    write(thermal / "thermal_zone2/type", "x86_pkg_temp\n")
+
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert ("thermal_zones:\n"
+            "  thermal_zone0 type=acpitz temp_mc=(not read)\n"
+            "  thermal_zone1 type=cpu-thermal temp_mc=52300\n"
+            "  thermal_zone2 type=x86_pkg_temp temp_mc=(not available)\n"
+            ) in time_section
+    assert "27800" not in time_section
+
+
+def test_time_section_reports_no_thermal_zone(sysroot):
+    time_section = section(run_report(sysroot).stdout, "time")
+
+    assert "thermal_zones:\n  (not available)" in time_section

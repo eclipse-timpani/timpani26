@@ -21,6 +21,11 @@ with diff. Percentiles use the nearest-rank method.
 Usage:
     gpdata_stats.py <file> [--tt tt_task] [--cbs cbs_task]
                     [--window-us 20000] [--tol-us 50] [--discard-s 0]
+                    [--from-us N] [--to-us N]
+
+--from-us and --to-us keep only activations and segments whose wakeup is in
+[from, to), on the time scale of the file (epoch microseconds). The lower
+bound is the later of --from-us and the end of the --discard-s period.
 """
 
 from __future__ import annotations
@@ -65,6 +70,17 @@ class Loaded:
     segments: tuple[Segment, ...]
     total_lines: int
     skipped_lines: int
+
+
+@dataclass(frozen=True)
+class Window:
+    """Wakeups kept by the report: lower_us <= wake < upper_us."""
+    lower_us: int
+    upper_us: Optional[int]  # exclusive; None = no upper bound
+
+    def contains(self, wake: int) -> bool:
+        return wake >= self.lower_us and (self.upper_us is None
+                                          or wake < self.upper_us)
 
 
 @dataclass(frozen=True)
@@ -138,6 +154,27 @@ def segments_from(segments: Sequence[Segment], origin_us: int,
     """Drop segments whose wakeup is in the first discard_s seconds."""
     limit = origin_us + int(discard_s * US_PER_S)
     return tuple(s for s in segments if s.wake >= limit)
+
+
+def window_of(origin_us: int, discard_s: float, from_us: Optional[int],
+              to_us: Optional[int]) -> Window:
+    """The window: the later of the discard bound and from_us, up to to_us."""
+    lower = origin_us + int(discard_s * US_PER_S)
+    if from_us is not None:
+        lower = max(lower, from_us)
+    return Window(lower, to_us)
+
+
+def activations_in(activations: Sequence[Activation],
+                   window: Window) -> tuple[Activation, ...]:
+    """Activations whose wakeup is in the window."""
+    return tuple(a for a in activations if window.contains(a.wake))
+
+
+def segments_in(segments: Sequence[Segment],
+                window: Window) -> tuple[Segment, ...]:
+    """Segments whose wakeup is in the window."""
+    return tuple(s for s in segments if window.contains(s.wake))
 
 
 def cpu_counts(segments: Sequence[Segment]) -> dict[str, dict[int, int]]:
@@ -229,14 +266,15 @@ def _cpu_text(counts: dict[int, int]) -> str:
 
 def build_report(loaded: Loaded, path: str, tt_task: str, cbs_task: str,
                  window_us: int, tol_us: int,
-                 discard_s: float) -> tuple[str, ...]:
+                 discard_s: float, from_us: Optional[int] = None,
+                 to_us: Optional[int] = None) -> tuple[str, ...]:
     """The report as lines of text."""
     limit = window_us - tol_us
     origin = min((s.wake for s in loaded.segments), default=0)
-    counts = cpu_counts(segments_from(loaded.segments, origin, discard_s))
+    window = window_of(origin, discard_s, from_us, to_us)
+    counts = cpu_counts(segments_in(loaded.segments, window))
     per_task = {
-        task: discard_before(activations_of(loaded.segments, task), origin,
-                             discard_s)
+        task: activations_in(activations_of(loaded.segments, task), window)
         for task in (tt_task, cbs_task)
     }
 
@@ -248,6 +286,8 @@ def build_report(loaded: Loaded, path: str, tt_task: str, cbs_task: str,
         f"window_us={window_us}",
         f"tol_us={tol_us}",
         f"discard_s={_number(float(discard_s))}",
+        f"from_us={_number(from_us)}",
+        f"to_us={_number(to_us)}",
         "percentile_method=nearest-rank",
         "unit=us",
     )
@@ -287,7 +327,24 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
                              "(default: 50)")
     parser.add_argument("--discard-s", type=float, default=0.0,
                         help="seconds to drop at the start (default: 0)")
+    parser.add_argument("--from-us", type=int, default=None,
+                        help="keep wakeups at or after this time "
+                             "(file scale, microseconds)")
+    parser.add_argument("--to-us", type=int, default=None,
+                        help="keep wakeups before this time "
+                             "(file scale, microseconds)")
     return parser.parse_args(argv)
+
+
+def _window_error(from_us: Optional[int], to_us: Optional[int]) -> str:
+    """The usage error of the window options, or "" if they are valid."""
+    if from_us is not None and from_us < 0:
+        return "--from-us must not be negative"
+    if to_us is not None and to_us < 0:
+        return "--to-us must not be negative"
+    if from_us is not None and to_us is not None and from_us >= to_us:
+        return "--from-us must be below --to-us"
+    return ""
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -304,6 +361,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stderr.write(
             "error: --discard-s must be a number that is not negative\n")
         return EXIT_USAGE
+    window_error = _window_error(args.from_us, args.to_us)
+    if window_error:
+        sys.stderr.write(f"error: {window_error}\n")
+        return EXIT_USAGE
 
     try:
         loaded = load(args.file)
@@ -312,7 +373,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_USAGE
 
     report = build_report(loaded, args.file, args.tt, args.cbs,
-                          args.window_us, args.tol_us, args.discard_s)
+                          args.window_us, args.tol_us, args.discard_s,
+                          args.from_us, args.to_us)
     sys.stdout.write("\n".join(report) + "\n")
     return EXIT_OK
 

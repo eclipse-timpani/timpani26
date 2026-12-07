@@ -12,26 +12,38 @@ report is plain text, one fact per line, so that two runs can be compared
 with diff. A request states which value it expects.
 
 The matched strings are the ones in timpani-n/src (main.cpp, bpf_loader.cpp,
-replenisher.cpp, replenish_report.cpp). A log of a build that does not print
-a line gives 0 or "-" for it.
+replenisher.cpp, replenish_report.cpp, fault_monitor.cpp). A log of a build
+that does not print a line gives 0 or "-" for it.
+
+With --window START END (unix seconds) the DMISS lines of FaultMonitor are
+also counted by the case runner's stamp ("<unix seconds> <line>", r_proc):
+tt_dmiss_lines_in_window (the three DMISS lines stamped in [START, END]) and
+tt_dmiss_threshold_before_window (Threshold lines stamped before START and
+not before the last "Received table" line before START: a table apply
+clears the DMISS state of FaultMonitor, main.cpp:814).
+Unstamped lines are not used for these keys. Without the option both are
+n/a. cbs_budget_us_last / cbs_period_us_last come from the last CBS
+registration line, n/a without one.
 
 Usage:
-    timpani_log_stats.py <log file>
+    timpani_log_stats.py <log file> [--window START END]
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import sys
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Optional, Sequence, Tuple
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
 
 MISSING = "-"
+NA = "n/a"
 PERCENT = 100.0
 
 # Lines that are only counted: (key of the report, text of the log line).
@@ -50,7 +62,22 @@ COUNTED_LINES = (
     ("recovery_evictions", "[main] Evicting workload "),
     ("cbs_states_deleted", "[main] Deleted CBS state "),
     ("shutdown_seen", "Shutting down..."),
+    # fault_monitor.cpp:100, 108, 92 and main.cpp:725 (bundle B, C2)
+    ("tt_dmiss_within_limit", "[FaultMonitor] Dmiss within limit: "),
+    ("tt_dmiss_no_limit", "[FaultMonitor] Dmiss (no limit configured): "),
+    ("tt_dmiss_threshold", "[FaultMonitor] Threshold exceeded: "),
+    ("fault_lines", "Fault threshold exceeded!"),
 )
+# The DMISS lines counted in the window, and the one that ends the reports
+# of a workload (fault_monitor.cpp:83-98).
+DMISS_KEYS = ("tt_dmiss_within_limit", "tt_dmiss_no_limit",
+              "tt_dmiss_threshold")
+DMISS_TEXTS = tuple(text for key, text in COUNTED_LINES if key in DMISS_KEYS)
+THRESHOLD_TEXT = dict(COUNTED_LINES)["tt_dmiss_threshold"]
+TABLE_TEXT = dict(COUNTED_LINES)["tables_received"]
+# The stamp the case runner writes in front of each line; the same format
+# as STAMP_RE in r_proc.py:35 (copied so that this tool stays standalone).
+STAMP_RE = re.compile(r"^(\d+\.\d{6}) (.*)$")
 
 ISOLATED_MASK = re.compile(
     r"Injecting isolated_cpu_mask=(0x[0-9a-fA-F]+) banking_enabled=(\d+)")
@@ -83,6 +110,7 @@ class LogFacts:
     isolated_mask: str
     banking_enabled: str
     cbs_tasks: tuple              # of CbsTask, without repeats, in log order
+    cbs_last: Optional[CbsTask]   # the last registration line, None: none
     watches_last: str
     faults_forwarded: int
     faults_without_dmiss: int
@@ -90,6 +118,15 @@ class LogFacts:
     slowed_down_last: str
     stats_lines: int
     stats: tuple                  # of (key, value) of the last stats line
+
+
+@dataclass(frozen=True)
+class WindowFacts:
+    dmiss_in_window: str
+    threshold_before_window: str
+
+
+NO_WINDOW = WindowFacts(NA, NA)
 
 
 def _last_group(pattern: "re.Pattern[str]", line: str,
@@ -103,6 +140,7 @@ def collect(lines: Sequence[str]) -> LogFacts:
     counts = {key: 0 for key, _ in COUNTED_LINES}
     isolated_mask = banking = watches = kick_failed = slowed = MISSING
     cbs_tasks = []
+    cbs_last: Optional[CbsTask] = None
     faults = faults_without_dmiss = stats_lines = 0
     stats: tuple = ()
 
@@ -117,6 +155,7 @@ def collect(lines: Sequence[str]) -> LogFacts:
         if match:
             task = CbsTask(match.group(1), int(match.group(3)),
                            int(match.group(4)), int(match.group(5)))
+            cbs_last = task
             if task not in cbs_tasks:
                 cbs_tasks.append(task)
         watches = _last_group(WATCHES, line, watches)
@@ -136,10 +175,52 @@ def collect(lines: Sequence[str]) -> LogFacts:
         lines_total=len(lines),
         counts=tuple((key, counts[key]) for key, _ in COUNTED_LINES),
         isolated_mask=isolated_mask, banking_enabled=banking,
-        cbs_tasks=tuple(cbs_tasks), watches_last=watches,
+        cbs_tasks=tuple(cbs_tasks), cbs_last=cbs_last,
+        watches_last=watches,
         faults_forwarded=faults, faults_without_dmiss=faults_without_dmiss,
         kick_runs_failed_last=kick_failed, slowed_down_last=slowed,
         stats_lines=stats_lines, stats=stats)
+
+
+def parse_stamped(line: str) -> Optional[Tuple[float, str]]:
+    """(stamp, text) of a stamped line, None for an unstamped one."""
+    match = STAMP_RE.match(line)
+    if match is None:
+        return None
+    return float(match.group(1)), match.group(2)
+
+
+def _last_table_before(stamped: Sequence[Tuple[float, str]],
+                       start: float) -> float:
+    """Stamp of the last table received before start, -inf without one."""
+    tables = [t for t, text in stamped if t < start and TABLE_TEXT in text]
+    return max(tables, default=-math.inf)
+
+
+def window_facts(lines: Sequence[str],
+                 window: Optional[Tuple[float, float]]) -> WindowFacts:
+    """DMISS lines stamped in [start, end] and Threshold lines stamped
+    before start but not before the last table received before start;
+    NO_WINDOW without a window. Unstamped lines are skipped."""
+    if window is None:
+        return NO_WINDOW
+    start, end = window
+    stamped = [p for p in map(parse_stamped, lines) if p is not None]
+    reset = _last_table_before(stamped, start)
+    inside = before = 0
+    for t, text in stamped:
+        if not any(dmiss in text for dmiss in DMISS_TEXTS):
+            continue
+        inside += int(start <= t <= end)
+        before += int(reset <= t < start and THRESHOLD_TEXT in text)
+    return WindowFacts(str(inside), str(before))
+
+
+def _cbs_last_lines(task: Optional[CbsTask]) -> Tuple[str, str]:
+    if task is None:
+        return f"cbs_budget_us_last={NA}", f"cbs_period_us_last={NA}"
+    return (f"cbs_budget_us_last={task.budget_us}",
+            f"cbs_period_us_last={task.period_us}")
 
 
 def late_within_pct(stats: Sequence[tuple], limit_us: int) -> Optional[float]:
@@ -167,13 +248,15 @@ def _pct_text(value: Optional[float]) -> str:
     return MISSING if value is None else f"{value:.2f}"
 
 
-def format_report(path: str, facts: LogFacts) -> str:
+def format_report(path: str, facts: LogFacts,
+                  window: WindowFacts = NO_WINDOW) -> str:
     out = [f"file={path}", f"lines_total={facts.lines_total}",
            f"bpf_isolated_mask={facts.isolated_mask}",
            f"bpf_banking_enabled={facts.banking_enabled}"]
     out += [f"{key}={count}" for key, count in facts.counts]
     out += [f"cbs_task {task.name} cpu={task.cpu} budget_us={task.budget_us} "
             f"period_us={task.period_us}" for task in facts.cbs_tasks]
+    out += _cbs_last_lines(facts.cbs_last)
     out += [
         f"replenisher_watches_last={facts.watches_last}",
         f"faults_forwarded={facts.faults_forwarded}",
@@ -181,6 +264,8 @@ def format_report(path: str, facts: LogFacts) -> str:
         f"kick_runs_failed_last={facts.kick_runs_failed_last}",
         f"slowed_down_last={facts.slowed_down_last}",
         f"stats_lines={facts.stats_lines}",
+        f"tt_dmiss_lines_in_window={window.dmiss_in_window}",
+        f"tt_dmiss_threshold_before_window={window.threshold_before_window}",
     ]
     out += [f"stats_{key}={value}" for key, value in facts.stats]
     out += [
@@ -192,12 +277,25 @@ def format_report(path: str, facts: LogFacts) -> str:
     return "\n".join(out) + "\n"
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
+    """The arguments; SystemExit on a usage error or --help."""
     parser = argparse.ArgumentParser(
         description="Facts from one complete timpani-n log.")
     parser.add_argument("log", help="timpani-n log (stdout and stderr)")
+    parser.add_argument("--window", nargs=2, type=float,
+                        metavar=("START", "END"),
+                        help="window in unix seconds for the DMISS keys")
+    args = parser.parse_args(argv)
+    if args.window is not None and (
+            not all(math.isfinite(t) for t in args.window)
+            or args.window[0] > args.window[1]):
+        parser.error("--window needs two finite numbers, START <= END")
+    return args
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
-        args = parser.parse_args(argv)
+        args = _parse_args(argv)
     except SystemExit as stop:
         return EXIT_OK if stop.code == 0 else EXIT_USAGE
 
@@ -208,7 +306,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"error: cannot read {args.log}: {error}", file=sys.stderr)
         return EXIT_ERROR
 
-    sys.stdout.write(format_report(args.log, collect(lines)))
+    window = None if args.window is None else tuple(args.window)
+    sys.stdout.write(format_report(args.log, collect(lines),
+                                   window_facts(lines, window)))
     return EXIT_OK
 
 

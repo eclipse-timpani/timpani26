@@ -379,3 +379,170 @@ def test_main_rejects_a_window_that_is_not_positive(tmp_path, capsys):
 
     assert code == 2
     assert "window" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- window
+
+# The report of make_run without any window option, before the window options
+# existed (file= line left out: it holds the temporary path).
+OLD_REPORT_OF_MAKE_RUN = (
+    "lines_total=12",
+    "lines_skipped=0",
+    "tasks_in_file=cbs_task,tt_task",
+    "window_us=20000",
+    "tol_us=50",
+    "discard_s=0.00",
+    "percentile_method=nearest-rank",
+    "unit=us",
+    "cpu tt_task C3=6",
+    "cpu cbs_task C2=6",
+    "activations tt_task count=6 split=0",
+    "spacing tt_task count=5 min=20000 max=20000 below_19950=0",
+    "wake_latency tt_task count=6 min=4 mean=4.00 p50=4 p99=4 max=4",
+    "run_time tt_task count=6 min=496 mean=496.00 p50=496 p99=496 max=496",
+    "activations cbs_task count=6 split=0",
+    "spacing cbs_task count=5 min=19700 max=20000 below_19950=1",
+    "wake_latency cbs_task count=6 min=20 mean=20.00 p50=20 p99=20 max=20",
+    "run_time cbs_task count=6 min=1380 mean=1396.67 p50=1380 p99=1480 "
+    "max=1480",
+    "chain tt_task->cbs_task count=6 min=300 mean=550.00 p50=600 p99=600 "
+    "max=600",
+)
+
+
+def test_window_of_returns_discard_bound_when_from_us_is_none():
+    # Arrange / Act
+    window = gpdata_stats.window_of(1_000_000, 10.0, None, None)
+
+    # Assert
+    assert window == gpdata_stats.Window(11_000_000, None)
+
+
+def test_window_of_returns_the_later_of_discard_bound_and_from_us():
+    later_from = gpdata_stats.window_of(1_000_000, 1.0, 5_000_000, 9_000_000)
+    earlier_from = gpdata_stats.window_of(1_000_000, 1.0, 1_500_000, None)
+
+    assert later_from == gpdata_stats.Window(5_000_000, 9_000_000)
+    assert earlier_from == gpdata_stats.Window(2_000_000, None)
+
+
+def test_window_contains_lower_bound_and_excludes_upper_bound():
+    window = gpdata_stats.Window(100, 200)
+
+    assert window.contains(100)
+    assert window.contains(199)
+    assert not window.contains(99)
+    assert not window.contains(200)
+    assert gpdata_stats.Window(100, None).contains(10**15)
+
+
+def test_activations_in_and_segments_in_keep_only_wakes_in_the_window():
+    window = gpdata_stats.Window(20_000, 60_000)
+    segments = (
+        gpdata_stats.Segment("tt_task", 3, 0, 4, 500),
+        gpdata_stats.Segment("tt_task", 3, 20_000, 20_004, 20_500),
+        gpdata_stats.Segment("tt_task", 3, 60_000, 60_004, 60_500),
+    )
+    activations = gpdata_stats.activations_of(segments, "tt_task")
+
+    kept_acts = gpdata_stats.activations_in(activations, window)
+    kept_segs = gpdata_stats.segments_in(segments, window)
+
+    assert [a.wake for a in kept_acts] == [20_000]
+    assert kept_segs == (segments[1],)
+
+
+def test_main_window_keeps_activations_from_from_us_to_before_to_us(
+        tmp_path, capsys):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path, "--from-us", "20000", "--to-us", "80000"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "activations tt_task count=3" in out
+    assert "spacing tt_task count=2 min=20000 max=20000 below_19950=0" in out
+    assert "cpu tt_task C3=3\n" in out
+    assert "cpu cbs_task C2=3\n" in out
+    assert "chain tt_task->cbs_task count=3 min=600" in out
+
+
+def test_main_window_includes_the_early_cbs_wake_when_to_us_is_after_it(
+        tmp_path, capsys):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path, "--from-us", "20000",
+                              "--to-us", "100301"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "spacing cbs_task count=4 min=19700 max=20000 below_19950=1" in out
+
+
+def test_main_window_and_discard_use_the_later_lower_bound(tmp_path, capsys):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path, "--discard-s", "0.05",
+                              "--from-us", "20000"])
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "activations tt_task count=3 split=0" in out
+
+
+def test_main_prints_from_us_and_to_us_as_na_without_options(
+        tmp_path, capsys):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    at = lines.index("discard_s=0.00")
+    assert lines[at + 1:at + 3] == ["from_us=n/a", "to_us=n/a"]
+
+
+def test_main_prints_given_from_us_and_to_us_values(tmp_path, capsys):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path, "--from-us", "5", "--to-us", "90000"])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    at = lines.index("discard_s=0.00")
+    assert lines[at + 1:at + 3] == ["from_us=5", "to_us=90000"]
+
+
+@pytest.mark.parametrize("options, message", [
+    (["--from-us", "-1"], "error: --from-us must not be negative"),
+    (["--to-us", "-1"], "error: --to-us must not be negative"),
+    (["--from-us", "5", "--to-us", "5"],
+     "error: --from-us must be below --to-us"),
+    (["--from-us", "6", "--to-us", "5"],
+     "error: --from-us must be below --to-us"),
+])
+def test_main_rejects_bad_window_values_with_exit_2(tmp_path, capsys,
+                                                    options, message):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path, *options])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert message in captured.err
+    assert captured.out == ""
+
+
+def test_main_report_without_window_options_differs_only_by_the_two_new_lines(
+        tmp_path, capsys):
+    path = make_run(tmp_path)
+
+    code = gpdata_stats.main([path])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert code == 0
+    assert lines[0] == f"file={path}"
+    rest = tuple(line for line in lines[1:]
+                 if line not in ("from_us=n/a", "to_us=n/a"))
+    assert rest == OLD_REPORT_OF_MAKE_RUN
+    assert len(lines) == len(OLD_REPORT_OF_MAKE_RUN) + 3

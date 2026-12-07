@@ -16,7 +16,7 @@
 # Usage:
 #   env_report.sh [-r <repo dir>] [-b <build dir>]... [-c <text file>]...
 #                 [-f <file>]... [-p <process name>]... [-v <venv dir>]
-#                 [-o <output file>] [-h]
+#                 [-o <output file>] [-k] [-h]
 #
 #   -r  TIMPANI source tree (default: the tree that contains this script)
 #   -b  build directory; the listed options of its CMakeCache.txt are
@@ -30,6 +30,8 @@
 #   -v  Python virtual environment used for scripts/mock_pullpiri.py
 #   -o  write the report to this new file instead of standard output; an
 #       existing file is not overwritten
+#   -k  skip the kernel clock line: clock_sampler.py is not started (the
+#       case runner passes it for the bundle B cases)
 #   -h  print this help
 #
 # Run it with sudo, and keep the search path of the tools:
@@ -56,6 +58,7 @@ PROCESS_NAMES=(timpani-n timpani-o fcw_consumer mock_radar_producer
                mock_pullpiri.py)
 VENV_DIR=""
 OUTPUT_FILE=""
+SKIP_KERNEL_CLOCK=0
 SYSROOT="${ENV_REPORT_SYSROOT:-}"
 PROC="${SYSROOT}/proc"
 SYS="${SYSROOT}/sys"
@@ -72,15 +75,19 @@ CMAKE_OPTIONS='CMAKE_BUILD_TYPE|CONFIG_TRACE_BPF|CONFIG_TRACE_BPF_EVENT|TIMPANI_
 DMESG_LINE_LIMIT=60
 # Variables of a process that select the libraries and Python modules it uses.
 PROCESS_ENV_NAMES='LD_LIBRARY_PATH|PYTHONPATH|VIRTUAL_ENV'
-# timpani-o 50052 and 50060, Pullpiri fault service 50053, the SOME/IP mock
-# of the example 30490 (UDP).
-LISTEN_PORTS='50052|50053|50060|30490'
+# timpani-o 50052 and 50060, Pullpiri fault service 50053, the fault sink
+# of bundle R (fault_sink.py) 50071, the SOME/IP mock of the example 30490
+# (UDP).
+LISTEN_PORTS='50052|50053|50060|50071|30490'
+# Thermal zones whose temperature is read. Others are listed by type only:
+# reading an ACPI zone runs firmware code.
+THERMAL_READ_TYPES='cpu-thermal|x86_pkg_temp'
 
 usage() {
     sed -n '/^# env_report.sh/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
-while getopts ':r:b:c:f:p:v:o:h' option; do
+while getopts ':r:b:c:f:p:v:o:kh' option; do
     case "${option}" in
         r) REPO_DIR="${OPTARG}" ;;
         b) BUILD_DIRS+=("${OPTARG}") ;;
@@ -97,6 +104,7 @@ while getopts ':r:b:c:f:p:v:o:h' option; do
             ;;
         v) VENV_DIR="${OPTARG}" ;;
         o) OUTPUT_FILE="${OPTARG}" ;;
+        k) SKIP_KERNEL_CLOCK=1 ;;
         h) usage; exit 0 ;;
         :) echo "error: option -${OPTARG} needs a value" >&2; exit 2 ;;
         *) echo "error: unknown option -${OPTARG}" >&2; usage >&2; exit 2 ;;
@@ -317,6 +325,55 @@ report_settings() {
     # that have it (6.18 does, 6.12 does not) and only while a scheduler is
     # attached.
     show_file_lines "sched_ext_events" "${SYS}/kernel/sched_ext/root/events"
+}
+
+# The clocks: the TT timer of timpani-n sleeps on CLOCK_REALTIME, gpdata
+# stamps are CLOCK_MONOTONIC plus an offset, so time synchronisation, the
+# kernel clock state, the CPU frequency and the temperature are recorded.
+# kernel_clock asks this machine's clocks, also under ENV_REPORT_SYSROOT.
+report_time() {
+    section "time"
+    show_cmd "timedatectl" timedatectl show
+    show_cmd "timesync_status" timedatectl timesync-status
+    show_cmd "chronyc_tracking" chronyc -n tracking
+    if [ "${SKIP_KERNEL_CLOCK}" -eq 1 ]; then
+        printf 'kernel_clock: (skipped, -k)\n'
+    else
+        show_cmd "kernel_clock" python3 "${SCRIPT_DIR}/clock_sampler.py" --once
+    fi
+    report_cur_freq
+    report_thermal
+}
+
+report_cur_freq() {
+    local cpu_dir="${SYS}/devices/system/cpu" found=0 path cpu
+    printf 'scaling_cur_freq_khz:\n'
+    for path in "${cpu_dir}"/cpu[0-9]*/cpufreq/scaling_cur_freq; do
+        [ -r "${path}" ] || continue
+        found=1
+        cpu="${path#"${cpu_dir}/"}"
+        printf '  %s %s\n' "${cpu%%/*}" "$(cat "${path}" 2> /dev/null)"
+    done
+    [ "${found}" -eq 1 ] || printf '  (not available)\n'
+}
+
+report_thermal() {
+    local dir="${SYS}/class/thermal" found=0 zone type temp
+    printf 'thermal_zones:\n'
+    for zone in "${dir}"/thermal_zone[0-9]*; do
+        [ -d "${zone}" ] || continue
+        found=1
+        type="$(cat "${zone}/type" 2> /dev/null)"
+        if printf '%s\n' "${type}" | grep -q -x -E "${THERMAL_READ_TYPES}"; then
+            temp="$(cat "${zone}/temp" 2> /dev/null)"
+            temp="${temp:-(not available)}"
+        else
+            temp="(not read)"
+        fi
+        printf '  %s type=%s temp_mc=%s\n' "${zone##*/}" \
+            "${type:-(not available)}" "${temp}"
+    done
+    [ "${found}" -eq 1 ] || printf '  (not available)\n'
 }
 
 # The sched_ext lines of the kernel log: when a BPF scheduler was enabled
@@ -699,6 +756,7 @@ main() {
     report_kernel_config
     report_cpus
     report_settings
+    report_time
     report_kernel_log
     report_cgroups
     report_irqs

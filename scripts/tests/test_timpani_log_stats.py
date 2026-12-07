@@ -12,6 +12,7 @@ Run from the TIMPANI root:
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -268,3 +269,194 @@ def test_bytes_that_are_not_text_do_not_stop_the_tool(tmp_path, capsys):
 
     assert status == stats.EXIT_OK
     assert "shutdown_seen=1\n" in capsys.readouterr().out
+
+
+# ------------------------------------------- DMISS lines (bundle B, C2)
+# The three lines of timpani-n/src/fault_monitor.cpp:91-112, each with the
+# stamp of the case runner ("<unix seconds, 6 decimals> <line>").
+
+WITHIN = ("[FaultMonitor] Dmiss within limit: task_hash=0xabc dmiss=1/2")
+NO_LIMIT = ("[FaultMonitor] Dmiss (no limit configured): task_hash=0xabc "
+            "dmiss=1")
+THRESHOLD = ("[FaultMonitor] Threshold exceeded: workload_hash=0x1 "
+             "task_hash=0xabc dmiss=3 limit=2")
+FAULT_LINE = ("[main] Fault threshold exceeded! Forwarding fault to "
+              "Timpani-O. workload_hash=0x1 task_hash=0xdef dmiss_count=0")
+
+
+def stamped(t: float, line: str) -> str:
+    return f"{t:.6f} {line}"
+
+
+def windowed_report(lines, window):
+    return stats.format_report("run.log", stats.collect(lines),
+                               stats.window_facts(lines, window))
+
+
+def test_no_dmiss_line_counts_zero_for_every_dmiss_key():
+    report = report_of(NORMAL_LOG)
+
+    for key in ("tt_dmiss_within_limit", "tt_dmiss_no_limit",
+                "tt_dmiss_threshold"):
+        assert value_of(report, key) == "0", key
+
+
+def test_one_dmiss_line_of_each_kind_is_counted_in_mixed_order():
+    lines = [stamped(5.0, THRESHOLD), stamped(1.0, WITHIN),
+             stamped(3.0, NO_LIMIT), stamped(2.0, WITHIN)]
+
+    report = report_of(lines)
+
+    assert value_of(report, "tt_dmiss_within_limit") == "2"
+    assert value_of(report, "tt_dmiss_no_limit") == "1"
+    assert value_of(report, "tt_dmiss_threshold") == "1"
+
+
+def test_fault_lines_count_every_forward_line_also_a_torn_one():
+    torn = "[main] Fault threshold exceeded! Forwarding fault to Timpani-O. "
+
+    report = report_of([FAULT_LINE, torn, FAULT_LINE])
+
+    assert value_of(report, "fault_lines") == "3"
+    assert value_of(report, "faults_forwarded") == "2"
+
+
+def test_without_a_window_the_window_keys_are_not_available():
+    lines = [stamped(5.0, WITHIN), stamped(1.0, THRESHOLD)]
+
+    report = report_of(lines)
+
+    assert value_of(report, "tt_dmiss_lines_in_window") == "n/a"
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "n/a"
+
+
+def test_window_counts_dmiss_lines_inside_its_bounds_only():
+    lines = [stamped(9.0, WITHIN), stamped(10.0, NO_LIMIT),
+             stamped(15.0, WITHIN), stamped(20.0, THRESHOLD),
+             stamped(20.5, WITHIN), stamped(12.0, FAULT_LINE)]
+
+    report = windowed_report(lines, (10.0, 20.0))
+
+    assert value_of(report, "tt_dmiss_lines_in_window") == "3"
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "0"
+
+
+def test_window_with_no_dmiss_line_gives_zero_for_both_keys():
+    report = windowed_report([stamped(12.0, FAULT_LINE)], (10.0, 20.0))
+
+    assert value_of(report, "tt_dmiss_lines_in_window") == "0"
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "0"
+
+
+def test_threshold_line_before_the_window_is_reported_separately():
+    lines = [stamped(4.0, WITHIN), stamped(5.0, THRESHOLD),
+             stamped(30.0, THRESHOLD)]
+
+    report = windowed_report(lines, (10.0, 20.0))
+
+    assert value_of(report, "tt_dmiss_lines_in_window") == "0"
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "1"
+
+
+TABLE = "[main] Received table: t1 hyperperiod=20000us partitions=1"
+
+
+def test_threshold_before_the_last_table_is_not_counted_before_window():
+    # Arrange: the last table clears FaultMonitor (main.cpp:814)
+    lines = [stamped(2.0, THRESHOLD), stamped(3.0, TABLE),
+             stamped(5.0, WITHIN)]
+
+    # Act
+    report = windowed_report(lines, (10.0, 20.0))
+
+    # Assert
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "0"
+    assert value_of(report, "tt_dmiss_threshold") == "1"
+
+
+def test_threshold_after_the_last_table_is_counted_before_window():
+    # Arrange
+    lines = [stamped(1.0, TABLE), stamped(2.0, THRESHOLD),
+             stamped(3.0, TABLE), stamped(6.0, THRESHOLD)]
+
+    # Act
+    report = windowed_report(lines, (10.0, 20.0))
+
+    # Assert
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "1"
+
+
+def test_tool_does_not_import_the_runner_modules():
+    # Arrange
+    source = Path(stats.__file__).read_text(encoding="utf-8")
+
+    # Act
+    imports = [line for line in source.splitlines()
+               if line.startswith(("import ", "from "))]
+
+    # Assert: the tool stays usable without r_proc.py next to it
+    assert not any("r_proc" in line for line in imports)
+
+
+def test_unstamped_dmiss_lines_are_ignored_for_the_window_keys():
+    lines = [WITHIN, THRESHOLD, stamped(15.0, NO_LIMIT)]
+
+    report = windowed_report(lines, (10.0, 20.0))
+
+    assert value_of(report, "tt_dmiss_lines_in_window") == "1"
+    assert value_of(report, "tt_dmiss_threshold_before_window") == "0"
+    assert value_of(report, "tt_dmiss_threshold") == "1"
+
+
+def test_main_with_window_prints_the_window_keys(tmp_path, capsys):
+    path = tmp_path / "n.log"
+    path.write_text("\n".join([stamped(5.0, THRESHOLD),
+                               stamped(12.0, WITHIN)]) + "\n")
+
+    status = stats.main([str(path), "--window", "10.000000", "20.000000"])
+
+    out = capsys.readouterr().out
+    assert status == stats.EXIT_OK
+    assert "tt_dmiss_lines_in_window=1\n" in out
+    assert "tt_dmiss_threshold_before_window=1\n" in out
+
+
+@pytest.mark.parametrize("window", [["20", "10"], ["ten", "20"], ["10"],
+                                    ["nan", "20"]])
+def test_main_refuses_a_window_that_is_not_two_ordered_numbers(
+        tmp_path, capsys, window):
+    path = tmp_path / "n.log"
+    path.write_text(WITHIN + "\n")
+
+    status = stats.main([str(path), "--window", *window])
+
+    captured = capsys.readouterr()
+    assert status == stats.EXIT_USAGE
+    assert captured.out == ""
+
+
+# ------------------------------------- registered CBS values (bundle B, C8)
+
+def test_one_cbs_registration_gives_its_budget_and_period():
+    line = NORMAL_LOG[4].replace("period=20000us", "period=18000us")
+
+    report = report_of([line])
+
+    assert value_of(report, "cbs_budget_us_last") == "2000"
+    assert value_of(report, "cbs_period_us_last") == "18000"
+
+
+def test_last_cbs_registration_wins_also_when_it_repeats_an_earlier_one():
+    first = NORMAL_LOG[4]
+    second = first.replace("period=20000us", "period=18000us")
+
+    report = report_of([first, second, first])
+
+    assert value_of(report, "cbs_period_us_last") == "20000"
+
+
+def test_no_cbs_registration_gives_not_available_values():
+    report = report_of(NORMAL_LOG[:4])
+
+    assert value_of(report, "cbs_budget_us_last") == "n/a"
+    assert value_of(report, "cbs_period_us_last") == "n/a"
