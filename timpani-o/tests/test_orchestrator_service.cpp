@@ -423,7 +423,8 @@ TEST_F(OrchestratorServiceTest, NodeStreamLeavesCountZeroWhenNodeDidNotSetIt)
     EXPECT_EQ(forwarded_faults[0].cumulative_dmiss(), 4U);
 }
 
-TEST_F(OrchestratorServiceTest, NodeStreamForwardsValueUnknownToThisBuildAsUnknown)
+TEST_F(OrchestratorServiceTest,
+       NodeStreamForwardsValueUnknownToThisBuildAsUnknown)
 {
     // Arrange: proto3 enums are open, a newer node can send a value this
     // build lacks; an integer cast would pass it on to Pullpiri unchanged.
@@ -480,7 +481,8 @@ TEST(FaultTypeMapTest, MapsValueUnknownToThisBuildToUnknown)
         static_cast<timpani::node::v1::FaultType>(kValueFromNewerNode);
 
     // Act
-    const auto mapped = timpani::orchestrator::map_node_fault_type(unknown_value);
+    const auto mapped =
+        timpani::orchestrator::map_node_fault_type(unknown_value);
 
     // Assert
     EXPECT_EQ(mapped, schedinfo::v1::FaultType::UNKNOWN);
@@ -495,9 +497,10 @@ TEST(FaultTypeMapTest, MapsByNameForEveryValueOfTheNodeEnum)
 
     for (int i = 0; i < node_enum->value_count(); ++i) {
         const auto* node_value = node_enum->value(i);
-        const auto* same_name = pullpiri_enum->FindValueByName(node_value->name());
-        const int expected = same_name ? same_name->number()
-                                       : schedinfo::v1::FaultType::UNKNOWN;
+        const auto* same_name =
+            pullpiri_enum->FindValueByName(node_value->name());
+        const int expected =
+            same_name ? same_name->number() : schedinfo::v1::FaultType::UNKNOWN;
 
         // Act
         const auto mapped = timpani::orchestrator::map_node_fault_type(

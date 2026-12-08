@@ -47,12 +47,9 @@ class FaultServiceClient
     // Check if the client is properly initialized
     bool IsInitialized() const;
 
-    bool NotifyFault(const std::string &workload_id,
-                     const std::string &node_id,
-                     const std::string &task_name,
-                     FaultType fault_type,
-                     uint32_t cumulative_dmiss = 0,
-                     uint32_t count = 0);
+    bool NotifyFault(const std::string& workload_id, const std::string& node_id,
+                     const std::string& task_name, FaultType fault_type,
+                     uint32_t cumulative_dmiss = 0, uint32_t count = 0);
 
   private:
     static constexpr size_t kMaxRetryQueue = 1024;

@@ -138,7 +138,7 @@ void OrchestratorServiceImpl::handle_node_status(const NodeStatus& status, Conne
 }
 
 void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, ConnectedNode& node) {
-    std::cerr << "[Orchestrator] Fault from " << node.node_id 
+    std::cerr << "[Orchestrator] Fault from " << node.node_id
               << " task=" << fault.task_id() << " type=" << fault.fault_type()
               << " count=" << fault.count()
               << " dmiss_count=" << fault.dmiss_count()
@@ -153,7 +153,7 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
     if (task_id.empty()) {
         task_id = std::to_string(fault.task_id_hash());
     }
-    
+
     const schedinfo::v1::FaultType proto_fault_type =
         map_node_fault_type(fault.fault_type());
 
@@ -174,10 +174,10 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
                        dropped.task_id, " (node=", dropped.node_id,
                        "), which will not be forwarded to Pullpiri");
         }
-        fault_queue_.push_back(PendingFault{
-            std::move(workload_id), node.node_id, std::move(task_id),
-            static_cast<int>(proto_fault_type), fault.dmiss_count(),
-            fault.count()});
+        fault_queue_.push_back(
+            PendingFault{std::move(workload_id), node.node_id,
+                         std::move(task_id), static_cast<int>(proto_fault_type),
+                         fault.dmiss_count(), fault.count()});
     }
     fault_queue_cv_.notify_one();
 }

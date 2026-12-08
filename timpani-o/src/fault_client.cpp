@@ -43,12 +43,11 @@ bool FaultServiceClient::IsInitialized() const
     return initialized_;
 }
 
-bool FaultServiceClient::NotifyFault(const std::string &workload_id,
-                                     const std::string &node_id,
-                                     const std::string &task_name,
+bool FaultServiceClient::NotifyFault(const std::string& workload_id,
+                                     const std::string& node_id,
+                                     const std::string& task_name,
                                      FaultType fault_type,
-                                     uint32_t cumulative_dmiss,
-                                     uint32_t count)
+                                     uint32_t cumulative_dmiss, uint32_t count)
 {
     std::lock_guard<std::mutex> lock(mutex_);
 
