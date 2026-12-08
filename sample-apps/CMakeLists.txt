@@ -57,6 +57,18 @@ install(TARGETS
 add_library(ttsched SHARED src/libttsched.c)
 target_include_directories(ttsched PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+# Event (L2) connection library, feature 008: own object /timpani_evt.
+# timpani_evt.h is its public header; timpani_evt_shm*.h stay internal.
+add_library(timpani_evt SHARED src/libtimpani_evt.c)
+target_include_directories(timpani_evt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(timpani_evt PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    PUBLIC_HEADER src/timpani_evt.h
+)
+target_compile_options(timpani_evt PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(timpani_evt PRIVATE pthread)
+
 add_executable(sample_apps src/sample_apps.c)
 target_include_directories(sample_apps
 			PUBLIC ${CMAKE_SOURCE_DIR}/src
@@ -68,3 +80,9 @@ target_compile_options(sample_apps
 target_link_libraries(sample_apps PUBLIC m ttsched)
 
 add_executable(cbstask src/cbstask.c)
+
+# Event (L2) test app for target verification, feature 008 P1.
+add_executable(evttask src/evttask.c)
+set_target_properties(evttask PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(evttask PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(evttask PRIVATE timpani_evt pthread)

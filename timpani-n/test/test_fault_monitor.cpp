@@ -390,6 +390,26 @@ TEST_F(FaultMonitorTest, ClearStateResetsCountersLimitsAndReportedFlag)
     EXPECT_EQ(cb_count.load(), 2);
 }
 
+TEST(FaultReportCountTest, BudgetExceedReportCoversOneThrottleEpisode)
+{
+    EXPECT_EQ(fault_report_count(FAULT_BUDGET_EXCEED), 1u);
+}
+
+TEST(FaultReportCountTest, TtDmissReportLeavesCountUnset)
+{
+    EXPECT_EQ(fault_report_count(FAULT_DMISS), 0u);
+}
+
+TEST(FaultReportCountTest, FaultTypesWithoutCountRuleLeaveCountUnset)
+{
+    constexpr uint8_t kUndefinedFaultType = 0xff;
+
+    EXPECT_EQ(fault_report_count(FAULT_MIT_VIOLATION), 0u);
+    EXPECT_EQ(fault_report_count(FAULT_WAKEUP_LATENCY_EXCEED), 0u);
+    EXPECT_EQ(fault_report_count(FAULT_WATCHDOG), 0u);
+    EXPECT_EQ(fault_report_count(kUndefinedFaultType), 0u);
+}
+
 }  // namespace
 }  // namespace node
 }  // namespace timpani
