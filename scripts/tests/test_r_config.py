@@ -131,13 +131,13 @@ def test_paths_for_puts_everything_under_home_t26s2():
 
 
 def test_run_name_matches_readme_format():
-    assert r_config.run_name("b1", "R1-a", 1) == "b1_1678138_R1-a_1"
+    assert r_config.run_name("b1", "R1-a", 1) == "b1_581bb2e_R1-a_1"
 
 
 def test_code_commit_is_the_bundle_c_commit():
     # feat/53-l2-cpu-queues (bundle C); the short form is its prefix.
-    assert r_config.CODE_COMMIT == "1678138d15a4a0bd9ac86b570952cec6f7e77fbc"
-    assert r_config.CODE_COMMIT7 == "1678138"
+    assert r_config.CODE_COMMIT == "581bb2eb529d9c255480fcfbd1347b4d43ce6ac9"
+    assert r_config.CODE_COMMIT7 == "581bb2e"
     assert r_config.CODE_COMMIT.startswith(r_config.CODE_COMMIT7)
 
 

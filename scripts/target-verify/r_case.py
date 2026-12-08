@@ -18,7 +18,7 @@ Usage (as the user who owns $HOME/t26s2, through sudo):
         $HOME/t26s2/tools/scripts/target-verify/r_case.py \\
         --device <a|b1|b2> --case <case> --rep <n>
 
-Files: the run directory $HOME/t26s2/out/r/<device>_1678138_<case>_<rep>
+Files: the run directory $HOME/t26s2/out/r/<device>_581bb2e_<case>_<rep>
 (runner.md 6.9); result.txt ends with result=<word>.
 
 Exit status:

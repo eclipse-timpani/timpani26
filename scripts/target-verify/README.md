@@ -617,7 +617,7 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at 1678138d15a4a0bd9ac86b570952cec6f7e77fbc
+  src/              sources: a git clone (.git is a directory), detached at 581bb2eb529d9c255480fcfbd1347b4d43ce6ac9
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
@@ -697,7 +697,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_1678138_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_581bb2e_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -788,7 +788,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_1678138_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_581bb2e_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -921,7 +921,7 @@ process of TIMPANI was used, so the first run on a target is `B-smoke`.
 
 ## 10. Series E: Event core (feature 008 P1)
 
-`r_series.py --series E` runs five cases of the Event core of code `1678138`. In place of the FCW
+`r_series.py --series E` runs five cases of the Event core of code `581bb2e`. In place of the FCW
 consumer each case starts `build/sa/evttask --name cbs_task ...` (sample-apps), whose worker thread
 `cbs_task` runs one Job per Event that its thread `evt_poster` posts. The TT producer runs as in
 `B-lone-on`. Build `n-on-norm`, layout `L-C`, one run per case, window 30 s.

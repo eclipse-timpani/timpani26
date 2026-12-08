@@ -246,7 +246,7 @@ def test_refuses_when_run_directory_exists(world):
     refusal = only(world)
 
     assert refusal.message == (
-        "the run directory $HOME/t26s2/out/r/a_1678138_R2-b_1 exists")
+        "the run directory $HOME/t26s2/out/r/a_581bb2e_R2-b_1 exists")
 
 
 def test_refuses_when_sched_ext_is_enabled(world):
