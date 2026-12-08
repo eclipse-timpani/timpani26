@@ -342,7 +342,9 @@ TEST(DeadlineScanTest, ScanRacingWithEndCountsOneMissPerJob)
         const uint64_t added = Ld(sl->cnt.missed) - before;
         ASSERT_EQ(timpani_evt_w_state(w), TIMPANI_EVT_ST_COMPLETED);
         ASSERT_EQ(added, timpani_evt_w_missed(w) ? 1u : 0u) << round;
-        if (round & 1) ASSERT_EQ(added, 1u) << round;
+        if (round & 1) {
+            ASSERT_EQ(added, 1u) << round;
+        }
         flags += added;
     }
     monitor.Join();
