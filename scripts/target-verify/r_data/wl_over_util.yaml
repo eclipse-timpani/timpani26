@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+# P1 order, p_reject.py steps 2 and 4: runtime/period = 17000/18000 = 0.94,
+# clearly above the room of one CPU for L2 (global_scheduler.h U_BOUND 0.80 -
+# U_OVERHEAD 0.02 = 0.78); deadline = period, so not PARAM_INVALID:
+# UTIL_EXCEEDED. Step 4 sends it as an update of the accepted workload_id.
+
+workloads:
+  - workload_id: verify_wl_cbs
+    temporal_class: TEMPORAL_SPORADIC
+    tasks:
+      - name: cbs_task
+        priority: 18
+        policy: FIFO
+        cpu_affinity: 0x1
+        period: 18000
+        runtime: 17000
+        deadline: 18000
+        release_time: 0
+        max_dmiss: 2
+        node_id: t26s2
