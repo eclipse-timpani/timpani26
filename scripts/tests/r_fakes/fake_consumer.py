@@ -5,7 +5,9 @@
 :66, vsomeip.hpp:168), the readiness lines of vsomeip.hpp:167 and
 libtimpani_rt.cpp:157-158, a UDP row for 30490.
 Modes: consumer_wrong_threads, consumer_bind_fails, consumer_rx_on_tt,
-consumer_dies_in_window."""
+consumer_dies_in_window, new_tree (the P1 sample: the helper thread
+fcw_log, the Event source line in place of the libtimpani_rt line, no
+/dev/shm/timpani_rt)."""
 import os
 import sys
 
@@ -24,8 +26,13 @@ def main():
                (pid * 10 + 1, "fcw_consumer", rx_cpus)]
     if not fk.has("consumer_wrong_threads"):
         threads.append((pid * 10 + 2, "cbs_task", allowed))
-    lines = [("[libtimpani_rt] timpani_rt_init: Library initialized "
-              "successfully. (/timpani_rt SHM: connected)", None)]
+    if fk.has("new_tree"):
+        threads.append((pid * 10 + 3, "fcw_log", allowed))
+        lines = [("[fcw] Event source opened: cbs_task (libtimpani_evt)",
+                  None)]
+    else:
+        lines = [("[libtimpani_rt] timpani_rt_init: Library initialized "
+                  "successfully. (/timpani_rt SHM: connected)", None)]
     if fk.has("consumer_bind_fails"):
         lines.append(("[vsomeip-mock] Bind failed on port 30490. Starting "
                       "in client-only mode.", sys.stderr))
@@ -33,7 +40,8 @@ def main():
         lines.append(("[vsomeip-mock] Listening for SOME/IP packets on "
                       "port 30490", None))
         fk.add_net_row("udp", 30490, "07")
-    fake_apps.create_shm("timpani_rt")
+    if not fk.has("new_tree"):
+        fake_apps.create_shm("timpani_rt")
     dies = DIES_AFTER_S if fk.has("consumer_dies_in_window") else None
     fake_apps.run(threads, lines, "[fcw]", dies)
 

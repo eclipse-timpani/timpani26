@@ -64,8 +64,9 @@ def main():
         if not state["injected"] and (shared / "injected").exists():
             state["injected"] = True
             ids = (shared / "injected").read_text().split()
-            fk.say(f"  TT workload 'fcw_producer_tt' → CPU {cpus[0]} "
-                   "(util 0.10)")
+            if "fcw_producer_tt" in ids:
+                fk.say(f"  TT workload 'fcw_producer_tt' → CPU {cpus[0]} "
+                       "(util 0.10)")
             if "verify_wl_cbs" in ids:
                 fk.say(f"  CBS task 'cbs_task' → CPU {cpus[-1]} "
                        "(util 0.10)")

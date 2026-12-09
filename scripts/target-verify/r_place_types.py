@@ -15,10 +15,12 @@ ROLE_CBS = "cbs_task"
 ROLE_PRODUCER_MAIN = "producer_main"
 ROLE_CONSUMER_MAIN = "consumer_main"
 ROLE_CONSUMER_RX = "consumer_rx"
+ROLE_PRODUCER_TX = "producer_tx"          # helper radar_tx (P1 sample)
+ROLE_CONSUMER_LOG = "consumer_log"        # helper fcw_log (P1 sample)
 ROLE_TIMPANI_N = "timpani_n"
 ROLE_FOREIGN = "foreign"
 ROLES = (ROLE_TT, ROLE_CBS, ROLE_PRODUCER_MAIN, ROLE_CONSUMER_MAIN,
-         ROLE_CONSUMER_RX)
+         ROLE_CONSUMER_RX, ROLE_PRODUCER_TX, ROLE_CONSUMER_LOG)
 TASK_ROLES = (ROLE_TT, ROLE_CBS)
 PRODUCER_ROLES = (ROLE_TT, ROLE_PRODUCER_MAIN)
 CONSUMER_ROLES = (ROLE_CBS, ROLE_CONSUMER_MAIN, ROLE_CONSUMER_RX)

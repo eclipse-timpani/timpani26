@@ -33,13 +33,15 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 NA = "n/a"
 TOOL_NAME = "evt_stats"
-TOOL_VERSION = "2"
+TOOL_VERSION = "3"
 US_PER_S = lp.US_PER_S
 US_PER_MS = 1000
 KIND_DMISS = "DMISS"
 KIND_MIT = "MIT_VIOLATION"
 O_TYPE_DMISS = 1                 # node_control.proto FaultType
+O_TYPE_BUDGET = 2
 O_TYPE_MIT = 4
+KIND_BUDGET = "BUDGET_EXCEED"
 SINK_TYPE_VALUES = {"UNKNOWN": 0, "DMISS": 1, "BUDGET_EXCEED": 2,
                     "WATCHDOG": 3, "MIT_VIOLATION": 4}
 
@@ -151,8 +153,12 @@ def _count(lines: Sequence[Line], test) -> str:
 # ------------------------------------------------------------ timpani-o
 
 def o_pairs(lines: Sequence[Line], task: str) -> Pairs:
+    """The L2 reports of the task. A BUDGET_EXCEED is a BPF fault, not an
+    L2 report; the P1 tree names its task too, so it is left out by type
+    (older trees sent it without the name)."""
     faults = [f for f in (lp.o_fault(line.text) for line in lines)
-              if f is not None and f.task == task]
+              if f is not None and f.task == task
+              and f.type_value != O_TYPE_BUDGET]
     dmiss = [f for f in faults if f.type_value == O_TYPE_DMISS]
     mit = [f for f in faults if f.type_value == O_TYPE_MIT]
     first = dmiss[0] if dmiss else None
@@ -184,7 +190,8 @@ def _type_mismatch(fault: lp.SinkFault) -> bool:
 def sink_pairs(text: Optional[str], task: str) -> Pairs:
     faults = [f for f in (lp.sink_fault(line) for line in
                           (text or "").splitlines()) if f is not None]
-    ours = [f for f in faults if f.task == task]
+    ours = [f for f in faults if f.task == task
+            and f.type_name != KIND_BUDGET]     # a BPF fault, see o_pairs
     dmiss = [f for f in ours if f.type_name == KIND_DMISS]
     mit = [f for f in ours if f.type_name == KIND_MIT]
     return (("sink_faults_all", str(len(faults))),

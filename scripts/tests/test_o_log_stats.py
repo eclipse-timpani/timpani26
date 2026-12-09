@@ -47,7 +47,7 @@ EXAMPLE_LOG = f"""\
 
 EXPECTED_REPORT = """\
 tool=o_log_stats
-tool_version=2
+tool_version=3
 o_file=o.log
 o_lines_total=13
 o_unstamped_lines=1
@@ -68,6 +68,11 @@ o_push_ok=1
 o_push_failed=0
 o_workloads_scheduled=2
 o_workloads_rejected=0
+o_reject_param_invalid=0
+o_reject_util_exceeded=0
+o_reject_no_cpu=0
+o_reject_non_harmonic=0
+o_reject_other=0
 o_faults_received=1
 o_faults_received_type_0=0
 o_faults_received_type_1=0
@@ -96,6 +101,14 @@ o_no_cpu_config_warn=0
 o_node_config_failed=0
 o_node_config_missing=0
 o_recovery_commands=0
+o_fault_identity_lines=1
+o_fault_identity_ok=0
+o_fault_type_1_tasks=none
+o_fault_type_1_node_time_ns_last=n/a
+o_fault_type_2_tasks=cbs_task
+o_fault_type_2_node_time_ns_last=n/a
+o_fault_type_4_tasks=none
+o_fault_type_4_node_time_ns_last=n/a
 """
 
 

@@ -34,6 +34,8 @@ cannot be compared or reproduced. The rules below remove those gaps:
 | `r_series.py` | Runner: the four bundle B runs (or with `--series E` the five series E runs, section 10) of one device in a fixed order, with the stop rules | **Yes**, through `r_case.py` |
 | `r_summary.py` | Runner: one row per run with the checks | No |
 | `evt_stats.py` | Series E: reads the evttask summary line, the Event lines of timpani-n and timpani-o, the fault sink record and the slot counters of one run (`evt_log_parse.py`, `evt_slot.py` are its modules) | No |
+| `p_reject.py` | P1: starts timpani-o and sends the reject workloads one after the other; one line per file with the sender status and the reason code (section 12) | **Yes**: it starts timpani-o. Use it only where a request says so |
+| `p_rt_syscalls.py` | P1: counts write, sendto, socket and close of `tt_task` and `cbs_task` with strace for 10 s (section 12) | **Yes**: strace attaches to the two threads. Use it only where a request says so |
 
 The tools need `bash`, the usual Linux tools (`ps`, `ss`, `find`, `awk`, `git`, `dmesg`) and
 Python 3.9 or later. `recovery_stop.py` and `fault_sink.py` also need the Python environment of
@@ -1113,3 +1115,108 @@ Limits of the trace:
   only be inferred.
 - The producer stamp is the time the frame line was printed, a little after the wake-up. The
   excerpt margins (1.5 s) are much larger than that.
+
+## 12. P1 order: new tree, new checks, new cases
+
+Feature 008 stage P1 (basic operation of the event-driven function). The same tools read the old
+trees (develop_1.0, `581bb2e`) and the P1 tree.
+
+**Both trees.**
+
+- Readiness: the producer is ready on `timpani_rt_init: Library initialized successfully.` (both
+  trees print it; the old one adds `(/timpani_rt SHM: connected)`) and the ttsched line. The
+  consumer is ready on the listening line and on `/timpani_rt SHM: connected` (old) or
+  `[fcw] Event source opened: cbs_task` (new).
+- Thread sets: the helper threads `radar_tx` (producer) and `fcw_log` (consumer) may be there.
+  They get the roles `producer_tx` and `consumer_log` and must have the CPUs of the other
+  unregistered threads of the layout (section 9.2). Without them (old tree) nothing changes.
+- `o_log_stats.py` (version 3): the fault line may end with ` node_time_ns=<n>`. A reject is
+  counted in `o_workloads_rejected` for the old line and for
+  `Workload rejected: reason=<CODE> workload=<id> node=<node> task=<task> detail=<text>`; the new
+  line is also counted per code: `o_reject_param_invalid`, `o_reject_util_exceeded`,
+  `o_reject_no_cpu`, `o_reject_non_harmonic`, `o_reject_other`. `evt_log_parse.py` reads both
+  fault lines.
+- `evt_stats.py` (version 3): the P1 tree names the task of a BUDGET_EXCEED too. It is a BPF
+  fault, not an Event report, so the `o_l2_*` and `sink_l2_*` keys leave it out by type, as the
+  old trees did by its missing name.
+- Tree kind: at the stop path (all logs complete), `result.txt` gets `tree_kind=new` (a line of the P1
+  sample: the Event source line or the producer header `hand-over to radar_tx`), `old` (the
+  `/timpani_rt SHM: connected` line) or `unknown` (no FCW application, as in `E-l2only`). The
+  summary treats a missing key and `unknown` as old, except for `check_fault_identity` below.
+
+**Checks whose meaning changes with the P1 sample.** On a new tree they are `record`, and the row
+has `reason_<check>=<why>`:
+
+| Check | Cases | Why |
+|:--|:--|:--|
+| `check_sink_faults` | every B case | the sink also gets the Event reports (DMISS, MIT_VIOLATION) of `cbs_task`, which `faults_forwarded` (BPF faults) does not count |
+| `check_processed_skipped` | `R2-b` | with the Event queue of 8 an overrun case rejects posts, so skipped frames are expected |
+
+**New check** `check_fault_identity` (`B-share`, `B-lone-on`, every E case): pass when every
+BUDGET_EXCEED, DMISS and MIT_VIOLATION line of timpani-o names the task (not a number) and has
+`node_time_ns` above 0 (O `o_fault_identity_ok` = `o_fault_identity_lines`). Every task of these
+cases is bound. `record` on an old tree, and when there is no such line. With `tree_kind=unknown`
+(`E-l2only`) it is judged when a judged line has a node time (only the P1 timpani-o prints it).
+A hash line after the STOP of `E-stop` (task unbound) fails the check: read it by hand. Recorded per type 1, 2
+and 4: `o_fault_type_<t>_tasks` and `o_fault_type_<t>_node_time_ns_last`.
+
+**New cases.** They are not in the run order of a series, so series B, E and S run as before on
+the old trees. Run each with `r_case.py` (section 9.5), then the summary of its series lists it:
+
+```bash
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <d> --case E-l2only --rep 1
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <d> --case B-late --rep 1
+python3 $HOME/t26s2/tools/scripts/target-verify/r_summary.py --device <d> --series E
+python3 $HOME/t26s2/tools/scripts/target-verify/r_summary.py --device <d> --series B
+```
+
+| Case | Like | Difference | Checks |
+|:--|:--|:--|:--|
+| `E-l2only` | `E-norm` | workload `r_data/wl_l2only.yaml` (`cbs_task` only: period 18000, runtime 2000, deadline 5000, `max_dmiss` 2); no producer, no TT task | those of `E-norm`; `check_tt_last_cpu` is `record` (no TT task) |
+| `B-late` | `B-norm-on` | the applications start 5 s after the table was applied (`Limits.late_app_delay_s`) | the normal checks, `check_late_binding`, `check_late_table_applied` |
+
+`B-late` start order: fault sink, timpani-o, `scx_watch.py`, timpani-n, `mock_pullpiri.py`; then
+`table_first` waits for `TableApplied ... success=1` at timpani-o and
+`[main] Table applied with unresolved task(s): ` at timpani-n; 5 s later consumer, producer,
+placement and S0; then `late_binding` waits (10 s) for
+`[main] Late binding done: unresolved=-` after the start of the last application, with the
+registration lines. That line is T0 (no second TableApplied comes). Keys: `late_table_applied_ok`,
+`late_table_applied_unix`, `late_unresolved_lines`, `late_found_lines`, `late_done_unix`,
+`late_done_after_app_s`, `late_order_ok`. `check_late_binding` passes when there is one
+unresolved line, at least one `[main] Late binding: found ` line, the order is unresolved, found,
+done, and the done line came 0 to 3 s after the start of the last application.
+`check_late_table_applied` passes on `late_table_applied_ok=1`. On an old tree timpani-n fails
+the apply of a table without its tasks, so `B-late` ends at `table_first` (`setup_failed`).
+
+**`p_reject.py`** (not a runner case; nothing else of TIMPANI may run):
+
+```bash
+python3 $HOME/t26s2/tools/scripts/target-verify/p_reject.py --device <d> --out-dir $HOME/t26s2/out/p_reject_<d>
+```
+
+It starts timpani-o with the node file of the device and sends, with `mock_pullpiri.py`:
+`wl_bad_deadline.yaml` (deadline 20000 above period 18000: `PARAM_INVALID`), `wl_over_util.yaml`
+(runtime 17000, period and deadline 18000: 0.94, above the 0.78 an L2 task may use on one CPU:
+`UTIL_EXCEEDED`), `wl_l2only.yaml` (accepted), `wl_over_util.yaml` again as an update of the
+accepted workload (`UTIL_EXCEEDED`), and `wl_kept_probe.yaml` (`cbs_task` under another
+workload_id: `PARAM_INVALID` because the name is still stored). One line per file:
+`step= file= workload= mock_exit= reason= expected= result=`. Then `kept` (the probe was refused
+with `task name already used by workload 'verify_wl_cbs'`: the accepted workload is still
+stored), `not_kept` (the probe was accepted) or `kept_unknown`, and
+`p_reject_done steps= pass= fail= kept= o_log=`. No request reads the stored state of timpani-o,
+so the probe is the only way to see it from outside. Exit 0 all as expected and kept, 1
+otherwise, 2 usage (the out directory exists), 3 timpani-o did not start or a file is missing.
+It stops timpani-o (SIGTERM, then SIGKILL) and writes only into the out directory.
+
+**`p_rt_syscalls.py`** (during a run whose applications are up; not a timing run):
+
+```bash
+sudo python3 $HOME/t26s2/tools/scripts/target-verify/p_rt_syscalls.py --producer-pid <pid> --consumer-pid <pid>
+```
+
+It finds `tt_task` in the producer and `cbs_task` in the consumer, runs
+`strace -c -e trace=write,sendto,socket,close -p <tid>` on each thread alone for 10 s, and prints
+`thread= pid= tid= write= sendto= socket= close= result=pass|fail|error`. pass means all four
+are 0. Exit 0 both pass, 1 a count is not 0, 2 usage, thread not found or strace wrote no table,
+3 strace is not installed (install it, for example `sudo apt install strace`). strace's own
+error text (for example no permission to attach) is shown on the terminal; report it.

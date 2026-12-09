@@ -25,13 +25,15 @@ timpani-o and the sink, slot counters).
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Callable, List, Sequence, Tuple
 
 import r_summary_e_rules as rules
+from r_config import L2ONLY_CASE
 from r_summary_b import (ENQ_LAST_RECORD_CHECKS, ENQ_LAST_RECORD_DEVICES,
                          b_common_checks)
 from r_summary_core import NA, RECORD, Check, Run, device_of, value
-from r_summary_e_base import (FULL, MISS, active_seconds, evt_args,
+from r_summary_e_base import (FULL, MISS, NORM, active_seconds, evt_args,
                               to_int)
 from r_summary_e_faults import fault_checks
 from r_summary_e_jobs import common_e_checks
@@ -58,7 +60,10 @@ def records_on_device(run: Run, checks: Sequence[Check]) -> List[Check]:
 
 def e_checks(run: Run, common: Sequence[Check]) -> Tuple[Check, ...]:
     """The common checks without the B sink check (fault_checks has the
-    series E one), the B-common ones, then the series E checks."""
+    series E one), the B-common ones, then the series E checks. E-l2only
+    has the options of E-norm and is judged as E-norm."""
+    if run.case == L2ONLY_CASE:
+        run = dataclasses.replace(run, case=NORM)
     base = [c for c in common if c.name != SINK_CHECK]
     return tuple(records_on_device(
         run, base + b_common_checks(run) + common_e_checks(run) +

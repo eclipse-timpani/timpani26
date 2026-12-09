@@ -15,9 +15,16 @@ With mode evt_object it also creates /dev/shm/timpani_evt with the slot
 of cbs_task (layout of sample-apps/src/timpani_evt_shm.h), prints the
 activation line of main.cpp:1201-1202 and removes the object on exit,
 as the real one does (evt_runtime.cpp EvtRuntime::stop).
+A table of the CBS workload alone (wl_l2only.yaml) registers cbs_task
+only. With mode late_binding (P1 tree) a table whose tasks do not exist
+yet is applied with the lines of main.cpp apply_table_from_o
+("Table applied with unresolved task(s): "), and each tick binds the
+tasks that appeared ("Late binding: found ", the registration lines,
+"Late binding done: unresolved=<names or ->"), with no second
+TableApplied, as run_late_binding_scan does.
 Modes: n_ignores_sigint, n_ignores_sigterm, n_no_enable, n_bpf_fails,
 task_not_found, two_tables, n_no_gpdata_file, n_exits_on_recovery,
-evt_object.
+evt_object, late_binding.
 """
 import os
 import signal
@@ -41,6 +48,9 @@ EVT_SLOT = 3
 # arrivals, accepted, overflow, revoked, started, completed, discarded,
 # cancelled, abandoned, missed, mit_viol: the counts of the fake evttask.
 EVT_COUNTS = (10, 10, 0, 0, 10, 10, 0, 0, 0, 0, 0)
+TT_ID, CBS_ID = "fcw_producer_tt", "verify_wl_cbs"
+NOT_FOUND = {"tt_task": "[main] Task not found in /proc: tt_task",
+             "cbs_task": "[main] CBS task not found in /proc: cbs_task"}
 
 
 def evt_path():
@@ -81,29 +91,70 @@ def table_cbs_cpu():
     return path.read_text().strip()
 
 
-def register(ids):
-    tt = fk.find_tid("tt_task")
-    cbs = fk.find_tid("cbs_task") if "verify_wl_cbs" in ids else None
-    if tt is None or fk.has("task_not_found"):
-        fk.say("[main] Task not found in /proc: tt_task", sys.stderr)
-        return
+def say_tt(tt):
     fk.say(f"[main] Registered task in BPF: tt_task tid={tt[1]} type=TT "
            "hash=0x1")
     fk.set_policy(tt[0], tt[1], 7)
-    if fk.has("two_tables") and cbs is not None:
+
+
+def say_cbs(cbs):
+    cpu = table_cbs_cpu()
+    fk.say(f"[main] Registered CBS task in BPF: cbs_task tid={cbs[1]} "
+           f"cpu={cpu} budget=2000us period=18000us hash=0x2")
+    fk.set_policy(cbs[0], cbs[1], 7)
+    if fk.has("evt_object"):
+        fk.say("[main] Activated L2 Event source cbs_task")
+
+
+def register(ids):
+    with_tt = TT_ID in ids
+    tt = fk.find_tid("tt_task") if with_tt else None
+    cbs = fk.find_tid("cbs_task") if CBS_ID in ids else None
+    if with_tt and (tt is None or fk.has("task_not_found")):
+        fk.say(NOT_FOUND["tt_task"], sys.stderr)
+        return
+    if tt is not None:
+        say_tt(tt)
+    if fk.has("two_tables") and tt is not None and cbs is not None:
         (fk.shared() / "applied_1").write_text("")
         time.sleep(0.3)
         fk.say(f"[main] Registered task in BPF: tt_task tid={tt[1]} "
                "type=TT hash=0x1")
     if cbs is not None:
-        cpu = table_cbs_cpu()
-        fk.say(f"[main] Registered CBS task in BPF: cbs_task tid={cbs[1]} "
-               f"cpu={cpu} budget=2000us period=18000us hash=0x2")
-        fk.set_policy(cbs[0], cbs[1], 7)
-        if fk.has("evt_object"):
-            fk.say("[main] Activated L2 Event source cbs_task")
+        say_cbs(cbs)
     name = "applied_2" if fk.has("two_tables") and cbs else "applied_1"
     (fk.shared() / name).write_text("")
+
+
+def wanted(ids):
+    return [name for name, wid in (("cbs_task", CBS_ID), ("tt_task", TT_ID))
+            if wid in ids]
+
+
+def apply_late(ids, state):
+    """A table before its tasks: unresolved names, TableApplied success."""
+    names = [name for name in wanted(ids) if fk.find_tid(name) is None]
+    for name in names:
+        fk.say(NOT_FOUND[name], sys.stderr)
+    fk.say("[main] Table applied with unresolved task(s): " + ",".join(names))
+    state["ids"], state["unresolved"] = ids, names
+    (fk.shared() / "applied_1").write_text("")
+
+
+def late_scan(state):
+    found = [n for n in state.get("unresolved", ()) if fk.find_tid(n)]
+    if not found:
+        return
+    fk.say(f"[main] Late binding: found {','.join(found)}; applying the "
+           "stored table again")
+    present = {n: fk.find_tid(n) for n in wanted(state["ids"])}
+    if present.get("tt_task"):
+        say_tt(present["tt_task"])
+    if present.get("cbs_task"):
+        say_cbs(present["cbs_task"])
+    state["unresolved"] = [n for n, tid in present.items() if tid is None]
+    fk.say("[main] Late binding done: unresolved=" +
+           (",".join(state["unresolved"]) or "-"))
 
 
 def main():
@@ -133,13 +184,19 @@ def main():
     if fk.has("evt_object"):
         write_evt_object()
     (fk.shared() / "n_connected").write_text("")
+    state = {}
     if fk.wait_file(fk.shared() / "injected", 60):
-        register((fk.shared() / "injected").read_text().split())
+        ids = (fk.shared() / "injected").read_text().split()
+        if fk.has("late_binding"):
+            apply_late(ids, state)
+        else:
+            register(ids)
 
     def tick():
         if fk.has("n_exits_on_recovery") and \
                 (fk.shared() / "recovery").exists():
             detach_and_exit(0)
+        late_scan(state)
 
     fk.sleep_forever(tick)
 

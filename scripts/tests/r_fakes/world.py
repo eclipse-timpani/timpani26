@@ -49,7 +49,8 @@ TEST_LIMITS = r_config.Limits(
     table_ready_s=3.0, settle_s=0.3, s2_offset_s=0.6, poll_s=0.05,
     n_sigint_s=1.0, n_sigterm_s=1.0, kill_wait_s=3.0, detach_wait_s=2.0,
     app_sigint_s=1.0, app_sigterm_s=1.0, sigterm_s=1.0, tool_s=10.0,
-    stats_tool_s=20.0, recovery_s=5.0, reader_join_s=2.0)
+    stats_tool_s=20.0, recovery_s=5.0, reader_join_s=2.0,
+    late_app_delay_s=0.3, late_bind_wait_s=3.0)
 SUDO_IDS = (4242, 4343)
 STAT_PROCESSOR_INDEX = 39 - 3     # field 39 (proc(5)), fields start at 3
 NET_HEADER = ("  sl  local_address rem_address   st tx_queue rx_queue tr "

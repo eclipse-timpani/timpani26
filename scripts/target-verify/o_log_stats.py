@@ -16,7 +16,12 @@ Parsed lines (timpani-o/src):
     orchestrator_service.cpp:95, 123       "[Orchestrator] Node (dis)connected: "
     orchestrator_service.cpp:194-195       "[Orchestrator] TableApplied from ..."
     orchestrator_service.cpp:140-143       "[Orchestrator] Fault from ..."
-                                           (1678138: 141-145, with count=)
+                                           (1678138: 141-145, with count=;
+                                           P1 tree: " node_time_ns=<n>"
+                                           at the end)
+    schedinfo_service.cpp (P1 tree)        "Workload rejected: reason=<CODE>
+                                           workload=<id> node=<n> task=<t>
+                                           detail=<text>"
     main.cpp:355-356                       "push_full_table(\"<n>\") => OK"
     fault_client.cpp:67-125                notify, retry queue lines
     and the other fixed lines in RULES below (file:line next to each).
@@ -45,7 +50,7 @@ EXIT_USAGE = 2
 
 NA = "n/a"
 TOOL_NAME = "o_log_stats"
-TOOL_VERSION = "2"
+TOOL_VERSION = "3"
 
 # Placement lines; "\S+" accepts the arrow U+2192 and its replacement form.
 TT_TRIGGER_RE = re.compile(r"TT workload '[^']*' \S+ CPU")
@@ -61,10 +66,25 @@ TABLE_APPLIED_RE = re.compile(
     r"\[Orchestrator\] TableApplied from (\S+) table=(\S*) success=([01])$")
 PUSH_TRIGGER_RE = re.compile(r'push_full_table\(".*"\) => ')
 PUSH_RE = re.compile(r'push_full_table\("([^"]*)"\) => (OK|FAILED)$')
-# count= is printed from 1678138 on (orchestrator_service.cpp:143).
+# count= is printed from 1678138 on (orchestrator_service.cpp:143), the
+# node time (FaultInfo.timestamp_ns) from the P1 tree on.
 FAULT_FROM_RE = re.compile(
     r"\[Orchestrator\] Fault from (\S+) task=(\S*) type=(\d+) "
-    r"(?:count=\d+ )?dmiss_count=(\d+) current_limit=(\d+)$")
+    r"(?:count=\d+ )?dmiss_count=(\d+) current_limit=(\d+)"
+    r"(?: node_time_ns=(\d+))?$")
+# The reason codes of LLD-008 3.1 (global_scheduler.h
+# infeasible_reason_code); another code is counted as "other".
+REJECT_RE = re.compile(r"Workload rejected: reason=(\S+) workload=")
+REJECT_CODES = ("PARAM_INVALID", "UTIL_EXCEEDED", "NO_CPU", "NON_HARMONIC")
+REJECT_OTHER = "o_reject_other"
+REJECT_KEYS = tuple(f"o_reject_{code.lower()}" for code in REJECT_CODES) \
+    + (REJECT_OTHER,)
+# Fault types whose line must name the task and carry the node time on the
+# P1 tree (node_control.proto FaultType DMISS, BUDGET_EXCEED,
+# MIT_VIOLATION).
+IDENTITY_TYPES = (1, 2, 4)
+NO_TASKS = "none"
+EMPTY_TASK = "empty"
 # Type names and ", Count: <n>" from 1678138 on (fault_client.cpp:88-91,
 # 178-196).
 NOTIFY_RE = re.compile(
@@ -97,11 +117,21 @@ class Rule:
 
 
 @dataclass(frozen=True)
+class FaultSeen:
+    """Task and node time of one "Fault from" line (None: no node time,
+    the line of an older tree)."""
+    type_value: int
+    task: str
+    node_time_ns: Optional[int]
+
+
+@dataclass(frozen=True)
 class Classified:
     kind: str                     # rule kind, "malformed" or "other"
     keys: Tuple[str, ...] = ()
     placement: Optional[Placement] = None
     retry_size: Optional[int] = None
+    fault: Optional[FaultSeen] = None
 
 
 @dataclass(frozen=True)
@@ -113,6 +143,7 @@ class OFacts:
     lines_total: int
     unstamped: int
     malformed: int
+    faults: Tuple[FaultSeen, ...] = ()
 
 
 def _fixed(*keys: str) -> KeysOf:
@@ -137,6 +168,19 @@ def _fault_keys(match: "re.Match[str]") -> Tuple[str, ...]:
     return ("o_faults_received", f"o_faults_received_{kind}")
 
 
+def _reject_keys(match: "re.Match[str]") -> Tuple[str, ...]:
+    code = match.group(1)
+    key = f"o_reject_{code.lower()}" if code in REJECT_CODES \
+        else REJECT_OTHER
+    return ("o_workloads_rejected", key)
+
+
+def _fault_seen(match: "re.Match[str]") -> FaultSeen:
+    node_time = match.group(6)
+    return FaultSeen(int(match.group(3)), match.group(2),
+                     None if node_time is None else int(node_time))
+
+
 def _notify_keys(match: "re.Match[str]") -> Tuple[str, ...]:
     return ("o_notify_attempts", f"o_notify_type_{match.group(1).lower()}")
 
@@ -157,8 +201,10 @@ RULES = (
          _fixed("o_workloads_scheduled")),
     Rule("count", _text("Scheduling infeasible after adding workload '"),
          None, _fixed("o_workloads_rejected")),
+    Rule("count", _text("Workload rejected: reason="), REJECT_RE,
+         _reject_keys),
     # orchestrator_service.cpp:140-143, 166-169, 177, 52-55
-    Rule("count", _text("[Orchestrator] Fault from "), FAULT_FROM_RE,
+    Rule("fault", _text("[Orchestrator] Fault from "), FAULT_FROM_RE,
          _fault_keys),
     Rule("count", _text("[Orchestrator] DMISS limit reached: "), None,
          _fixed("o_dmiss_limit_reached")),
@@ -194,7 +240,8 @@ RULES = (
 COUNT_KEYS = (
     "o_node_connected", "o_node_disconnected", "o_table_applied_ok",
     "o_table_applied_failed", "o_push_ok", "o_push_failed",
-    "o_workloads_scheduled", "o_workloads_rejected", "o_faults_received",
+    "o_workloads_scheduled", "o_workloads_rejected") + REJECT_KEYS + (
+    "o_faults_received",
     "o_faults_received_type_0", "o_faults_received_type_1",
     "o_faults_received_type_2", "o_faults_received_type_3",
     "o_faults_received_type_4", "o_faults_received_type_other", "o_dmiss_limit_reached",
@@ -220,7 +267,9 @@ def classify(text: str) -> Classified:
             return Classified(rule.kind, placement=Placement(
                 match.group(1), int(match.group("cpu"))))
         size = int(match.group(1)) if rule.kind == "retry" else None
-        return Classified(rule.kind, rule.keys(match), retry_size=size)
+        fault = _fault_seen(match) if rule.kind == "fault" else None
+        return Classified(rule.kind, rule.keys(match), retry_size=size,
+                          fault=fault)
     return Classified("other")
 
 
@@ -230,6 +279,7 @@ def collect(lines: Sequence[str]) -> OFacts:
     tt: List[Placement] = []
     cbs: List[Placement] = []
     sizes: List[int] = []
+    faults: List[FaultSeen] = []
     unstamped = malformed = 0
     for line in lines:
         stamped = split_stamp(line)
@@ -243,10 +293,13 @@ def collect(lines: Sequence[str]) -> OFacts:
             cbs.append(found.placement)
         if found.retry_size is not None:
             sizes.append(found.retry_size)
+        if found.fault is not None:
+            faults.append(found.fault)
         for key in found.keys:
             counts[key] += 1
     return OFacts(tuple((key, counts[key]) for key in COUNT_KEYS), tuple(tt),
-                  tuple(cbs), tuple(sizes), len(lines), unstamped, malformed)
+                  tuple(cbs), tuple(sizes), len(lines), unstamped, malformed,
+                  tuple(faults))
 
 
 def _placement_group(prefix: str, names_key: str,
@@ -282,13 +335,45 @@ def count_keys(facts: OFacts) -> Tuple[Tuple[str, str], ...]:
     return tuple(pairs)
 
 
+def _identity_ok(fault: FaultSeen) -> bool:
+    """The task is named (not the decimal hash, not empty) and the node
+    time is known and above 0."""
+    named = fault.task != "" and not fault.task.isdigit()
+    return named and (fault.node_time_ns or 0) > 0
+
+
+def _type_keys(faults: Sequence[FaultSeen], type_value: int
+               ) -> Tuple[Tuple[str, str], ...]:
+    of_type = [f for f in faults if f.type_value == type_value]
+    tasks = sorted({f.task or EMPTY_TASK for f in of_type})
+    last = of_type[-1].node_time_ns if of_type else None
+    prefix = f"o_fault_type_{type_value}"
+    return ((f"{prefix}_tasks", ",".join(tasks) or NO_TASKS),
+            (f"{prefix}_node_time_ns_last", NA if last is None
+             else str(last)))
+
+
+def identity_keys(facts: OFacts) -> Tuple[Tuple[str, str], ...]:
+    """The fault identity of the P1 tree: lines of the judged types, those
+    that name the task and carry a node time, and per type the tasks and
+    the last node time."""
+    judged = [f for f in facts.faults if f.type_value in IDENTITY_TYPES]
+    pairs: Tuple[Tuple[str, str], ...] = (
+        ("o_fault_identity_lines", str(len(judged))),
+        ("o_fault_identity_ok", str(sum(map(_identity_ok, judged)))))
+    for type_value in IDENTITY_TYPES:
+        pairs += _type_keys(judged, type_value)
+    return pairs
+
+
 def format_report(name: str, facts: OFacts) -> str:
     pairs = ((("tool", TOOL_NAME), ("tool_version", TOOL_VERSION),
               ("o_file", os.path.basename(name)),
               ("o_lines_total", str(facts.lines_total)),
               ("o_unstamped_lines", str(facts.unstamped)),
               ("o_malformed_lines", str(facts.malformed)))
-             + placement_keys(facts) + count_keys(facts))
+             + placement_keys(facts) + count_keys(facts)
+             + identity_keys(facts))
     return "".join(f"{key}={value}\n" for key, value in pairs)
 
 

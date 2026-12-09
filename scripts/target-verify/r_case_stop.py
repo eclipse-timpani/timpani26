@@ -10,7 +10,7 @@ runs, stops only what was started, in a fixed order:
  4 mock, recovery, timpani-o, sink, scx_watch, clock sampler (each only
    if started; no bundle B case starts recovery or the clock sampler):
    SIGTERM, SIGKILL
- 5 the log reader   6 env_after   7 rmdir of the run cgroup
+ 5 the log reader, then tree_kind   6 env_after   7 rmdir of the run cgroup
  8 final scan of our processes -> left_running
  9 /dev/shm timpani files: recorded, then removed (only if no example
    process is left)   9b final state
@@ -40,7 +40,7 @@ from r_case_record import (NA, StatInputs, fmt3, parse_scx,
                            scx_changes_before_stop,
                            scx_disabled_after_stop_s, scx_enabled_until_stop,
                            stat_calls)
-from r_case_steps import run_env
+from r_case_steps import note_tree_kind, run_env
 from r_config import (APP_FCW, RT_CGROUP, RUN_CGROUP, SHM_FILES,
                       SHM_MAGIC_BYTES, STATE_DISABLED, Limits,
                       ordered_task_cpus)
@@ -129,6 +129,7 @@ def stop_reader(ctx: RunContext) -> None:
     ctx.note("reader_stopped", int(stopped))
     for key, value in ctx.reader.report():
         ctx.note(key, value)
+    note_tree_kind(ctx)
     if ctx.reader.error is not None and \
             ctx.result in ("completed", "exited_early"):
         ctx.note("error", f"log reader: {ctx.reader.error}")
@@ -245,7 +246,7 @@ def _expected(ctx: RunContext
 def write_placement(ctx: RunContext) -> None:
     reg = registrations(ctx)
     reg_ok = bool(ctx.roles) and registered_tids_ok(
-        reg, ctx.roles, ctx.device, ctx.case.consumer)
+        reg, ctx.roles, ctx.device, ctx.case.consumer, ctx.case.producer)
     for key, value in placement_keys(ctx.checks, ctx.snapshots, reg, reg_ok,
                                      ctx.device):
         ctx.note(key, value)

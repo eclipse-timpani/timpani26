@@ -27,17 +27,19 @@ from typing import (Callable, Dict, FrozenSet, List, Mapping, Optional,
                     Sequence, Tuple)
 
 from r_config import (APP_FCW, CONSUMER_SPECS, POLICY_SCHED_EXT,
-                      PRODUCER_THREADS, STOP_CASES, Case, Device, Layout,
-                      task_cpus)
+                      PRODUCER_OPTIONAL, PRODUCER_THREADS,
+                      STOP_CASES, Case, Device, Layout, task_cpus)
 from r_place_cpus import format_cpu_list, join_and_pin, parse_cpu_list
 from r_place_proc import (list_pids, list_tids, read_comm,
                           read_nr_migrations, read_schedstat,
                           read_stat_fields, read_status_fields)
 from r_place_report import deltas
 from r_place_types import (CONSUMER_ROLES, PRODUCER_ROLES, ROLE_CBS,
-                           ROLE_CONSUMER_MAIN, ROLE_CONSUMER_RX,
-                           ROLE_FOREIGN, ROLE_PRODUCER_MAIN, ROLE_TIMPANI_N,
-                           ROLE_TT, ROLES, TASK_ROLES, MoveResult,
+                           ROLE_CONSUMER_LOG, ROLE_CONSUMER_MAIN,
+                           ROLE_CONSUMER_RX, ROLE_FOREIGN,
+                           ROLE_PRODUCER_MAIN, ROLE_PRODUCER_TX,
+                           ROLE_TIMPANI_N, ROLE_TT, ROLES, TASK_ROLES,
+                           MoveResult,
                            Registrations, Snapshot, SnapshotCheck,
                            ThreadDelta, ThreadId, ThreadSample)
 
@@ -47,6 +49,7 @@ __all__ = (
     "task_move_cpus", "move_tasks", "take_snapshot", "expected_allowed",
     "check_snapshot", "placement_keys", "deltas", "ROLES", "ThreadId",
     "ThreadSample", "Snapshot", "SnapshotCheck", "ThreadDelta", "MoveResult",
+    "PRODUCER_THREADS", "PRODUCER_OPTIONAL",
 )
 
 R5_FULL_MASK_LABEL = "S3"
@@ -75,15 +78,21 @@ def threads_of(proc: Path, pid: int) -> Tuple[ThreadId, ...]:
 
 
 def thread_set_matches(threads: Sequence[ThreadId],
-                       expected: Sequence[Tuple[str, int]]) -> bool:
-    """Multiset equality of the comms with the (comm, count) pairs."""
-    return Counter(t.comm for t in threads) == Counter(dict(expected))
+                       expected: Sequence[Tuple[str, int]],
+                       optional: Sequence[Tuple[str, int]] = ()) -> bool:
+    """Multiset equality of the comms with the (comm, count) pairs, with
+    or without the optional ones (the helper threads of the P1 sample
+    exist only in the new tree)."""
+    found = Counter(t.comm for t in threads)
+    base = Counter(dict(expected))
+    return found == base or found == base + Counter(dict(optional))
 
 
 def _require(threads: Sequence[ThreadId], expected: Sequence[Tuple[str, int]],
-             pid: int, main_comm: str) -> None:
+             pid: int, main_comm: str,
+             optional: Sequence[Tuple[str, int]] = ()) -> None:
     comms = {t.tid: t.comm for t in threads}
-    if not thread_set_matches(threads, expected) or \
+    if not thread_set_matches(threads, expected, optional) or \
             comms.get(pid) != main_comm:
         found = ",".join(f"{t.tid}:{t.comm}" for t in threads) or "none"
         raise ValueError(f"threads of pid {pid} are {found}")
@@ -93,22 +102,36 @@ def _tid_named(threads: Sequence[ThreadId], comm: str, pid: int) -> int:
     return next(t.tid for t in threads if t.comm == comm and t.tid != pid)
 
 
+def _helper_role(threads: Sequence[ThreadId], optional: Sequence[
+        Tuple[str, int]], role: str, pid: int) -> Mapping[str, int]:
+    """{role: tid} of the helper thread if the process has one, else {}."""
+    comms = {comm for comm, _ in optional}
+    tids = [t.tid for t in threads if t.comm in comms and t.tid != pid]
+    return {role: tids[0]} if tids else {}
+
+
 def producer_roles(pid: int, threads: Sequence[ThreadId]) -> Mapping[str, int]:
-    """{"producer_main": pid, "tt_task": tid}; ValueError on another set."""
-    _require(threads, PRODUCER_THREADS, pid, PRODUCER_THREADS[0][0])
+    """{"producer_main": pid, "tt_task": tid} and "producer_tx" for the
+    helper radar_tx if present; ValueError on another set."""
+    _require(threads, PRODUCER_THREADS, pid, PRODUCER_THREADS[0][0],
+             PRODUCER_OPTIONAL)
     return {ROLE_PRODUCER_MAIN: pid,
-            ROLE_TT: _tid_named(threads, ROLE_TT, pid)}
+            ROLE_TT: _tid_named(threads, ROLE_TT, pid),
+            **_helper_role(threads, PRODUCER_OPTIONAL, ROLE_PRODUCER_TX,
+                           pid)}
 
 
 def consumer_roles(pid: int, threads: Sequence[ThreadId],
                    app: str = APP_FCW) -> Mapping[str, int]:
-    """Main, rx and cbs_task tids. rx is the other fcw_consumer thread of
-    the FCW consumer, or the evt_poster thread of evttask."""
+    """Main, rx and cbs_task tids, and "consumer_log" for the helper
+    fcw_log if present. rx is the other fcw_consumer thread of the FCW
+    consumer, or the evt_poster thread of evttask."""
     spec = CONSUMER_SPECS[app]
-    _require(threads, spec.threads, pid, spec.main_comm)
+    _require(threads, spec.threads, pid, spec.main_comm, spec.optional)
     return {ROLE_CONSUMER_MAIN: pid,
             ROLE_CONSUMER_RX: _tid_named(threads, spec.rx_comm, pid),
-            ROLE_CBS: _tid_named(threads, ROLE_CBS, pid)}
+            ROLE_CBS: _tid_named(threads, ROLE_CBS, pid),
+            **_helper_role(threads, spec.optional, ROLE_CONSUMER_LOG, pid)}
 
 
 # ---------------------------------------------------------------- moves
@@ -243,8 +266,10 @@ def expected_allowed(device: Device, layout: Layout, case_name: str,
 
 
 def _rule_present(present: Mapping[str, ThreadSample],
-                  consumer_expected: bool) -> List[str]:
-    needed = PRODUCER_ROLES + (CONSUMER_ROLES if consumer_expected else ())
+                  consumer_expected: bool,
+                  producer_expected: bool = True) -> List[str]:
+    needed = (PRODUCER_ROLES if producer_expected else ()) + \
+        (CONSUMER_ROLES if consumer_expected else ())
     return [f"{role} missing" for role in ROLES
             if role in needed and role not in present]
 
@@ -307,7 +332,7 @@ def check_snapshot(snapshot: Snapshot, device: Device, layout: Layout,
                    consumer_expected: bool) -> SnapshotCheck:
     """Rules 1-4 of runner.md 3.8; foreign threads are never judged."""
     present = {t.role: t for t in snapshot.threads if t.role in ROLES}
-    failures = (_rule_present(present, consumer_expected)
+    failures = (_rule_present(present, consumer_expected, case.producer)
                 + _rule_allowed(present, device, layout, case,
                                 snapshot.label, open2_pair)
                 + _rule_policy(present, case, snapshot.label)

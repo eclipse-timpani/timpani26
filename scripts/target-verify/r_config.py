@@ -74,6 +74,13 @@ BUILD_O = "o"
 BUILD_EX = "ex"
 PRODUCER_THREADS = (("mock_radar_prod", 1), ("tt_task", 1))
 CONSUMER_THREADS = (("fcw_consumer", 2), ("cbs_task", 1))
+# Helper threads of the P1 sample (mock_radar_producer.cpp TX_THREAD_NAME,
+# fcw_consumer.cpp LOG_THREAD_NAME): not real-time, may be absent (older
+# trees), placed like the other unregistered threads of their process.
+PRODUCER_HELPER = "radar_tx"
+CONSUMER_HELPER = "fcw_log"
+PRODUCER_OPTIONAL = ((PRODUCER_HELPER, 1),)
+CONSUMER_OPTIONAL = ((CONSUMER_HELPER, 1),)
 TT_TASK = "tt_task"
 CBS_TASK = "cbs_task"
 CBS_WORKLOAD_ID = "verify_wl_cbs"         # scripts/mock_pullpiri.yaml:18
@@ -109,6 +116,7 @@ CONSOLE_SUFFIX = ".console.txt"
 HOME_TEXT = "$HOME"
 WL_BOTH = "wl_both.yaml"
 WL_TT = "wl_tt.yaml"
+WL_L2ONLY = "wl_l2only.yaml"              # cbs_task alone, no TT task
 OVERRUN_LONE = ("--overrun-ms", "10")     # fcw_consumer.cpp:157-160
 OVERRUN_SHARE = ("--overrun-ms", "25")    # bundle B D2: > 20 ms TT period
 OVERRUN = OVERRUN_LONE
@@ -246,20 +254,24 @@ class Case:
     pin_exact: bool = False   # each task on its own CPU, not on the pair
     sampler: bool = True      # start clock_sampler.py (P2 tool, not in B)
     app: str = APP_FCW        # consumer program: FCW consumer or evttask
+    producer: bool = True     # start the TT producer (E-l2only: no)
+    late_apps: bool = False   # start the applications after the table
 
 
 @dataclass(frozen=True)
 class ConsumerThreads:
     """Thread set of a consumer program: (comm, count) pairs, the comm of
-    the main thread and of the other unregistered thread (role rx)."""
+    the main thread and of the other unregistered thread (role rx), and
+    the threads it may have in addition (helper, role log)."""
     threads: Tuple[Tuple[str, int], ...]
     main_comm: str
     rx_comm: str
+    optional: Tuple[Tuple[str, int], ...] = ()
 
 
 CONSUMER_SPECS: Mapping[str, ConsumerThreads] = types.MappingProxyType({
     APP_FCW: ConsumerThreads(CONSUMER_THREADS, CONSUMER_THREADS[0][0],
-                             CONSUMER_THREADS[0][0]),
+                             CONSUMER_THREADS[0][0], CONSUMER_OPTIONAL),
     APP_EVT: ConsumerThreads(EVT_THREADS, EVT_MAIN, EVT_POSTER)})
 # Cases that send the recovery STOP of the CBS workload at S2: cbs_task is
 # not judged on its mask and policy at S3 (r_place.py).
@@ -296,6 +308,11 @@ class Limits:
     # the first tick T_s (18 ms) or more after it opened, so every report
     # is out after 2 ticks (200 ms); 1 s leaves room for a late tick.
     evt_flush_s: float = 1.0
+    # B-late: the applications start this long after the table was
+    # applied; the late binding (1 s scan of timpani-n) is awaited this
+    # long after the last start. The 3 s judgement is in r_summary_b.py.
+    late_app_delay_s: float = 5.0
+    late_bind_wait_s: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -367,19 +384,22 @@ def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
           window_s: int, reps: int, workload: str = WL_BOTH,
           consumer: bool = True, stop_offset_s: Optional[int] = None,
           devices: FrozenSet[str] = ALL_DEVICES, pin_exact: bool = False,
-          sampler: bool = True, app: str = APP_FCW) -> Case:
+          sampler: bool = True, app: str = APP_FCW,
+          producer: bool = True, late_apps: bool = False) -> Case:
     return Case(name=name, build=build, layout=layout, workload=workload,
                 consumer=consumer, consumer_args=consumer_args,
                 producer_args=(), window_s=window_s, reps=reps,
                 stop_offset_s=stop_offset_s, devices=devices,
-                pin_exact=pin_exact, sampler=sampler, app=app)
+                pin_exact=pin_exact, sampler=sampler, app=app,
+                producer=producer, late_apps=late_apps)
 
 
 def _b_case(name: str, build: str, layout: str,
-            consumer_args: Tuple[str, ...], window_s: int) -> Case:
+            consumer_args: Tuple[str, ...], window_s: int,
+            late_apps: bool = False) -> Case:
     """A bundle B case: tasks pinned one CPU each, no clock sampler."""
     return _case(name, build, layout, consumer_args, window_s, B_REPS,
-                 pin_exact=True, sampler=False)
+                 pin_exact=True, sampler=False, late_apps=late_apps)
 
 
 B_CASES: Tuple[Case, ...] = (
@@ -391,12 +411,14 @@ B_CASES: Tuple[Case, ...] = (
 
 
 def _e_case(name: str, evt_args: Tuple[str, ...],
-            stop_offset_s: Optional[int] = None) -> Case:
+            stop_offset_s: Optional[int] = None, workload: str = WL_BOTH,
+            producer: bool = True) -> Case:
     """An E case: build and layout of B-lone-on (ON build, cbs_task alone
     on its CPU), evttask in place of the FCW consumer."""
     return _case(name, "n-on-norm", "L-C", evt_args, E_WINDOW_S, B_REPS,
-                 stop_offset_s=stop_offset_s, pin_exact=True, sampler=False,
-                 app=APP_EVT)
+                 workload=workload, stop_offset_s=stop_offset_s,
+                 pin_exact=True, sampler=False, app=APP_EVT,
+                 producer=producer)
 
 
 E_CASES: Tuple[Case, ...] = (
@@ -405,6 +427,18 @@ E_CASES: Tuple[Case, ...] = (
     _e_case("E-burst", EVT_BURST),
     _e_case("E-full", EVT_FULL),
     _e_case("E-stop", EVT_NORM, stop_offset_s=E_STOP_OFFSET_S),
+)
+
+# Cases of the P1 order, run one by one with r_case.py (not in the run
+# order of their series, so series B and E stay as they were on the old
+# trees): B-late, the normal ON case with the applications started after
+# the table (late binding of the P1 tree); E-l2only, E-norm with the
+# event-driven task alone (no TT task, no producer).
+LATE_CASE = "B-late"
+L2ONLY_CASE = "E-l2only"
+P1_CASES: Tuple[Case, ...] = (
+    _b_case(LATE_CASE, "n-on-norm", "L-C", (), B_WINDOW_S, late_apps=True),
+    _e_case(L2ONLY_CASE, EVT_NORM, workload=WL_L2ONLY, producer=False),
 )
 
 
@@ -429,7 +463,7 @@ def make_cases(r6_s_control: bool) -> Mapping[str, Case]:
     )
     if r6_s_control:
         cases += (_case("R6-S", "n-off", "L-S", (), WINDOW_S, R6_REPS),)
-    return _read_only(cases + B_CASES + E_CASES, "name")
+    return _read_only(cases + B_CASES + E_CASES + P1_CASES, "name")
 
 
 def make_config(r6_s_control: bool = OPEN_6_R6_S_CONTROL,
@@ -544,10 +578,24 @@ def is_traced(series: Optional[str], rep: int) -> bool:
     return series == SERIES_S and rep % TRACED_REP_EVERY == 0
 
 
+# The series whose summary lists a run of a P1 case.
+P1_CASE_SERIES: Mapping[str, str] = types.MappingProxyType({
+    LATE_CASE: SERIES_B, L2ONLY_CASE: SERIES_E})
+
+
 def series_of_case(case_name: str) -> Optional[str]:
-    """The name of the series that runs the case, None for an R case."""
+    """The name of the series that runs the case (or, for a P1 case, lists
+    it in its summary), None for an R case."""
+    if case_name in P1_CASE_SERIES:
+        return P1_CASE_SERIES[case_name]
     return next((name for name, runs in SERIES_BY_NAME.items()
                  if any(case == case_name for case, _ in runs)), None)
+
+
+# The workload ids that mock_pullpiri sends from each workload file.
+WORKLOAD_IDS: Mapping[str, Tuple[str, ...]] = types.MappingProxyType({
+    WL_BOTH: (TT_WORKLOAD_ID, CBS_WORKLOAD_ID), WL_TT: (TT_WORKLOAD_ID,),
+    WL_L2ONLY: (CBS_WORKLOAD_ID,)})
 
 
 def case_device(device: Device, layout: Layout) -> Device:

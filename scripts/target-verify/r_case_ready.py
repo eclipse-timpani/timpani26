@@ -6,6 +6,11 @@ Readiness conditions of the start steps of the bundle R case runner
 (code at ac9ba39); a pattern is a substring test on the text after the
 runner's stamp unless a regex is given.
 
+The example applications are read in the old form (develop_1.0, 581bb2e:
+libtimpani_rt.cpp:157-158 with "(/timpani_rt SHM: connected)") and in the
+form of the P1 sample (no SHM part; the consumer opens an Event source and
+prints its own line instead). tree_kind() tells the two apart.
+
 A wait ends early ("abort") when the awaited process exits, when another
 started process of EARLY_WATCH exits, or when a failure line appears.
 """
@@ -17,11 +22,11 @@ from pathlib import Path
 from typing import Callable, Optional, Sequence, Tuple
 
 from r_case_ctx import RunContext
-from r_config import (APP_EVT, CONSUMER_THREADS,
+from r_config import (APP_EVT, CONSUMER_OPTIONAL, CONSUMER_THREADS,
                       EVT_THREADS, NODE_NAME, PORT_ORCHESTRATOR,
                       PORT_SCHEDINFO, PORT_SINK, PORT_SOMEIP_UDP,
-                      PRODUCER_THREADS, STATE_ENABLED, OPS_NAME,
-                      node_cpu_text, task_cpus)
+                      PRODUCER_OPTIONAL, PRODUCER_THREADS, STATE_ENABLED,
+                      OPS_NAME, node_cpu_text, task_cpus)
 from r_place import thread_set_matches, threads_of
 from r_precheck_sys import (bound_udp_ports, listening_tcp_ports,
                             read_word)
@@ -38,6 +43,13 @@ O_FAILURES = ("Failed to start SchedInfoServer",
               "Failed to load node configuration")
 SHM_CONNECTED = "/timpani_rt SHM: connected"
 SHM_FALLBACK = "unavailable, logging-only fallback"
+# Both trees print it; the old one adds "(/timpani_rt SHM: ...)".
+PRODUCER_INIT = "timpani_rt_init: Library initialized successfully."
+# P1 sample only: fcw_consumer.cpp main, mock_radar_producer.cpp
+# print_banner.
+CONSUMER_EVENT_SOURCE = "[fcw] Event source opened: cbs_task"
+PRODUCER_HANDOVER = "hand-over to radar_tx"
+TREE_NEW, TREE_OLD, TREE_UNKNOWN = "new", "old", "unknown"
 CONSUMER_LISTENING = ("[vsomeip-mock] Listening for SOME/IP packets on port "
                       f"{PORT_SOMEIP_UDP}")
 CONSUMER_FAILURES = (f"Bind failed on port {PORT_SOMEIP_UDP}", SHM_FALLBACK)
@@ -72,6 +84,10 @@ def texts_of(path: Path) -> Tuple[str, ...]:
 
 def has_all(texts: Sequence[str], needles: Sequence[str]) -> bool:
     return all(any(needle in text for text in texts) for needle in needles)
+
+
+def has_any(texts: Sequence[str], needles: Sequence[str]) -> bool:
+    return any(needle in text for text in texts for needle in needles)
 
 
 def first_failure(texts: Sequence[str],
@@ -130,18 +146,43 @@ def o_ready(ctx: RunContext) -> bool:
 
 
 def _threads_ok(ctx: RunContext, label: str,
-                expected: Sequence[Tuple[str, int]]) -> bool:
+                expected: Sequence[Tuple[str, int]],
+                optional: Sequence[Tuple[str, int]] = ()) -> bool:
     child = ctx.children[label]
     return thread_set_matches(threads_of(ctx.deps.roots.proc,
-                                         child.popen.pid), expected)
+                                         child.popen.pid), expected, optional)
+
+
+def consumer_lines_ready(texts: Sequence[str]) -> bool:
+    """Listening, and the source of the old tree (libtimpani_rt SHM) or of
+    the new one (the Event source)."""
+    return has_any(texts, (SHM_CONNECTED, CONSUMER_EVENT_SOURCE)) and \
+        has_all(texts, (CONSUMER_LISTENING,))
+
+
+def producer_lines_ready(texts: Sequence[str]) -> bool:
+    return has_all(texts, (PRODUCER_TTSCHED, PRODUCER_INIT))
+
+
+def tree_kind(producer_texts: Sequence[str],
+              consumer_texts: Sequence[str]) -> str:
+    """"new" if a line of the P1 sample is there, "old" if the libtimpani_rt
+    SHM line is, else "unknown" (no FCW application ran, as in E-l2only)."""
+    texts = tuple(producer_texts) + tuple(consumer_texts)
+    if has_any(texts, (CONSUMER_EVENT_SOURCE, PRODUCER_HANDOVER)):
+        return TREE_NEW
+    if has_any(texts, (SHM_CONNECTED,)):
+        return TREE_OLD
+    return TREE_UNKNOWN
 
 
 def consumer_ready(ctx: RunContext) -> bool:
     if ctx.case.app == APP_EVT:
         return evt_ready(ctx)
     texts = texts_of(ctx.run_file("consumer.log"))
-    return _threads_ok(ctx, "consumer", CONSUMER_THREADS) and \
-        has_all(texts, (CONSUMER_LISTENING, SHM_CONNECTED)) and \
+    return _threads_ok(ctx, "consumer", CONSUMER_THREADS,
+                       CONSUMER_OPTIONAL) and \
+        consumer_lines_ready(texts) and \
         PORT_SOMEIP_UDP in bound_udp_ports(ctx.deps.roots.proc)
 
 
@@ -159,8 +200,8 @@ def consumer_failures(app: str) -> Tuple[str, ...]:
 
 def producer_ready(ctx: RunContext) -> bool:
     texts = texts_of(ctx.run_file("producer.log"))
-    return _threads_ok(ctx, "producer", PRODUCER_THREADS) and \
-        has_all(texts, (PRODUCER_TTSCHED, SHM_CONNECTED))
+    return _threads_ok(ctx, "producer", PRODUCER_THREADS,
+                       PRODUCER_OPTIONAL) and producer_lines_ready(texts)
 
 
 def scx_ready(ctx: RunContext) -> bool:
@@ -190,13 +231,14 @@ def mock_ready(ctx: RunContext, workload_ids: Sequence[str]) -> bool:
     return has_all(texts_of(ctx.run_file("mock.log")), needles)
 
 
-def table_t0(ctx: RunContext, with_cbs: bool) -> Optional[float]:
+def table_t0(ctx: RunContext, with_cbs: bool,
+             with_tt: bool = True) -> Optional[float]:
     """Stamp of the first TableApplied success=1 at or after the last
     registration line, once every needed registration is there."""
     n_lines = lines_of(ctx.run_file("n.log"))
     tt = [t for t, text in n_lines if TT_REG_RE.search(text)]
     cbs = [t for t, text in n_lines if CBS_REG_RE.search(text)]
-    if not tt or (with_cbs and not cbs):
+    if (with_tt and not tt) or (with_cbs and not cbs) or not tt + cbs:
         return None
     last = max(tt + cbs)
     applied = [t for t, text in lines_of(ctx.run_file("o.log"))

@@ -39,7 +39,9 @@ ENQ_LAST_RECORD_CHECKS = (
     "check_kick_ok", "check_runs_again", "check_n_kick_slowed",
     "check_scx_stable", "check_scx_enabled_until_stop", "check_kmsg_stall",
     "check_kmsg_abnormal")
-QUIET_CASES = ("B-smoke", "B-norm-on")
+# B-late (P1) gets the normal checks too; its late binding checks are in
+# r_summary_p1.py.
+QUIET_CASES = ("B-smoke", "B-norm-on", "B-late")
 BUDGET_CASES = ("B-share", "B-lone-on")
 SHARE_CASE = "B-share"
 LONE_CASE = "B-lone-on"

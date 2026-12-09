@@ -410,7 +410,8 @@ def test_take_snapshot_includes_all_timpani_n_threads(tmp_path):
     n_threads = [t for t in snap.threads if t.role == "timpani_n"]
     assert [t.tid for t in n_threads] == [N_PID, N_PID + 1, N_PID + 2]
     assert all(t.pid == N_PID for t in n_threads)
-    assert [t.role for t in snap.threads][:5] == list(r_place.ROLES)
+    # The world has no helper thread (old tree): the five roles it has
+    assert [t.role for t in snap.threads][:5] == list(r_place.ROLES[:5])
     assert snap.label == "S1" and snap.at_unix == 1796347700.123
 
 

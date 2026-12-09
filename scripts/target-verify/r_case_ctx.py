@@ -197,8 +197,9 @@ class RunContext:
     def ours(self) -> Mapping[str, Tuple[int, int]]:
         """role -> (pid, tid) of our threads, for the snapshots."""
         owner = {"tt_task": "producer", "producer_main": "producer",
-                 "cbs_task": "consumer", "consumer_main": "consumer",
-                 "consumer_rx": "consumer"}
+                 "producer_tx": "producer", "cbs_task": "consumer",
+                 "consumer_main": "consumer", "consumer_rx": "consumer",
+                 "consumer_log": "consumer"}
         return {role: (self.pids[owner[role]], tid)
                 for role, tid in self.roles.items()}
 

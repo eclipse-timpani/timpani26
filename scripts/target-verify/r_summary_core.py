@@ -36,6 +36,7 @@ class Check:
     name: str
     verdict: str
     missing: Tuple[str, ...]
+    reason: str = ""              # why a check is a record (no spaces)
 
 
 def read_keys(path: Path) -> Dict[str, str]:

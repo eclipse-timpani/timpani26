@@ -248,7 +248,7 @@ def test_every_case_refers_to_a_known_build_layout_and_workload_file():
     for case in config.cases.values():
         assert case.build in config.builds, case.name
         assert case.layout in config.layouts, case.name
-        assert case.workload in ("wl_both.yaml", "wl_tt.yaml"), case.name
+        assert case.workload in r_config.WORKLOAD_IDS, case.name
         assert case.devices <= set(config.devices), case.name
 
 

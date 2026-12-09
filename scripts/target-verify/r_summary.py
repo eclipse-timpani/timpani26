@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import (Callable, Dict, List, Mapping, Optional, Sequence,
                     Tuple)
 
+import r_summary_p1
 import r_summary_s
 from r_config import (ALL_SERIES, CODE_COMMIT7, DEFAULT_CONFIG, DEFAULT_TREE,
                       OPEN_7_DOMINANT_SHARE, OPEN_7_R6X_MAX_FOREIGN_RUN_MS,
@@ -103,7 +104,7 @@ RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Tuple[str, str], ...]],
     (lambda c: c.startswith("R6-"), tuple(("ET", k) for k in TT_KEYS)),
     (lambda c: c.startswith("R6-") and c != "R6-T",
      tuple(("EC", k) for k in CBS_KEYS)),
-) + B_RECORDS + E_RECORDS
+) + B_RECORDS + E_RECORDS + r_summary_p1.P1_RECORDS
 # Records computed from two keys: (applies to case, name, run -> text).
 DERIVED = B_DERIVED + E_DERIVED
 
@@ -280,12 +281,15 @@ def common_checks(run: Run) -> List[Check]:
 
 
 def run_checks(run: Run) -> Tuple[Check, ...]:
-    """Every check of a run; B cases get theirs from r_summary_b."""
+    """Every check of a run; B cases get theirs from r_summary_b, E cases
+    from r_summary_e, and r_summary_p1 adds the P1 changes."""
     if is_b_case(run.case):
-        return b_checks(run, common_checks(run))
-    if is_e_case(run.case):
-        return e_checks(run, common_checks(run))
-    return tuple(common_checks(run) + case_checks(run))
+        checks = b_checks(run, common_checks(run))
+    elif is_e_case(run.case):
+        checks = e_checks(run, common_checks(run))
+    else:
+        checks = tuple(common_checks(run) + case_checks(run))
+    return r_summary_p1.adjust(run, checks)
 
 
 def case_checks(run: Run) -> List[Check]:
@@ -323,7 +327,10 @@ def row_line(row: RunRow) -> str:
     run = row.run
     parts = [f"run={run.name}", f"case={run.case}", f"rep={run.rep}",
              f"result={shown(run.data['R'].get('result'))}"]
-    parts += [f"{c.name}={c.verdict}" for c in row.checks]
+    for check in row.checks:
+        parts.append(f"{check.name}={check.verdict}")
+        if check.reason:
+            parts.append(f"reason_{check.name}={check.reason}")
     for applies, keys in RECORDS:
         if applies(run.case):
             parts += [f"{key}={shown(value(run, source, key))}"

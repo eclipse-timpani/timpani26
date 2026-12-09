@@ -65,11 +65,14 @@ def parse_registrations(n_lines: Sequence[str],
 
 
 def registered_tids_ok(reg: Registrations, roles: Mapping[str, int],
-                       device: Device, with_cbs: bool) -> bool:
-    tt_ok = (reg.n_tt_tid is not None
-             and reg.n_tt_tid == roles.get(ROLE_TT)
-             and reg.n_tt_tids_distinct == 1
-             and reg.o_tt_cpu == device.tt_cpu)
+                       device: Device, with_cbs: bool,
+                       with_tt: bool = True) -> bool:
+    """Every task of the case registered once by its tid on its CPU; a
+    case without the TT producer (E-l2only) has no TT part."""
+    tt_ok = not with_tt or (reg.n_tt_tid is not None
+                            and reg.n_tt_tid == roles.get(ROLE_TT)
+                            and reg.n_tt_tids_distinct == 1
+                            and reg.o_tt_cpu == device.tt_cpu)
     if not with_cbs:
         return tt_ok
     return (tt_ok and reg.n_cbs_tid is not None

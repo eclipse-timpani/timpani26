@@ -21,7 +21,7 @@ Lines (file:line at 1678138):
       210 "[EvtShmOwner] shm <name> created, instance_id <n>")
   timpani-o orchestrator_service.cpp:141-145
       "[Orchestrator] Fault from <node> task=<t> type=<n> count=<c>
-       dmiss_count=<d> current_limit=<l>"
+       dmiss_count=<d> current_limit=<l>[ node_time_ns=<ns>]"
   timpani-o orchestrator_service.cpp:161-164
       "[Orchestrator] DMISS limit reached: workload=<w> task=<t> ..."
   fault_sink.py format_fault      "fault t=... task_name=<t> type=<NAME>
@@ -61,9 +61,12 @@ MONITOR_PREFIX = "[DeadlineMonitor] "
 OWNER_PREFIX = "[EvtShmOwner] "
 OWNER_CREATED_RE = re.compile(
     r"^\[EvtShmOwner\] shm \S+ created, instance_id \d+$")
+# The P1 tree appends " node_time_ns=<n>" (orchestrator_service.cpp
+# handle_fault_info); it is not used here.
 O_FAULT_RE = re.compile(
     r"^\[Orchestrator\] Fault from (\S+) task=(\S*) type=(\d+) "
-    r"(?:count=(\d+) )?dmiss_count=(\d+) current_limit=(\d+)$")
+    r"(?:count=(\d+) )?dmiss_count=(\d+) current_limit=(\d+)"
+    r"(?: node_time_ns=\d+)?$")
 O_LIMIT_RE = re.compile(
     r"^\[Orchestrator\] DMISS limit reached: workload=\S* task=(\S*) ")
 SINK_PREFIX = "fault "

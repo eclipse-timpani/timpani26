@@ -9,6 +9,14 @@ and T0, S1, and for a series S run the trace set-up after the settings and
 the trace start at S1 (r_case_trace.py). The window itself is in
 r_case_window.py.
 
+P1 order: a case with producer=False (E-l2only) starts no producer; a
+case with late_apps=True (B-late) starts scx_watch, timpani-n and
+mock_pullpiri first, waits for the applied table and late_app_delay_s,
+then starts and places the applications and waits for the late binding
+(r_case_late.py). The tree kind of the application logs (tree_kind,
+r_case_ready.tree_kind) is noted by the stop path, when the logs are
+complete (a header line can come after readiness).
+
 Every start step has a limit; a miss raises SetupFailed(<reason>) and the
 caller takes the stop path. Command lines: runner.md 1.4.
 """
@@ -20,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
+import r_case_late
 import r_case_ready as ready
 import r_case_trace
 from r_case_ctx import RunContext, SetupFailed
@@ -29,8 +38,9 @@ from r_config import (APP_EVT, BUILD_EX, BUILD_O, BUILD_SA, CBS_WORKLOAD_ID,
                       EVT_LIB, EVT_REL, EXAMPLE_REL_CONSUMER,
                       EXAMPLE_REL_PRODUCER, LOCAL_HOST,
                       NODE_NAME, PORT_SCHEDINFO, PORT_SINK, RT_CGROUP,
-                      RUN_CGROUP, RUNNER_VERSION, TT_WORKLOAD_ID, WL_BOTH,
-                      Case, Device, ordered_task_cpus, show_path, task_cpus)
+                      RUN_CGROUP, RUNNER_VERSION, TT_WORKLOAD_ID,
+                      WORKLOAD_IDS, Case, Device, ordered_task_cpus,
+                      show_path, task_cpus)
 from r_place import (check_snapshot, consumer_roles, expected_allowed,
                      format_cpu_list, move_tasks, producer_roles,
                      take_snapshot, threads_of)
@@ -290,8 +300,10 @@ def start_app(ctx: RunContext, label: str) -> Optional[str]:
 def place_tasks(ctx: RunContext) -> Optional[str]:
     proc = ctx.deps.roots.proc
     try:
-        roles = dict(producer_roles(ctx.pids["producer"],
-                                    threads_of(proc, ctx.pids["producer"])))
+        roles = {}
+        if ctx.case.producer:
+            roles.update(producer_roles(
+                ctx.pids["producer"], threads_of(proc, ctx.pids["producer"])))
         if ctx.case.consumer:
             roles.update(consumer_roles(
                 ctx.pids["consumer"], threads_of(proc, ctx.pids["consumer"]),
@@ -347,9 +359,7 @@ def start_n(ctx: RunContext) -> Optional[str]:
 
 
 def _workload_ids(ctx: RunContext) -> Tuple[str, ...]:
-    if ctx.case.workload == WL_BOTH:
-        return (TT_WORKLOAD_ID, CBS_WORKLOAD_ID)
-    return (TT_WORKLOAD_ID,)
+    return WORKLOAD_IDS[ctx.case.workload]
 
 
 def start_mock(ctx: RunContext) -> Optional[str]:
@@ -363,12 +373,18 @@ def start_mock(ctx: RunContext) -> Optional[str]:
                     ctx.limits.mock_exit_s, exit_ok=True)
 
 
+def _with(ctx: RunContext) -> Tuple[bool, bool]:
+    """(with TT, with CBS): the tasks the workload file registers."""
+    ids = _workload_ids(ctx)
+    return TT_WORKLOAD_ID in ids, CBS_WORKLOAD_ID in ids
+
+
 def wait_table(ctx: RunContext) -> Optional[str]:
-    with_cbs = CBS_WORKLOAD_ID in _workload_ids(ctx)
+    with_tt, with_cbs = _with(ctx)
     found: List[float] = []
 
     def is_ready() -> bool:
-        t0 = ready.table_t0(ctx, with_cbs)
+        t0 = ready.table_t0(ctx, with_cbs, with_tt)
         if t0 is not None:
             found.append(t0)
         return t0 is not None
@@ -393,6 +409,51 @@ def set_t0(ctx: RunContext, t0: float) -> None:
     ctx.events.event("t0", t0_unix=fmt6(t0))
 
 
+def note_tree_kind(ctx: RunContext) -> None:
+    if not any(label in ctx.children for label in ("producer", "consumer")):
+        return
+    ctx.note("tree_kind", ready.tree_kind(
+        ready.texts_of(ctx.run_file("producer.log")),
+        ready.texts_of(ctx.run_file("consumer.log"))))
+
+
+def app_steps(ctx: RunContext) -> None:
+    """Applications, their placement and snapshot S0."""
+    if ctx.case.consumer:
+        step(ctx, "consumer", lambda: start_app(ctx, "consumer"))
+    if ctx.case.producer:
+        step(ctx, "producer", lambda: start_app(ctx, "producer"))
+    step(ctx, "placement_move", lambda: place_tasks(ctx))
+    step(ctx, "placement_S0", lambda: None if snapshot(ctx, STAGE_S0)
+         else "the S0 placement check failed")
+
+
+def core_steps(ctx: RunContext) -> None:
+    step(ctx, "scx", lambda: start_scx(ctx))
+    step(ctx, "n", lambda: start_n(ctx))
+    step(ctx, "mock", lambda: start_mock(ctx))
+
+
+def wait_late(ctx: RunContext) -> Optional[str]:
+    detail, t0 = r_case_late.wait_late_binding(ctx, *_with(ctx))
+    if detail is not None:
+        return detail
+    if t0 is None:
+        return "no late binding done line"
+    set_t0(ctx, t0)
+    return None
+
+
+def late_setup(ctx: RunContext) -> None:
+    """B-late: the table first, the applications late_app_delay_s later,
+    then the late binding of timpani-n."""
+    core_steps(ctx)
+    step(ctx, "table_first", lambda: r_case_late.wait_first_table(ctx))
+    step(ctx, "late_delay", lambda: r_case_late.wait_app_delay(ctx))
+    app_steps(ctx)
+    step(ctx, "late_binding", lambda: wait_late(ctx))
+
+
 def run_setup(ctx: RunContext) -> None:
     """Settings to S1 (runner.md 6.5 steps 1-15)."""
     record_settings(ctx)
@@ -404,16 +465,12 @@ def run_setup(ctx: RunContext) -> None:
         step(ctx, "clock", lambda: start_clock(ctx))
     step(ctx, "sink", lambda: start_sink(ctx))
     step(ctx, "o", lambda: start_o(ctx))
-    if ctx.case.consumer:
-        step(ctx, "consumer", lambda: start_app(ctx, "consumer"))
-    step(ctx, "producer", lambda: start_app(ctx, "producer"))
-    step(ctx, "placement_move", lambda: place_tasks(ctx))
-    step(ctx, "placement_S0", lambda: None if snapshot(ctx, STAGE_S0)
-         else "the S0 placement check failed")
-    step(ctx, "scx", lambda: start_scx(ctx))
-    step(ctx, "n", lambda: start_n(ctx))
-    step(ctx, "mock", lambda: start_mock(ctx))
-    step(ctx, "table", lambda: wait_table(ctx))
+    if ctx.case.late_apps:
+        late_setup(ctx)
+    else:
+        app_steps(ctx)
+        core_steps(ctx)
+        step(ctx, "table", lambda: wait_table(ctx))
     snapshot(ctx, "S1")
     r_case_trace.begin(ctx)
     ctx.registrations = parse_registrations(
