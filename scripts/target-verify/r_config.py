@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-CODE_COMMIT = "581bb2eb529d9c255480fcfbd1347b4d43ce6ac9"
-CODE_COMMIT7 = "581bb2e"
+CODE_COMMIT = "e15c350f73a5aefa8d24ecd0aed3d45c65bcabf2"
+CODE_COMMIT7 = "e15c350"
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"   # develop_1.0
 COMMIT7_LEN = 7
 BASE_DIR_NAME = "t26s2"

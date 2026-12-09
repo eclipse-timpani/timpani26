@@ -20,7 +20,7 @@ Usage (as the user who owns $HOME/t26s2, through sudo):
         [--series S] [--tree pr|dev]
 
 Files: the run directory $HOME/t26s2/out/r/<device>_<commit7>_<case>_<rep>
-(runner.md 6.9), commit7 = 581bb2e (tree pr) or 2487a60 (tree dev);
+(runner.md 6.9), commit7 = e15c350 (tree pr) or 2487a60 (tree dev);
 result.txt ends with result=<word>. --series S (r_series.py passes it)
 allows rep 1..20 of B-share, takes the scheduler trace in every even rep
 and writes the stall keys (r_case_trace.py); --tree dev (series S only)

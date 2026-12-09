@@ -619,7 +619,7 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at 581bb2eb529d9c255480fcfbd1347b4d43ce6ac9
+  src/              sources: a git clone (.git is a directory), detached at e15c350f73a5aefa8d24ecd0aed3d45c65bcabf2
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
@@ -699,7 +699,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_581bb2e_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_e15c350_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -790,7 +790,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_581bb2e_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_e15c350_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -923,7 +923,7 @@ process of TIMPANI was used, so the first run on a target is `B-smoke`.
 
 ## 10. Series E: Event core (feature 008 P1)
 
-`r_series.py --series E` runs five cases of the Event core of code `581bb2e`. In place of the FCW
+`r_series.py --series E` runs five cases of the Event core of code `e15c350`. In place of the FCW
 consumer each case starts `build/sa/evttask --name cbs_task ...` (sample-apps), whose worker thread
 `cbs_task` runs one Job per Event that its thread `evt_poster` posts. The TT producer runs as in
 `B-lone-on`. Build `n-on-norm`, layout `L-C`, one run per case, window 30 s.
@@ -989,7 +989,7 @@ Source trees (`r_config.SOURCE_TREES`, option `--tree`, default `pr`):
 
 | Tree | Commit | Source | Builds |
 |:--|:--|:--|:--|
-| `pr` | `581bb2eb529d9c255480fcfbd1347b4d43ce6ac9` (PR #87 head) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
+| `pr` | `e15c350f73a5aefa8d24ecd0aed3d45c65bcabf2` (branch `verify/53-p1-basic`: PR #87 head `581bb2e` plus the P1 basic units) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
 | `dev` | `2487a6009725f7a22ecfbb4412e76690c7b2727c` (develop_1.0) | `$HOME/t26s2/src-dev` | `$HOME/t26s2/build-dev` (`o`, `n-off-norm`) |
 
 Both trees take the example programs from `$HOME/t26s2/build/ex` (`examples/` is the same in both
@@ -1005,12 +1005,12 @@ setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-v
   --device <d> --series S --tree dev > $HOME/t26s2/out/series_<d>_S_2487a60.log 2>&1 < /dev/null &
 # after series_done exit=0 of the first one:
 setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
-  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_581bb2e.log 2>&1 < /dev/null &
+  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_e15c350.log 2>&1 < /dev/null &
 ```
 
 `r_series.py` calls `r_case.py ... --case B-share --rep <k> --series S --tree <t>` and at the end
 `r_summary.py --device <d> --series S --tree <t>`. Run names carry the short commit of the tree:
-`<d>_581bb2e_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
+`<d>_e15c350_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
 `B-share_1` run of series B, so series S needs an `out/r` without a series B run. To repeat a
 series, move `out/r` and `out/trace` aside together: the pre-check refuses a run whose saved
 trace is still in `out/trace` (`trace_file_exists`).

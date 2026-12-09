@@ -130,7 +130,7 @@ def test_trace_is_set_up_before_the_tasks_start_and_armed_at_s1(traced):
 
 def test_traced_rep_saves_both_instances_as_gzip_with_stats(traced):
     out = trace_dir(traced)
-    name = "b1_581bb2e_B-share_2"
+    name = "b1_e15c350_B-share_2"
 
     for instance in ("t26cpu", "t26wake"):
         with gzip.open(out / f"{name}.{instance}.txt.gz", "rt") as source:
@@ -146,7 +146,7 @@ def test_traced_rep_chowns_the_trace_files(traced):
     out = trace_dir(traced)
 
     assert str(out) in chowned
-    assert str(out / "b1_581bb2e_B-share_2.t26cpu.txt.gz") in chowned
+    assert str(out / "b1_e15c350_B-share_2.t26cpu.txt.gz") in chowned
 
 
 def test_series_s_run_records_series_tree_and_commit(traced):
@@ -203,7 +203,7 @@ def test_failed_cut_keeps_the_trace_and_says_why(traced):
 
     assert values["trace_cut"] == "failed"
     assert values["trace_cut_reason"] == "no_marker"
-    assert (trace_dir(traced) / "b1_581bb2e_B-share_2.t26cpu.txt.gz").exists()
+    assert (trace_dir(traced) / "b1_e15c350_B-share_2.t26cpu.txt.gz").exists()
 
 
 # ------------------------------------------------------- cuts of whole runs
@@ -262,7 +262,7 @@ def test_run_that_ends_early_in_the_window_still_stops_and_saves_the_trace(
     assert "trace_stop_unix" in outcome.result
     assert "s3_unix" not in outcome.result
     assert outcome.result["trace_instances_left"] == "none"
-    assert (trace_dir(outcome) / "b1_581bb2e_B-share_2.t26cpu.txt.gz").exists()
+    assert (trace_dir(outcome) / "b1_e15c350_B-share_2.t26cpu.txt.gz").exists()
 
 
 # ------------------------------------------------------- untraced and others
@@ -341,7 +341,7 @@ def test_trace_file_of_an_earlier_attempt_is_a_refusal(tmp_path):
     def prepare(world):
         out = world.paths.base / "out/trace"
         out.mkdir(parents=True)
-        (out / "b1_581bb2e_B-share_2.t26cpu.txt.gz").write_bytes(b"")
+        (out / "b1_e15c350_B-share_2.t26cpu.txt.gz").write_bytes(b"")
 
     outcome = run_s(tmp_path, 2, prepare=prepare)
 

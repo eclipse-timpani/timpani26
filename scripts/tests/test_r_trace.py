@@ -316,20 +316,20 @@ def test_save_writes_gzip_text_and_per_cpu_stats(pi, tmp_path):
     out = tmp_path / "out/trace"
     out.mkdir(parents=True)
 
-    saved = r_trace.save(root, out, "b1_581bb2e_B-share_2")
+    saved = r_trace.save(root, out, "b1_e15c350_B-share_2")
 
-    gz = out / "b1_581bb2e_B-share_2.t26cpu.txt.gz"
+    gz = out / "b1_e15c350_B-share_2.t26cpu.txt.gz"
     with gzip.open(gz, "rt") as source:
         assert "sched_switch: prev_comm=tt_task" in source.read()
-    assert (out / "b1_581bb2e_B-share_2.t26wake.txt.gz").exists()
-    stats = (out / "b1_581bb2e_B-share_2.t26cpu.stats.txt").read_text()
+    assert (out / "b1_e15c350_B-share_2.t26wake.txt.gz").exists()
+    stats = (out / "b1_e15c350_B-share_2.t26cpu.stats.txt").read_text()
     assert "cpu3 entries=5 overrun=1 dropped=0" in stats
     assert saved.stats["t26cpu"] == (20, 2, 0)
     assert saved.files == (
-        out / "b1_581bb2e_B-share_2.t26cpu.txt.gz",
-        out / "b1_581bb2e_B-share_2.t26cpu.stats.txt",
-        out / "b1_581bb2e_B-share_2.t26wake.txt.gz",
-        out / "b1_581bb2e_B-share_2.t26wake.stats.txt")
+        out / "b1_e15c350_B-share_2.t26cpu.txt.gz",
+        out / "b1_e15c350_B-share_2.t26cpu.stats.txt",
+        out / "b1_e15c350_B-share_2.t26wake.txt.gz",
+        out / "b1_e15c350_B-share_2.t26wake.stats.txt")
 
 
 def test_save_never_overwrites_a_trace_file(pi, tmp_path):

@@ -90,17 +90,17 @@ def test_verdict_of_values_fails_on_a_missing_value():
 
 def test_one_row_per_series_s_run_of_the_tree_in_rep_order(tmp_path):
     runs = tmp_path / "r"
-    make_run(runs, "b1_581bb2e_B-share_2", 2, *STALL[0], trace="on",
+    make_run(runs, "b1_e15c350_B-share_2", 2, *STALL[0], trace="on",
              cut="gap")
-    make_run(runs, "b1_581bb2e_B-share_1", 1, *NORMAL[0])
-    make_run(runs, "b1_581bb2e_B-share_10", 10, *NORMAL[1])
+    make_run(runs, "b1_e15c350_B-share_1", 1, *NORMAL[0])
+    make_run(runs, "b1_e15c350_B-share_10", 10, *NORMAL[1])
 
     lines = r_summary_s.summary_lines("b1", runs, "pr")
 
     rows = [fields(line) for line in lines[:-1]]
     assert [row["rep"] for row in rows] == ["1", "2", "10"]
     assert rows[1] == {
-        "run": "b1_581bb2e_B-share_2", "tree": "pr", "commit": "581bb2e",
+        "run": "b1_e15c350_B-share_2", "tree": "pr", "commit": "e15c350",
         "rep": "2", "result": "completed", "trace": "on",
         "check_no_stall": "fail", "p_frames": "3000",
         "p_period_ms_max": "239.99", "tt_wait_ms_s1_s3": "232.091",
@@ -112,27 +112,27 @@ def test_one_row_per_series_s_run_of_the_tree_in_rep_order(tmp_path):
 
 def test_filter_selects_exactly_the_series_s_runs_of_the_tree(tmp_path):
     runs = tmp_path / "r"
-    make_run(runs, "b1_581bb2e_B-share_1", 1)
-    make_run(runs, "b1_581bb2e_B-share_3", 3)
+    make_run(runs, "b1_e15c350_B-share_1", 1)
+    make_run(runs, "b1_e15c350_B-share_3", 3)
     make_run(runs, "b1_2487a60_B-share_3", 3, tree="dev")
-    make_run(runs, "b1_581bb2e_B-share_4", 4, series="B")   # not series S
-    make_run(runs, "b1_581bb2e_B-smoke_1", 1)
-    make_run(runs, "a_581bb2e_B-share_5", 5)
-    make_run(runs, "b1_581bb2e_B-share_21", 21)
-    (runs / "b1_581bb2e_B-share_7.console.txt").write_text("x\n")
+    make_run(runs, "b1_e15c350_B-share_4", 4, series="B")   # not series S
+    make_run(runs, "b1_e15c350_B-smoke_1", 1)
+    make_run(runs, "a_e15c350_B-share_5", 5)
+    make_run(runs, "b1_e15c350_B-share_21", 21)
+    (runs / "b1_e15c350_B-share_7.console.txt").write_text("x\n")
 
     pr = r_summary_s.summary_lines("b1", runs, "pr")
     dev = r_summary_s.summary_lines("b1", runs, "dev")
 
     assert [fields(line)["run"] for line in pr[:-1]] == [
-        "b1_581bb2e_B-share_1", "b1_581bb2e_B-share_3"]
+        "b1_e15c350_B-share_1", "b1_e15c350_B-share_3"]
     assert [fields(line)["run"] for line in dev[:-1]] == [
         "b1_2487a60_B-share_3"]
 
 
 def test_missing_key_fails_the_check_and_is_listed(tmp_path):
     runs = tmp_path / "r"
-    make_run(runs, "b1_581bb2e_B-share_1", 1, drop=("tt_wait_ms_s1_s3",))
+    make_run(runs, "b1_e15c350_B-share_1", 1, drop=("tt_wait_ms_s1_s3",))
 
     row = fields(r_summary_s.summary_lines("b1", runs, "pr")[0])
 
@@ -165,8 +165,8 @@ def test_stall_is_traced_only_when_its_trace_was_saved(tmp_path):
     # trace=failed covers a set-up failure (nothing recorded) as well as a
     # failed end marker (trace saved): only trace_dir tells them apart.
     runs = tmp_path / "r"
-    make_run(runs, "b1_581bb2e_B-share_2", 2, *STALL[0], trace="failed")
-    make_run(runs, "b1_581bb2e_B-share_4", 4, *STALL[1], trace="failed",
+    make_run(runs, "b1_e15c350_B-share_2", 2, *STALL[0], trace="failed")
+    make_run(runs, "b1_e15c350_B-share_4", 4, *STALL[1], trace="failed",
              extra_r=(("trace_dir", SAVED_DIR),))
 
     last = fields(r_summary_s.summary_lines("b1", runs, "pr")[-1]
@@ -180,7 +180,7 @@ def test_stall_summary_of_no_run(tmp_path):
     (tmp_path / "r").mkdir()
 
     assert r_summary_s.summary_lines("a", tmp_path / "r", "pr") == [
-        "stall_summary tree=pr commit=581bb2e runs=0 completed=0 stalls=0 "
+        "stall_summary tree=pr commit=e15c350 runs=0 completed=0 stalls=0 "
         "stalls_traced=0 stalls_untraced=0 max_period_ms=n/a "
         "max_tt_wait_ms=n/a"]
 

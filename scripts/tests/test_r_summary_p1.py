@@ -57,18 +57,18 @@ def test_b_sink_check_still_fails_on_old_tree(tmp_path):
 def test_r2b_skipped_frames_are_record_on_new_tree(tmp_path):
     # Arrange
     runs = tmp_path / "r"
-    tr.make_run(runs, "b1_581bb2e_R2-b_1", result=NEW,
+    tr.make_run(runs, "b1_e15c350_R2-b_1", result=NEW,
                 a={"processed_skipped": "7"})
-    tr.make_run(runs, "b1_581bb2e_R2-b_2", a={"processed_skipped": "7"})
+    tr.make_run(runs, "b1_e15c350_R2-b_2", a={"processed_skipped": "7"})
 
     # Act
     lines = tr.summarise(tmp_path)
 
     # Assert
-    new = tr.row(lines, "b1_581bb2e_R2-b_1")
+    new = tr.row(lines, "b1_e15c350_R2-b_1")
     assert new["check_processed_skipped"] == "record"
     assert "queue" in new["reason_check_processed_skipped"]
-    assert tr.row(lines, "b1_581bb2e_R2-b_2")["check_processed_skipped"] \
+    assert tr.row(lines, "b1_e15c350_R2-b_2")["check_processed_skipped"] \
         == "fail"
 
 

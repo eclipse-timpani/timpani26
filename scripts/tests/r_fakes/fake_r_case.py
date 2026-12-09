@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[3]
-COMMIT7 = {"pr": "581bb2e", "dev": "2487a60"}
+COMMIT7 = {"pr": "e15c350", "dev": "2487a60"}
 EXTRA = ("--series", "--tree")
 DEFAULT_KEYS = {"registered_tids_ok": "1", "scx_changes_before_stop": "0"}
 

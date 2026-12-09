@@ -103,33 +103,33 @@ def row(lines, run):
 
 def test_summary_prints_one_row_per_run_in_series_order(tmp_path):
     runs = tmp_path / "r"
-    for name in ("b1_581bb2e_B-lone-on_1", "b1_581bb2e_B-share_1",
-                 "b1_581bb2e_B-smoke_1", "b1_581bb2e_B-norm-on_1",
-                 "b1_581bb2e_R-zz_1"):
+    for name in ("b1_e15c350_B-lone-on_1", "b1_e15c350_B-share_1",
+                 "b1_e15c350_B-smoke_1", "b1_e15c350_B-norm-on_1",
+                 "b1_e15c350_R-zz_1"):
         make_run(runs, name)
     lines = summarise(tmp_path)
     names = [line.split()[0][4:] for line in lines if line.startswith("run=")]
-    assert names == ["b1_581bb2e_B-smoke_1", "b1_581bb2e_B-share_1",
-                     "b1_581bb2e_B-norm-on_1", "b1_581bb2e_B-lone-on_1",
-                     "b1_581bb2e_R-zz_1"]
+    assert names == ["b1_e15c350_B-smoke_1", "b1_e15c350_B-share_1",
+                     "b1_e15c350_B-norm-on_1", "b1_e15c350_B-lone-on_1",
+                     "b1_e15c350_R-zz_1"]
 
 
 def test_summary_ignores_run_directories_of_another_commit(tmp_path):
     # Bundle B runs (ac9ba39) left in the same runs directory are not rows.
     runs = tmp_path / "r"
-    make_run(runs, "b1_581bb2e_B-smoke_1")
+    make_run(runs, "b1_e15c350_B-smoke_1")
     make_run(runs, "b1_ac9ba39_B-smoke_1")
     lines = summarise(tmp_path)
     assert [line.split()[0] for line in lines if line.startswith("run=")] \
-        == ["run=b1_581bb2e_B-smoke_1"]
+        == ["run=b1_e15c350_B-smoke_1"]
     assert lines[-1].startswith("summary runs=1 ")
 
 
 def test_summary_ignores_directories_of_other_devices(tmp_path):
     runs = tmp_path / "r"
-    make_run(runs, "b1_581bb2e_R1-a_1")
-    make_run(runs, "b2_581bb2e_R1-a_1")
-    (runs / "b1_581bb2e_R1-a_1.console.txt").write_text("x\n")
+    make_run(runs, "b1_e15c350_R1-a_1")
+    make_run(runs, "b2_e15c350_R1-a_1")
+    (runs / "b1_e15c350_R1-a_1.console.txt").write_text("x\n")
     lines = summarise(tmp_path)
     assert [line for line in lines if line.startswith("run=")] == \
         [line for line in lines if "run=b1_" in line]
@@ -137,8 +137,8 @@ def test_summary_ignores_directories_of_other_devices(tmp_path):
 
 
 def test_good_r1a_run_passes_every_check(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1")
-    values = row(summarise(tmp_path), "b1_581bb2e_R1-a_1")
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R1-a_1")
     checks = {k: v for k, v in values.items() if k.startswith("check_")}
     assert set(checks.values()) == {"pass"}, checks
     assert values["missing"] == "none"
@@ -149,24 +149,24 @@ def test_good_r1a_run_passes_every_check(tmp_path):
 
 
 def test_check_result_fails_for_exited_early(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
              result={"result": "exited_early"})
-    assert row(summarise(tmp_path), "b1_581bb2e_R1-a_1")[
+    assert row(summarise(tmp_path), "b1_e15c350_R1-a_1")[
         "check_result"] == "fail"
 
 
 def test_check_placement_fails_when_one_snapshot_is_0(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
              result={"placement_S2_ok": "0"})
-    assert row(summarise(tmp_path), "b1_581bb2e_R1-a_1")[
+    assert row(summarise(tmp_path), "b1_e15c350_R1-a_1")[
         "check_placement"] == "fail"
 
 
 def test_check_with_missing_key_fails_and_lists_key_in_missing(tmp_path):
-    run_dir = make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    run_dir = make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
                        result={"registered_tids_ok": "n/a"})
     (run_dir / "o_stats.txt").unlink()
-    values = row(summarise(tmp_path), "b1_581bb2e_R1-a_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R1-a_1")
     assert values["check_registered_tids"] == "fail"
     assert values["check_o_notify_failed"] == "fail"
     assert values["missing"] == "registered_tids_ok,o_notify_failed"
@@ -174,68 +174,68 @@ def test_check_with_missing_key_fails_and_lists_key_in_missing(tmp_path):
 
 
 def test_check_tt_migrations_is_record_when_value_is_na(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
              result={"tt_task_migrations_delta": "n/a"})
-    values = row(summarise(tmp_path), "b1_581bb2e_R1-a_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R1-a_1")
     assert values["check_tt_migrations"] == "record"
     assert values["missing"] == "none"
 
 
 def test_check_tt_migrations_fails_for_a_migration(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
              result={"tt_task_migrations_delta": "1"})
-    assert row(summarise(tmp_path), "b1_581bb2e_R1-a_1")[
+    assert row(summarise(tmp_path), "b1_e15c350_R1-a_1")[
         "check_tt_migrations"] == "fail"
 
 
 def test_check_n_replenisher_expects_zero_watches_for_r6t(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R6-T_1",
+    make_run(tmp_path / "r", "b1_e15c350_R6-T_1",
              n={"replenisher_watches_last": "0"},
              g="cpu tt_task C3=6000\n", tt=TT_KEYS)
-    make_run(tmp_path / "r", "b1_581bb2e_R6-D_1",
+    make_run(tmp_path / "r", "b1_e15c350_R6-D_1",
              n={"replenisher_watches_last": "0"},
              g="cpu tt_task C3=6000\n", tt=TT_KEYS, cbs=cbs_keys())
     lines = summarise(tmp_path)
-    assert row(lines, "b1_581bb2e_R6-T_1")["check_n_replenisher"] == "pass"
-    assert row(lines, "b1_581bb2e_R6-D_1")["check_n_replenisher"] == "fail"
+    assert row(lines, "b1_e15c350_R6-T_1")["check_n_replenisher"] == "pass"
+    assert row(lines, "b1_e15c350_R6-D_1")["check_n_replenisher"] == "fail"
 
 
 def test_check_n_kick_slowed_fails_when_a_failure_was_logged(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
              n={"kick_runs_failed_last": "3"})
-    assert row(summarise(tmp_path), "b1_581bb2e_R1-a_1")[
+    assert row(summarise(tmp_path), "b1_e15c350_R1-a_1")[
         "check_n_kick_slowed"] == "fail"
 
 
 def test_check_no_promote_stats_fails_when_key_is_present(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1",
              n={"stats_promote_stats": "unreadable"})
-    assert row(summarise(tmp_path), "b1_581bb2e_R1-a_1")[
+    assert row(summarise(tmp_path), "b1_e15c350_R1-a_1")[
         "check_no_promote_stats"] == "fail"
 
 
 def test_check_sink_faults_compares_sink_summary_with_faults_forwarded(
         tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1")
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_2",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1")
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_2",
              n={"faults_forwarded": "6"})
-    make_run(tmp_path / "r", "b1_581bb2e_R1-b_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-b_1",
              sink="fault_sink_version=1\n")
     lines = summarise(tmp_path)
-    assert row(lines, "b1_581bb2e_R1-a_1")["check_sink_faults"] == "pass"
-    assert row(lines, "b1_581bb2e_R1-a_2")["check_sink_faults"] == "fail"
-    values = row(lines, "b1_581bb2e_R1-b_1")
+    assert row(lines, "b1_e15c350_R1-a_1")["check_sink_faults"] == "pass"
+    assert row(lines, "b1_e15c350_R1-a_2")["check_sink_faults"] == "fail"
+    values = row(lines, "b1_e15c350_R1-b_1")
     assert values["check_sink_faults"] == "fail"
     assert "sink_faults" in values["missing"]
 
 
 def test_check_kmsg_stall_and_scx_stable_are_record_for_r5(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R5_1",
+    make_run(tmp_path / "r", "b1_e15c350_R5_1",
              result={"scx_changes_before_stop": "1", "stop_sent_unix": "5.0",
                      "scx_disabled_after_stop_s": "0.5",
                      "timpani_n_exited_after_stop": "1"},
              k={"kmsg_new_stall": "1", "kmsg_after_disable_reason": "none"})
-    values = row(summarise(tmp_path), "b1_581bb2e_R5_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R5_1")
     assert values["check_kmsg_stall"] == "record"
     assert values["check_scx_stable"] == "record"
     assert values["kmsg_new_stall"] == "1"
@@ -244,58 +244,58 @@ def test_check_kmsg_stall_and_scx_stable_are_record_for_r5(tmp_path):
 
 
 def test_check_throttle_only_for_r1b_and_r2b(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-b_1",
+    make_run(tmp_path / "r", "b1_e15c350_R1-b_1",
              n={"stats_kicks": "0"})
-    make_run(tmp_path / "r", "b1_581bb2e_R2-a_1")
+    make_run(tmp_path / "r", "b1_e15c350_R2-a_1")
     lines = summarise(tmp_path)
-    values = row(lines, "b1_581bb2e_R1-b_1")
+    values = row(lines, "b1_e15c350_R1-b_1")
     assert values["check_throttle"] == "fail"
     assert values["late_within_100us_pct"] == "99.00"
-    assert "check_throttle" not in row(lines, "b1_581bb2e_R2-a_1")
+    assert "check_throttle" not in row(lines, "b1_e15c350_R2-a_1")
 
 
 def test_r2b_uses_c1_criteria_not_published_not_processed(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R2-b_1")
-    make_run(tmp_path / "r", "b1_581bb2e_R2-b_2",
+    make_run(tmp_path / "r", "b1_e15c350_R2-b_1")
+    make_run(tmp_path / "r", "b1_e15c350_R2-b_2",
              a={"processed_skipped": "2"})
     lines = summarise(tmp_path)
-    good = row(lines, "b1_581bb2e_R2-b_1")
+    good = row(lines, "b1_e15c350_R2-b_1")
     for name in ("processed_duplicates", "processed_out_of_order",
                  "processed_skipped", "c_frames_in_window", "throttle"):
         assert good[f"check_{name}"] == "pass"
     assert good["published_not_processed"] == "900"
     assert "check_published_not_processed" not in good
-    assert row(lines, "b1_581bb2e_R2-b_2")["check_processed_skipped"] == \
+    assert row(lines, "b1_e15c350_R2-b_2")["check_processed_skipped"] == \
         "fail"
 
 
 def test_r2a_records_backlog_keys(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R2-a_1")
-    values = row(summarise(tmp_path), "b1_581bb2e_R2-a_1")
+    make_run(tmp_path / "r", "b1_e15c350_R2-a_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R2-a_1")
     assert values["backlog_at_window_end"] == "880"
     assert values["c_done_spacing_ms_p99"] == "n/a"
     assert "check_processed_skipped" not in values
 
 
 def test_r3_checks_scx_enabled_until_stop_and_records_events(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R3_1",
+    make_run(tmp_path / "r", "b1_e15c350_R3_1",
              result={"scx_enabled_until_stop": "0"},
              k={"scx_ev_enq_skip_migration_disabled_end": "7"})
-    values = row(summarise(tmp_path), "b1_581bb2e_R3_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R3_1")
     assert values["check_scx_enabled_until_stop"] == "fail"
     assert values["scx_ev_enq_skip_migration_disabled_end"] == "7"
     assert values["scx_ev_enq_skip_migration_disabled_running"] == "n/a"
 
 
 def test_check_gpdata_tt_cpu_fails_when_tt_ran_on_two_cpus(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R6-D_1",
+    make_run(tmp_path / "r", "b1_e15c350_R6-D_1",
              g="file=t26s2.gpdata\ncpu tt_task C3=6000 C2=1\n"
                "cpu cbs_task C2=10\n", tt=TT_KEYS, cbs=cbs_keys())
-    make_run(tmp_path / "r", "b1_581bb2e_R6-D_2",
+    make_run(tmp_path / "r", "b1_e15c350_R6-D_2",
              g="cpu tt_task C3=6000\n", tt=TT_KEYS, cbs=cbs_keys())
     lines = summarise(tmp_path)
-    assert row(lines, "b1_581bb2e_R6-D_1")["check_gpdata_tt_cpu"] == "fail"
-    assert row(lines, "b1_581bb2e_R6-D_2")["check_gpdata_tt_cpu"] == "pass"
+    assert row(lines, "b1_e15c350_R6-D_1")["check_gpdata_tt_cpu"] == "fail"
+    assert row(lines, "b1_e15c350_R6-D_2")["check_gpdata_tt_cpu"] == "pass"
 
 
 def test_parse_gp_cpu_line():
@@ -312,23 +312,23 @@ IRQ_OK = {"irq_cpu30_without_local_timer": "100",
 
 def test_check_r6x_clean_fails_when_foreign_run_time_is_too_high(tmp_path):
     runs = tmp_path / "r"
-    make_run(runs, "a_581bb2e_R6-X_1", i=IRQ_OK,
+    make_run(runs, "a_e15c350_R6-X_1", i=IRQ_OK,
              g="cpu tt_task C31=6000\n", tt=TT_KEYS, cbs=cbs_keys())
-    make_run(runs, "a_581bb2e_R6-X_2", i=IRQ_OK,
+    make_run(runs, "a_e15c350_R6-X_2", i=IRQ_OK,
              result={"foreign_run_ms_S1_S3": "120.001"},
              g="cpu tt_task C31=6000\n", tt=TT_KEYS, cbs=cbs_keys())
-    make_run(runs, "a_581bb2e_R6-X_3",
+    make_run(runs, "a_e15c350_R6-X_3",
              i={**IRQ_OK, "irq_cpu30_without_local_timer": "121"},
              g="cpu tt_task C31=6000\n", tt=TT_KEYS, cbs=cbs_keys())
     lines = summarise(tmp_path, "a")
-    assert row(lines, "a_581bb2e_R6-X_1")["check_r6x_clean"] == "pass"
-    assert row(lines, "a_581bb2e_R6-X_2")["check_r6x_clean"] == "fail"
-    assert row(lines, "a_581bb2e_R6-X_3")["check_r6x_clean"] == "fail"
+    assert row(lines, "a_e15c350_R6-X_1")["check_r6x_clean"] == "pass"
+    assert row(lines, "a_e15c350_R6-X_2")["check_r6x_clean"] == "fail"
+    assert row(lines, "a_e15c350_R6-X_3")["check_r6x_clean"] == "fail"
     assert lines[-1].endswith("not_counted=2")
 
 
 def r6d(runs, rep, tt_share, **extra):
-    make_run(runs, f"b1_581bb2e_R6-D_{rep}", g="cpu tt_task C3=6000\n",
+    make_run(runs, f"b1_e15c350_R6-D_{rep}", g="cpu tt_task C3=6000\n",
              tt=TT_KEYS, cbs=cbs_keys(tt=tt_share), **extra)
 
 
@@ -365,9 +365,9 @@ def test_r6_line_excludes_runs_that_did_not_complete(tmp_path):
 
 def test_r6_line_excludes_unclean_r6x_runs(tmp_path):
     runs = tmp_path / "r"
-    make_run(runs, "a_581bb2e_R6-X_1", i=IRQ_OK,
+    make_run(runs, "a_e15c350_R6-X_1", i=IRQ_OK,
              g="cpu tt_task C31=6000\n", tt=TT_KEYS, cbs=cbs_keys(tt=0.9))
-    make_run(runs, "a_581bb2e_R6-X_2",
+    make_run(runs, "a_e15c350_R6-X_2",
              i={**IRQ_OK, "irq_cpu31_without_local_timer": "500"},
              g="cpu tt_task C31=6000\n", tt=TT_KEYS, cbs=cbs_keys(tt=0.1))
     values = r6_line(summarise(tmp_path, "a"), "R6-X")
@@ -376,7 +376,7 @@ def test_r6_line_excludes_unclean_r6x_runs(tmp_path):
 
 
 def test_r6_line_is_na_for_r6t(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R6-T_1",
+    make_run(tmp_path / "r", "b1_e15c350_R6-T_1",
              n={"replenisher_watches_last": "0"},
              g="cpu tt_task C3=6000\n", tt=TT_KEYS)
     values = r6_line(summarise(tmp_path), "R6-T")
@@ -387,7 +387,7 @@ def test_r6_line_is_na_for_r6t(tmp_path):
 def test_r6tt_line_sums_late_release_clock_and_unexplained_over_counted_runs(
         tmp_path):
     r6d(tmp_path / "r", 1, 0.9)
-    make_run(tmp_path / "r", "b1_581bb2e_R6-D_2", g="cpu tt_task C3=6000\n",
+    make_run(tmp_path / "r", "b1_e15c350_R6-D_2", g="cpu tt_task C3=6000\n",
              tt={**TT_KEYS, "tt_short_unpaired": "3",
                  "tt_short_unpaired_offset_step": "1"},
              cbs=cbs_keys(tt=0.9))
@@ -457,8 +457,8 @@ def test_r6_0_missing_directory_gives_one_line_and_exit_0(tmp_path, capsys,
 
 
 def test_summary_line_counts_runs_with_and_without_fail(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_1")
-    make_run(tmp_path / "r", "b1_581bb2e_R1-a_2",
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_1")
+    make_run(tmp_path / "r", "b1_e15c350_R1-a_2",
              result={"result": "setup_failed"})
     assert summarise(tmp_path)[-1] == ("summary runs=2 all_pass=1 "
                                        "with_fail=1 not_counted=0")
@@ -478,7 +478,7 @@ def test_exit_2_on_usage_error(argv, capsys):
 
 
 def test_values_with_spaces_do_not_break_the_row(tmp_path):
-    make_run(tmp_path / "r", "b1_581bb2e_R5_1",
+    make_run(tmp_path / "r", "b1_e15c350_R5_1",
              k={"kmsg_after_disable_reason": "runnable task stall"})
-    values = row(summarise(tmp_path), "b1_581bb2e_R5_1")
+    values = row(summarise(tmp_path), "b1_e15c350_R5_1")
     assert values["kmsg_after_disable_reason"] == "runnable_task_stall"
