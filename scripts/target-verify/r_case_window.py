@@ -8,7 +8,8 @@ end of the window, on the monotonic clock, with three events in time order:
 - S2: series E reads the Event slot (evt_slot_mid.txt), snapshot,
   env_running, ss_running.txt; R5 and E-stop also send the recovery
   STOP for verify_wl_cbs and record stop_sent_unix;
-- window end: snapshot S3, irq_end.txt, env_end; result "completed".
+- window end: snapshot S3, the end of a series S trace, irq_end.txt,
+  env_end; result "completed".
 
 Between events, and once more after the window-end work, the loop checks
 the started processes: one of EARLY_WATCH that ends gives "exited_early"
@@ -21,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, List, Tuple
 
+import r_case_trace
 from r_case_ctx import RunContext
 from r_case_evt import write_mid_slot
 from r_case_ready import EARLY_WATCH
@@ -84,6 +86,7 @@ def at_s2(ctx: RunContext) -> None:
 
 def at_window_end(ctx: RunContext) -> None:
     snapshot(ctx, "S3")
+    r_case_trace.end(ctx)
     write_irq_file(ctx, "irq_end.txt")
     run_env(ctx, "end")
     ctx.events.event("window_end")

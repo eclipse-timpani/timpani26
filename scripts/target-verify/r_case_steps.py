@@ -5,7 +5,9 @@ Start steps of the bundle R case runner (design E, runner.md 6.5 steps
 1-15): settings, env_before, cgroup, clock sampler (only for a case with
 sampler=True; no bundle B case starts it), fault sink, timpani-o, consumer,
 producer, placement and S0, scx_watch, timpani-n, mock_pullpiri, the table
-and T0, S1. The window itself is in r_case_window.py.
+and T0, S1, and for a series S run the trace set-up after the settings and
+the trace start at S1 (r_case_trace.py). The window itself is in
+r_case_window.py.
 
 Every start step has a limit; a miss raises SetupFailed(<reason>) and the
 caller takes the stop path. Command lines: runner.md 1.4.
@@ -19,6 +21,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import r_case_ready as ready
+import r_case_trace
 from r_case_ctx import RunContext, SetupFailed
 from r_case_ready import exit_reason
 from r_case_record import fmt3, fmt6, write_irq
@@ -129,7 +132,7 @@ def await_ready(ctx: RunContext, label: str, is_ready: Callable[[], bool],
 
 def run_env(ctx: RunContext, moment: str) -> None:
     """env_report.sh (runner.md 1.4); a failure is a tool error only."""
-    paths, ex = ctx.paths, ctx.paths.build / BUILD_EX
+    paths, ex = ctx.paths, ctx.paths.example
     n_build = _n_build(ctx)
     argv = ["bash", _tools(ctx, "env_report.sh"), "-r", str(paths.src),
             "-b", str(n_build), "-b", str(paths.build / BUILD_O),
@@ -252,19 +255,24 @@ def _app_argv(ctx: RunContext, rel: str,
         (f"./{rel}",) + args
 
 
-def app_program(build: Path, case: Case, label: str) -> Tuple[Path, str]:
+def app_program(build: Path, case: Case, label: str,
+                example: Optional[Path] = None) -> Tuple[Path, str]:
     """(build directory, program relative to it) of an application: the
-    producer and the FCW consumer from build/ex, evttask from build/sa."""
+    producer and the FCW consumer from the example build (build/ex unless
+    given: Paths.example, the same for every source tree), evttask from
+    build/sa."""
+    ex = build / BUILD_EX if example is None else example
     if label != "consumer":
-        return build / BUILD_EX, EXAMPLE_REL_PRODUCER
+        return ex, EXAMPLE_REL_PRODUCER
     if case.app == APP_EVT:
         return build / BUILD_SA, EVT_REL
-    return build / BUILD_EX, EXAMPLE_REL_CONSUMER
+    return ex, EXAMPLE_REL_CONSUMER
 
 
 def start_app(ctx: RunContext, label: str) -> Optional[str]:
     consumer = label == "consumer"
-    directory, rel = app_program(ctx.paths.build, ctx.case, label)
+    directory, rel = app_program(ctx.paths.build, ctx.case, label,
+                                 ctx.paths.example)
     args = ctx.case.consumer_args if consumer else ctx.case.producer_args
     detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args),
                               directory,
@@ -388,6 +396,8 @@ def set_t0(ctx: RunContext, t0: float) -> None:
 def run_setup(ctx: RunContext) -> None:
     """Settings to S1 (runner.md 6.5 steps 1-15)."""
     record_settings(ctx)
+    r_case_trace.note_settings(ctx)
+    r_case_trace.prepare(ctx)
     run_env(ctx, "before")
     step(ctx, "cgroup_mkdir", lambda: make_cgroup(ctx))
     if ctx.case.sampler:
@@ -405,6 +415,7 @@ def run_setup(ctx: RunContext) -> None:
     step(ctx, "mock", lambda: start_mock(ctx))
     step(ctx, "table", lambda: wait_table(ctx))
     snapshot(ctx, "S1")
+    r_case_trace.begin(ctx)
     ctx.registrations = parse_registrations(
         ready.texts_of(ctx.run_file("n.log")),
         ready.texts_of(ctx.run_file("o.log")))

@@ -16,6 +16,10 @@ runs, stops only what was started, in a fixed order:
    process is left)   9b final state
 10 placement keys and placement.txt, statistics, scheduler keys, chown
 
+A series S run has three more steps (r_case_trace.py): trace_off first,
+trace_save (save the trace, remove the instances) after the final state
+and stall (stall keys, trace excerpt) after the statistics.
+
 Each step runs on its own; a failing step is recorded and the next runs.
 """
 
@@ -28,6 +32,7 @@ from pathlib import Path
 from typing import (Callable, FrozenSet, List, Mapping, Optional, Sequence,
                     Tuple)
 
+import r_case_trace
 from r_case_ctx import RunContext
 from r_case_evt import is_evt_case, stop_evt_app
 from r_case_ready import sched_ext_state, texts_of
@@ -335,19 +340,26 @@ def run_stop_path(ctx: RunContext) -> None:
         ctx.events.event("stop_path_start", reason=ctx.result)
     except Exception:  # never skip the steps below
         ctx.cleanup_failed.append("start")
-    first: Tuple[Tuple[str, Callable[[], None]], ...] = (
+    Steps = Tuple[Tuple[str, Callable[[], None]], ...]
+    first: Steps = (
         (("evt_app", lambda: stop_evt_app(ctx, app_ladder(ctx.limits))),)
         if is_evt_case(ctx) else ())
-    steps: Tuple[Tuple[str, Callable[[], None]], ...] = first + (
+    trace_first: Steps = ()
+    trace_save: Steps = ()
+    stall: Steps = ()
+    if r_case_trace.is_series_s(ctx):
+        off, save, keys = r_case_trace.stop_steps(ctx)
+        trace_first, trace_save, stall = (off,), (save,), (keys,)
+    steps: Steps = trace_first + first + (
         ("n", lambda: stop_n(ctx)), ("detach", lambda: wait_detach(ctx)),
         ("apps", lambda: stop_apps(ctx)), ("tools", lambda: stop_tools(ctx)),
         ("reader", lambda: stop_reader(ctx)),
         ("env_after", lambda: env_after(ctx)),
         ("cgroup", lambda: remove_cgroup(ctx)),
         ("scan", lambda: final_scan(ctx)), ("shm", lambda: clean_shm(ctx)),
-        ("final_state", lambda: final_state(ctx)),
+        ("final_state", lambda: final_state(ctx))) + trace_save + (
         ("placement", lambda: write_placement(ctx)),
-        ("statistics", lambda: statistics(ctx)),
+        ("statistics", lambda: statistics(ctx))) + stall + (
         ("scx", lambda: scx_keys(ctx, stop_started)),
         ("r5", lambda: r5_keys(ctx)), ("chown", lambda: chown_all(ctx)))
     for name, action in steps:

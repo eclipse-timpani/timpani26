@@ -14,6 +14,11 @@ constants; a decision of the project leader changes one line.
 Sources: bundle R design (sections A-I), the author's corrections (C-1 ..
 C-4) and the runner spec (runner.md section 2). Code references are to
 commit ac9ba39; those of the E cases to commit 1678138.
+
+Series S (stall comparison before the merge of PR #87): B-share S_REPS
+times on one source tree, "pr" (the PR head, the default of every tool)
+or "dev" (develop_1.0, its own source and build directories); every even
+rep records a scheduler trace (r_trace.py).
 """
 
 from __future__ import annotations
@@ -27,6 +32,8 @@ from typing import FrozenSet, Mapping, Optional, Tuple
 RUNNER_VERSION = 1
 CODE_COMMIT = "581bb2eb529d9c255480fcfbd1347b4d43ce6ac9"
 CODE_COMMIT7 = "581bb2e"
+DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"   # develop_1.0
+COMMIT7_LEN = 7
 BASE_DIR_NAME = "t26s2"
 NODE_NAME = "t26s2"                       # D-3
 LOCAL_HOST = "127.0.0.1"
@@ -129,6 +136,50 @@ EVT_BURST = EVT_BASE + ("--period-us", "40000", "--work-us", "500",
 EVT_FULL = EVT_BASE + ("--period-us", "40000", "--work-us", "10000",
                        "--burst", "12", "--burst-gap-us", "0")
 RUN_R6_0 = False                          # bundle B C7: R6-0 not in series
+# Series S: B-share repeated on one source tree, every even rep traced.
+S_REPS = 20
+S_CASE = "B-share"
+TRACED_REP_EVERY = 2
+# The stall rule of series S (r_summary_s.py): two TT periods, the stall
+# of the three-round run was 232-255 ms of TT wait.
+STALL_MAX_PERIOD_MS = 40.0
+STALL_MAX_TT_WAIT_MS = 100.0
+STALL_MAX_DMISS_LINES = 0
+
+
+@dataclass(frozen=True)
+class SourceTree:
+    """A source tree of the runner: its commit, the source and build
+    directories under $HOME/t26s2, and whether its timpani-n CMake knows
+    TIMPANI_SCX_ENQ_LAST (develop_1.0 does not)."""
+    name: str
+    commit: str
+    src_rel: str
+    build_rel: str
+    has_enq_last: bool
+
+    @property
+    def commit7(self) -> str:
+        return self.commit[:COMMIT7_LEN]
+
+
+TREE_PR = "pr"
+TREE_DEV = "dev"
+DEFAULT_TREE = TREE_PR
+SOURCE_TREES: Mapping[str, SourceTree] = types.MappingProxyType({
+    TREE_PR: SourceTree(TREE_PR, CODE_COMMIT, "src", "build", True),
+    TREE_DEV: SourceTree(TREE_DEV, DEV_COMMIT, "src-dev", "build-dev", False),
+})
+
+
+@dataclass(frozen=True)
+class RunOptions:
+    """What r_series.py tells one run beyond device, case and rep."""
+    tree: str = DEFAULT_TREE
+    series: Optional[str] = None
+
+
+DEFAULT_OPTIONS = RunOptions()
 
 
 @dataclass(frozen=True)
@@ -256,6 +307,8 @@ class Paths:
     tools_dir: Path
     data_dir: Path
     build: Path
+    example: Path         # build/ex of the pr tree, shared by every tree
+    trace: Path           # out/trace: gzip trace files of series S
     runs: Path
     r6_0: Path
     out: Path
@@ -397,17 +450,29 @@ def _series_of(cases: Tuple[Case, ...]) -> Tuple[Tuple[str, int], ...]:
 
 SERIES_B = "B"
 SERIES_E = "E"
+SERIES_S = "S"
 SERIES: Tuple[Tuple[str, int], ...] = _series_of(B_CASES)
+# The series that start with a smoke case (r_series.SMOKE_CASES).
 SERIES_BY_NAME: Mapping[str, Tuple[Tuple[str, int], ...]] = \
     types.MappingProxyType({SERIES_B: SERIES, SERIES_E: _series_of(E_CASES)})
+SERIES_S_RUNS: Tuple[Tuple[str, int], ...] = tuple(
+    (S_CASE, rep) for rep in range(1, S_REPS + 1))
+# Every series the runner can run: series S has no smoke case.
+ALL_SERIES: Mapping[str, Tuple[Tuple[str, int], ...]] = \
+    types.MappingProxyType({**SERIES_BY_NAME, SERIES_S: SERIES_S_RUNS})
 
 
-def paths_for(home: Path) -> Paths:
+def paths_for(home: Path, tree: str = DEFAULT_TREE) -> Paths:
+    """The paths of a tree: only src and build depend on it."""
     base = home / BASE_DIR_NAME
     tools_dir = base / "tools" / "scripts" / "target-verify"
-    return Paths(home=home, base=base, src=base / "src",
+    source = SOURCE_TREES[tree]
+    shared_build = base / SOURCE_TREES[DEFAULT_TREE].build_rel
+    return Paths(home=home, base=base, src=base / source.src_rel,
                  tools_tree=base / "tools", tools_dir=tools_dir,
-                 data_dir=tools_dir / "r_data", build=base / "build",
+                 data_dir=tools_dir / "r_data", build=base / source.build_rel,
+                 example=shared_build / BUILD_EX,
+                 trace=base / "out" / "trace",
                  runs=base / "out" / "r", r6_0=base / "out" / "r6_0",
                  out=base / "out", lock=base / "r.lock",
                  series_lock=base / "series.lock",
@@ -415,8 +480,10 @@ def paths_for(home: Path) -> Paths:
                  old_logs=home / OLD_LOGS_REL)
 
 
-def run_name(device_id: str, case_name: str, rep: int) -> str:
-    return RUN_NAME_FORMAT.format(device=device_id, commit7=CODE_COMMIT7,
+def run_name(device_id: str, case_name: str, rep: int,
+             tree: str = DEFAULT_TREE) -> str:
+    return RUN_NAME_FORMAT.format(device=device_id,
+                                  commit7=SOURCE_TREES[tree].commit7,
                                   case=case_name, rep=rep)
 
 
@@ -431,8 +498,19 @@ def show_path(path: Path, home: Path) -> str:
     return f"{HOME_TEXT}/{relative}"
 
 
+def _tree_error(series: Optional[str], tree: str) -> Optional[str]:
+    if tree not in SOURCE_TREES:
+        return f"unknown tree {tree}"
+    if tree != DEFAULT_TREE and series != SERIES_S:
+        return f"tree {tree} is only for series {SERIES_S}"
+    return None
+
+
 def usage_error(config: RunnerConfig, device_id: str, case_name: str,
-                rep: int) -> Optional[str]:
+                rep: int, series: Optional[str] = None,
+                tree: str = DEFAULT_TREE) -> Optional[str]:
+    """None if the run may be asked for. A run of series S (B-share only)
+    may have rep 1..S_REPS; any other run keeps 1..case.reps."""
     if device_id not in config.devices:
         return f"unknown device {device_id}"
     case = config.cases.get(case_name)
@@ -440,6 +518,16 @@ def usage_error(config: RunnerConfig, device_id: str, case_name: str,
         return f"unknown case {case_name}"
     if device_id not in case.devices:
         return f"case {case_name} is not run on device {device_id}"
+    tree_error = _tree_error(series, tree)
+    if tree_error is not None:
+        return tree_error
+    if series == SERIES_S:
+        if case_name != S_CASE:
+            return f"case {case_name} is not in series {SERIES_S}"
+        if not 1 <= rep <= S_REPS:
+            return (f"rep must be 1..{S_REPS} for case {case_name} "
+                    f"in series {SERIES_S}")
+        return None
     if not 1 <= rep <= case.reps:
         return f"rep must be 1..{case.reps} for case {case_name}"
     return None
@@ -447,8 +535,13 @@ def usage_error(config: RunnerConfig, device_id: str, case_name: str,
 
 def series_for(config: RunnerConfig, device_id: str,
                series: str = SERIES_B) -> Tuple[Tuple[str, int], ...]:
-    return tuple((case, rep) for case, rep in SERIES_BY_NAME[series]
-                 if usage_error(config, device_id, case, rep) is None)
+    return tuple((case, rep) for case, rep in ALL_SERIES[series]
+                 if usage_error(config, device_id, case, rep, series) is None)
+
+
+def is_traced(series: Optional[str], rep: int) -> bool:
+    """Every even rep of series S records a scheduler trace."""
+    return series == SERIES_S and rep % TRACED_REP_EVERY == 0
 
 
 def series_of_case(case_name: str) -> Optional[str]:

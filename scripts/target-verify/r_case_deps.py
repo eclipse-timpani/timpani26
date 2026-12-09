@@ -31,6 +31,7 @@ from r_place_cpus import format_cpu_list
 from r_precheck import ProbeResult
 from r_precheck_sys import our_processes
 from r_proc import REAL_CLOCK, Clock
+from r_trace import REAL_TRACE_OPS, TraceOps
 
 STDBUF = ("stdbuf", "-oL", "-eL")
 VENV_PROBE_CODE = ("import grpc, yaml, google.protobuf; "
@@ -70,6 +71,7 @@ class Deps:
     config: RunnerConfig
     scan_ours: ScanFn = our_processes
     allow_sigkill_n: bool = ALLOW_SIGKILL_TIMPANI_N
+    trace_ops: TraceOps = REAL_TRACE_OPS      # series S tracefs mkdir/rmdir
 
 
 def sudo_ids_from(environ: Mapping[str, str]) -> Optional[Tuple[int, int]]:

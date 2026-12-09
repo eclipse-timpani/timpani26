@@ -16,13 +16,20 @@ C9).
    exit 2, 3, 4 stop; the first case (B-smoke, E-norm) stops the series
    unless it completed with every placement_S<k>_ok=1,
    registered_tids_ok=1 and scx_changes_before_stop=0.
-4. r_summary.py into $HOME/t26s2/out/summary_<device>.txt (series B) or
-   summary_<device>_E.txt (series E).
+4. r_summary.py into $HOME/t26s2/out/summary_<device>.txt (series B),
+   summary_<device>_E.txt (series E) or summary_<device>_S_<commit7>.txt
+   (series S).
+
+Series S (B-share rep 1..20, no smoke case, every even rep traced) runs
+on one source tree: --tree pr (default) or dev; r_case.py and r_summary.py
+get "--series S --tree <tree>". Series B and E run only on tree pr and
+their command lines are unchanged.
 
 Launch (detached, design H):
     setsid nohup sudo -n env "PATH=$PATH" python3 \\
         $HOME/t26s2/tools/scripts/target-verify/r_series.py --device <d> \\
         [--series E] > $HOME/t26s2/out/series_<d>.log 2>&1 < /dev/null &
+    (series S: --series S --tree <pr|dev>, log series_<d>_S_<commit7>.log)
 The last line is always "series_done exit=<n>".
 
 Series exit status: 0 the list ran; 1 two errors in a row, interrupted or
@@ -50,10 +57,11 @@ from types import FrameType  # noqa: E402
 from typing import (IO, Callable, Dict, List, Mapping,  # noqa: E402
                     Optional, Sequence, Tuple)
 
-from r_config import (CONSOLE_SUFFIX, DEFAULT_CONFIG, OLD_BPFSTATS_RUNS,
-                      OLD_BPFSTATS_SET, OLD_RUNS, RUN_R6_0, SERIES_B,
-                      SERIES_BY_NAME, Paths, RunnerConfig, paths_for,
-                      run_name, series_for, show_path, usage_error)
+from r_config import (ALL_SERIES, CONSOLE_SUFFIX, DEFAULT_CONFIG,
+                      DEFAULT_TREE, OLD_BPFSTATS_RUNS, OLD_BPFSTATS_SET,
+                      OLD_RUNS, RUN_R6_0, SERIES_B, SERIES_S, SOURCE_TREES,
+                      Paths, RunnerConfig, paths_for, run_name, series_for,
+                      show_path, usage_error)
 from r_proc import REAL_CLOCK, Clock, wait_until
 
 EXIT_OK = 0
@@ -124,6 +132,14 @@ class SeriesDeps:
     case_grace_s: float = CASE_GRACE_S
     poll_s: float = POLL_S
     series: str = SERIES_B
+    tree: str = DEFAULT_TREE
+
+    def case_options(self) -> Tuple[str, ...]:
+        """--series and --tree for r_case.py and r_summary.py: only series
+        S has them, so the B and E command lines stay as they were."""
+        if self.series != SERIES_S:
+            return ()
+        return ("--series", SERIES_S, "--tree", self.tree)
 
 
 class SeriesState:
@@ -159,7 +175,7 @@ class Series:
         self.device = device
         self.deps = deps
         self.state = state
-        self.paths: Paths = paths_for(deps.home)
+        self.paths: Paths = paths_for(deps.home, deps.tree)
 
     def line(self, event: str, **keys: object) -> None:
         parts = [event, f"t={self.deps.clock.wall():.3f}"]
@@ -260,7 +276,7 @@ class Series:
     def run_one(self, case_name: str, rep: int, console: Path) -> int:
         argv = [self.deps.python, str(self.paths.tools_dir / "r_case.py"),
                 "--device", self.device, "--case", case_name,
-                "--rep", str(rep)]
+                "--rep", str(rep), *self.deps.case_options()]
         with open(console, "x", encoding="utf-8") as out:
             self.state.case = subprocess.Popen(
                 argv, stdout=out, stderr=subprocess.STDOUT,
@@ -345,7 +361,7 @@ def run_list(series: Series) -> int:
     for index, (case_name, rep) in enumerate(runs, start=1):
         if series.state.stop_requested:
             return series.stop("interrupted", EXIT_ERROR)
-        name = run_name(series.device, case_name, rep)
+        name = run_name(series.device, case_name, rep, series.deps.tree)
         console = series.paths.runs / f"{name}{CONSOLE_SUFFIX}"
         if console.exists():
             return series.stop("console_exists", EXIT_NOT_STARTED,
@@ -368,16 +384,22 @@ def run_list(series: Series) -> int:
     return EXIT_OK
 
 
-def summary_name(device: str, series_name: str) -> str:
+def summary_name(device: str, series_name: str,
+                 commit7: str = SOURCE_TREES[DEFAULT_TREE].commit7) -> str:
     """summary_<d>.txt for series B (as before), summary_<d>_<S>.txt for
-    another series, so that series E does not meet the B summary."""
+    series E, so that it does not meet the B summary, and
+    summary_<d>_S_<commit7>.txt for series S, one per source tree."""
     if series_name == SERIES_B:
         return f"summary_{device}.txt"
+    if series_name == SERIES_S:
+        return f"summary_{device}_{series_name}_{commit7}.txt"
     return f"summary_{device}_{series_name}.txt"
 
 
 def write_summary(series: Series) -> None:
-    out = series.paths.out / summary_name(series.device, series.deps.series)
+    out = series.paths.out / summary_name(
+        series.device, series.deps.series,
+        SOURCE_TREES[series.deps.tree].commit7)
     try:
         handle = open(out, "x", encoding="utf-8")
     except FileExistsError:
@@ -386,7 +408,8 @@ def write_summary(series: Series) -> None:
     with handle:
         argv = (series.deps.python,
                 str(series.paths.tools_dir / "r_summary.py"),
-                "--device", series.device, "--series", series.deps.series)
+                "--device", series.device, "--series", series.deps.series,
+                *series.deps.case_options()[2:])
         status = run_as_user(argv, handle, sys.stderr,
                              series.deps.config.limits.stats_tool_s, None,
                              series.deps.base_env)
@@ -450,7 +473,8 @@ def run_series(device: str, deps: SeriesDeps) -> int:
 
 
 def real_series_deps(home: Path, environ: Mapping[str, str],
-                     series_name: str = SERIES_B) -> SeriesDeps:
+                     series_name: str = SERIES_B,
+                     tree: str = DEFAULT_TREE) -> SeriesDeps:
     def sudo_ids() -> Optional[Tuple[int, int]]:
         try:
             return int(environ["SUDO_UID"]), int(environ["SUDO_GID"])
@@ -463,23 +487,38 @@ def real_series_deps(home: Path, environ: Mapping[str, str],
         clock=REAL_CLOCK, chown=os.chown,
         base_env={**environ, NO_BYTECODE_KEY: NO_BYTECODE_VALUE},
         emit=lambda line: print(line, flush=True), run_as=run_as_user,
-        series=series_name)
+        series=series_name, tree=tree)
+
+
+def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """The arguments; SystemExit on a usage error."""
+    parser = argparse.ArgumentParser(
+        description="Run series B (default), E or S of one device.")
+    parser.add_argument("--device", required=True)
+    parser.add_argument("--series", default=SERIES_B,
+                        choices=sorted(ALL_SERIES))
+    parser.add_argument("--tree", default=DEFAULT_TREE,
+                        choices=sorted(SOURCE_TREES))
+    return parser.parse_args(argv)
+
+
+def _usage(args: argparse.Namespace) -> Optional[str]:
+    if args.device not in DEFAULT_CONFIG.devices:
+        return usage_error(DEFAULT_CONFIG, args.device, '', 1)
+    if args.tree != DEFAULT_TREE and args.series != SERIES_S:
+        return f"tree {args.tree} is only for series {SERIES_S}"
+    return None
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Run series B (default) or E of one device.")
-    parser.add_argument("--device", required=True)
-    parser.add_argument("--series", default=SERIES_B,
-                        choices=sorted(SERIES_BY_NAME))
     try:
-        args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+        args = parse_arguments(sys.argv[1:] if argv is None else argv)
     except SystemExit:
         print(f"series_done exit={EXIT_USAGE}", flush=True)
         return EXIT_USAGE
-    if args.device not in DEFAULT_CONFIG.devices:
-        print(f"error: {usage_error(DEFAULT_CONFIG, args.device, '', 1)}",
-              file=sys.stderr)
+    error = _usage(args)
+    if error is not None:
+        print(f"error: {error}", file=sys.stderr)
         print(f"series_done exit={EXIT_USAGE}", flush=True)
         return EXIT_USAGE
     environ = dict(os.environ)
@@ -489,7 +528,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except KeyError:
         home = Path.home()
     return run_series(args.device,
-                      real_series_deps(home, environ, args.series))
+                      real_series_deps(home, environ, args.series, args.tree))
 
 
 if __name__ == "__main__":

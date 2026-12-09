@@ -11,12 +11,15 @@ key is listed in missing=.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import Callable, Mapping, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 NA = "n/a"
 UNKNOWN_VALUES = ("", NA, "-")
 PASS, FAIL, RECORD = "pass", "fail", "record"
+KEY_RE = re.compile(r"^([A-Za-z0-9_]+)=(.*)$")
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,20 @@ class Check:
     name: str
     verdict: str
     missing: Tuple[str, ...]
+
+
+def read_keys(path: Path) -> Dict[str, str]:
+    """The key=value lines of a run file; {} if it cannot be read."""
+    values: Dict[str, str] = {}
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        match = KEY_RE.match(line)
+        if match is not None:
+            values[match.group(1)] = match.group(2)
+    return values
 
 
 def value(run: Run, source: str, key: str) -> Optional[str]:

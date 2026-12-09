@@ -25,7 +25,10 @@ def create_shm(name):
         path.write_bytes(struct.pack("<I", TIMPANI_RT_MAGIC) + bytes(60))
 
 
-def run(threads, ready_lines, prefix, dies=None):
+def run(threads, ready_lines, prefix, dies=None, frame_text=None):
+    """frame_text(seq): the text of a frame line (default: a short one)."""
+    frame_text = frame_text or (lambda seq: f"{prefix} frame {seq:5d} "
+                                            "cpu 0.01 ms")
     fk.write_process(sys.argv, threads)
     fk.on_signals(lambda num: fk.exit_cleanly(0), [signal.SIGINT])
     for line, stream in ready_lines:
@@ -34,7 +37,7 @@ def run(threads, ready_lines, prefix, dies=None):
     seq = 0
     while True:
         seq += 1
-        fk.say(f"{prefix} frame {seq:5d} cpu 0.01 ms")
+        fk.say(frame_text(seq))
         if dies is not None and (fk.shared() / "applied_1").exists():
             started = started or time.monotonic()
             if time.monotonic() - started > dies:

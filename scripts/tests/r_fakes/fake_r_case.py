@@ -11,7 +11,8 @@ result.txt), or "<case>_<rep> sleep": sleep until SIGTERM, then exit 1
 result.txt also holds registered_tids_ok=1 and scx_changes_before_stop=0
 unless an extra word changes them. Creates the run directory with a
 result.txt, prints two lines, and appends its arguments to
-FAKE_SHARED/cases.txt.
+FAKE_SHARED/cases.txt (with "args=--series S --tree <t>" when given; the
+run directory then carries the short commit of the tree).
 """
 import os
 import signal
@@ -20,6 +21,8 @@ import time
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[3]
+COMMIT7 = {"pr": "581bb2e", "dev": "2487a60"}
+EXTRA = ("--series", "--tree")
 DEFAULT_KEYS = {"registered_tids_ok": "1", "scx_changes_before_stop": "0"}
 
 
@@ -59,10 +62,14 @@ def main():
     device = args[args.index("--device") + 1]
     case = args[args.index("--case") + 1]
     rep = args[args.index("--rep") + 1]
+    tree = args[args.index("--tree") + 1] if "--tree" in args else "pr"
+    extra = " ".join(f"{name} {args[args.index(name) + 1]}"
+                     for name in EXTRA if name in args)
     with open(Path(os.environ["FAKE_SHARED"]) / "cases.txt", "a") as out:
-        out.write(f"{case} {rep} euid={os.geteuid()}\n")
+        out.write(f"{case} {rep} euid={os.geteuid()}"
+                  + (f" args={extra}" if extra else "") + "\n")
     plan = plan_for(f"{case}_{rep}")
-    run_dir = BASE / "out" / "r" / f"{device}_581bb2e_{case}_{rep}"
+    run_dir = BASE / "out" / "r" / f"{device}_{COMMIT7[tree]}_{case}_{rep}"
     print(f"fake r_case {case} {rep}", flush=True)
     if plan[0] == "sleep":
         stop = []

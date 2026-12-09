@@ -20,9 +20,12 @@ also counted by the case runner's stamp ("<unix seconds> <line>", r_proc):
 tt_dmiss_lines_in_window (the three DMISS lines stamped in [START, END]) and
 tt_dmiss_threshold_before_window (Threshold lines stamped before START and
 not before the last "Received table" line before START: a table apply
-clears the DMISS state of FaultMonitor, main.cpp:814).
-Unstamped lines are not used for these keys. Without the option both are
-n/a. cbs_budget_us_last / cbs_period_us_last come from the last CBS
+clears the DMISS state of FaultMonitor, main.cpp:814), and
+be_gap_ms_max_in_window (series S): the longest time between two
+BUDGET_EXCEED fault lines ("Fault threshold exceeded! ... dmiss_count=0")
+stamped in [START, END], n/a with fewer than two such lines.
+Unstamped lines are not used for these keys. Without the option all three
+are n/a. cbs_budget_us_last / cbs_period_us_last come from the last CBS
 registration line, n/a without one.
 
 Usage:
@@ -45,6 +48,7 @@ EXIT_USAGE = 2
 MISSING = "-"
 NA = "n/a"
 PERCENT = 100.0
+MS_PER_S = 1000.0
 
 # Lines that are only counted: (key of the report, text of the log line).
 COUNTED_LINES = (
@@ -124,6 +128,7 @@ class LogFacts:
 class WindowFacts:
     dmiss_in_window: str
     threshold_before_window: str
+    be_gap_ms_max: str = NA
 
 
 NO_WINDOW = WindowFacts(NA, NA)
@@ -197,6 +202,22 @@ def _last_table_before(stamped: Sequence[Tuple[float, str]],
     return max(tables, default=-math.inf)
 
 
+def be_gap_ms_max(stamped: Sequence[Tuple[float, str]], start: float,
+                  end: float) -> str:
+    """Longest time between two BUDGET_EXCEED fault lines (a fault line
+    with dmiss_count=0) stamped in [start, end]; n/a with fewer than two."""
+    stamps = []
+    for t, text in stamped:
+        match = FAULT.search(text)
+        if match and int(match.group(1)) == 0 and start <= t <= end:
+            stamps.append(t)
+    if len(stamps) < 2:
+        return NA
+    ordered = sorted(stamps)
+    gaps = (b - a for a, b in zip(ordered, ordered[1:]))
+    return f"{max(gaps) * MS_PER_S:.3f}"
+
+
 def window_facts(lines: Sequence[str],
                  window: Optional[Tuple[float, float]]) -> WindowFacts:
     """DMISS lines stamped in [start, end] and Threshold lines stamped
@@ -213,7 +234,8 @@ def window_facts(lines: Sequence[str],
             continue
         inside += int(start <= t <= end)
         before += int(reset <= t < start and THRESHOLD_TEXT in text)
-    return WindowFacts(str(inside), str(before))
+    return WindowFacts(str(inside), str(before),
+                       be_gap_ms_max(stamped, start, end))
 
 
 def _cbs_last_lines(task: Optional[CbsTask]) -> Tuple[str, str]:
@@ -266,6 +288,7 @@ def format_report(path: str, facts: LogFacts,
         f"stats_lines={facts.stats_lines}",
         f"tt_dmiss_lines_in_window={window.dmiss_in_window}",
         f"tt_dmiss_threshold_before_window={window.threshold_before_window}",
+        f"be_gap_ms_max_in_window={window.be_gap_ms_max}",
     ]
     out += [f"stats_{key}={value}" for key, value in facts.stats]
     out += [

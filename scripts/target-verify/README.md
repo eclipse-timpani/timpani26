@@ -975,3 +975,141 @@ tolerance 0.5 s, sink tolerance 0..3 reports in flight at teardown). Counters, r
 the L2 report lines are also printed as records; what the code does not guarantee is a record,
 not a check. On `b2`, `E-miss` and `E-full` treat the throttling checks as records, like
 `B-lone-on`.
+
+## 11. Series S: TT stall, PR head against develop_1.0
+
+Purpose: count how often the TT task of `B-share` stalls (runnable, but not run for about 240 ms
+while the CBS task keeps the CPU) on two source trees, and record what the CPU did in half of the
+runs. Series S is `B-share` with rep 1 to 20 (`S_REPS`). It has no smoke case. The stop rules of a
+series stay: two errors in a row stop it, and so does a dirty run (exit 4).
+
+Source trees (`r_config.SOURCE_TREES`, option `--tree`, default `pr`):
+
+| Tree | Commit | Source | Builds |
+|:--|:--|:--|:--|
+| `pr` | `581bb2eb529d9c255480fcfbd1347b4d43ce6ac9` (PR #87 head) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
+| `dev` | `2487a6009725f7a22ecfbb4412e76690c7b2727c` (develop_1.0) | `$HOME/t26s2/src-dev` | `$HOME/t26s2/build-dev` (`o`, `n-off-norm`) |
+
+Both trees take the example programs from `$HOME/t26s2/build/ex` (`examples/` is the same in both
+commits). Tools, `out`, locks and the venv are shared. The pre-check compares the source commit
+with the commit of the tree. `dev` has no `TIMPANI_SCX_ENQ_LAST` key, so the pre-check does not ask
+for it there. Series B and E run only on `pr`; their command lines do not change.
+
+Start, one series per tree and device (each one about 30 min):
+
+```bash
+mkdir -p $HOME/t26s2/out/r
+setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
+  --device <d> --series S --tree dev > $HOME/t26s2/out/series_<d>_S_2487a60.log 2>&1 < /dev/null &
+# after series_done exit=0 of the first one:
+setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
+  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_581bb2e.log 2>&1 < /dev/null &
+```
+
+`r_series.py` calls `r_case.py ... --case B-share --rep <k> --series S --tree <t>` and at the end
+`r_summary.py --device <d> --series S --tree <t>`. Run names carry the short commit of the tree:
+`<d>_581bb2e_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
+`B-share_1` run of series B, so series S needs an `out/r` without a series B run. To repeat a
+series, move `out/r` and `out/trace` aside together: the pre-check refuses a run whose saved
+trace is still in `out/trace` (`trace_file_exists`).
+
+Files:
+
+| File | What |
+|:--|:--|
+| `out/r/<run>/` | The run directory as in section 9.5, plus the trace excerpts below |
+| `out/r/<run>/trace_gap_t26cpu.txt`, `trace_gap_t26wake.txt` | Excerpt of a traced run that fails the stall rule |
+| `out/r/<run>/trace_ref_t26cpu.txt`, `trace_ref_t26wake.txt` | Reference excerpt of the first traced run that passes |
+| `out/trace/<run>.<instance>.txt.gz` | The whole trace of each instance, gzip text |
+| `out/trace/<run>.<instance>.stats.txt` | Per CPU: `entries`, `overrun`, `dropped` |
+| `out/summary_<d>_S_<commit7>.txt` | The summary of the series |
+
+Keys of `result.txt` (series S only):
+
+| Key | Meaning |
+|:--|:--|
+| `series`, `tree`, `tree_commit`, `trace_planned` | `S`, the tree, its commit; `1` for an even rep |
+| `trace` | `on`, `off` (odd rep, or an even rep whose set-up failed before S1), `unavailable` (no tracefs) or `failed` |
+| `trace_reason` | Short reason of the first trace failure, for example `write_tracing_cpumask_EACCES` |
+| `trace_root` | The tracefs used (`/sys/kernel/tracing`, else `/sys/kernel/debug/tracing`) |
+| `trace_cpu`, `trace_cpu_buffer_kb`, `trace_events_missing` | The traced CPU, its buffer, the events and output options this kernel does not have (`none` if all are there) |
+| `trace_start_unix`, `trace_stop_unix` | When recording was turned on (S1) and off (S3, or the stop path) |
+| `trace_<instance>_entries`, `_overrun`, `_dropped`, `trace_dir` | Sums over the CPUs of the instance, written once the trace is saved. `overrun` above 0 means the buffer wrapped |
+| `trace_instances_left` | Instances the stop path could not remove (`none`) |
+| `tt_wait_ms_s1_s3`, `tt_run_ms_s1_s3`, `cbs_run_ms_s1_s3` | Run-queue wait and run time from S1 to S3 (the `delta S1-S3` lines of `placement.txt`) |
+| `be_gap_ms_max_in_window` | Longest time between two BUDGET_EXCEED fault lines of timpani-n in the window (from `n_stats.txt`; `n/a` with fewer than two) |
+| `trace_cut`, `trace_cut_reason`, `trace_cut_lines`, `trace_cut_capped` | `gap`, `ref`, `none` or `failed`; why it failed; lines in both excerpts; `1` if an excerpt was capped |
+
+Stall rule (`check_no_stall`, `r_summary_s.py`): pass when `p_period_ms_max < 40` and
+`tt_wait_ms_s1_s3 < 100` and `tt_dmiss_lines_in_window = 0`. A missing key gives fail. The basis
+is the three-round run of PR #87: normal runs had a period of 20.06 to 20.11 ms and a wait of
+6.8 to 15 ms; the two stalls had 239.99 ms / 232.1 ms and 259.99 ms / 254.7 ms. The B checks are
+not judged in series S: several cannot pass on develop_1.0, which has no backup replenisher.
+
+The summary has one row per run (`run tree commit rep result trace check_no_stall p_frames
+p_period_ms_max tt_wait_ms_s1_s3 tt_dmiss_lines_in_window be_gap_ms_max_in_window be_count
+placement trace_cut missing`; `be_count` is `faults_forwarded_without_dmiss`). It takes only the
+runs of the tree that have `series=S` in `result.txt`. The last line is
+`stall_summary tree= commit= runs= completed= stalls= stalls_traced= stalls_untraced=
+max_period_ms= max_tt_wait_ms=`. `stalls` counts completed runs that fail the rule. A stall is
+"traced" when its trace was saved (`trace_dir` in `result.txt`). The rule fails on any one of
+the three values, so it counts every disturbance of the TT task, not only the 240 ms stall. On
+develop_1.0 a DMISS line or a period of 40 to 100 ms can have another cause. Read the rows, not
+only `stalls=`, before you compare the two trees.
+
+`timpani_log_stats.py` writes `be_gap_ms_max_in_window` into `n_stats.txt` of every run, also in
+series B and E. No B or E summary reads it.
+
+The trace (`r_trace.py`, every even rep): right after the settings, before any task of the run
+starts, the runner makes and sets up two tracefs instances with recording off. It uses
+`/sys/kernel/tracing`, or `/sys/kernel/debug/tracing` if only that one has `instances`. Both
+instances get the clock `mono` and the default line format (options `raw`, `hex`, `bin`,
+`latency-format` off, `context-info` and `markers` on), whatever the top level has. At snapshot
+S1 the runner only turns recording on and writes the start marker:
+
+- `t26cpu` records only the TT CPU (`tracing_cpumask`). Its buffer is 131072 KB on that CPU on a
+  machine with 16 CPUs or more, else 32768 KB, and 4 KB on every other CPU. Events: `sched_switch`,
+  `timer:tick_stop`, `timer:hrtimer_expire_entry`, and where the kernel has them the softirq,
+  `irq_vectors` (irq_work, reschedule, call_function, call_function_single, local_timer), `ipi`
+  and all `sched_ext` events.
+- `t26wake` records all CPUs, 4096 KB each, with `sched_waking`, `sched_wakeup` and
+  `sched_migrate_task` filtered to the TT CPU. It also gets a marker line at start and at stop:
+  `t26sync <start|end> rt_ns=<CLOCK_REALTIME> mono_ns=<CLOCK_MONOTONIC>`.
+
+Recording stops at the end of the window (S3), or in the first stop-path step if the window did
+not end normally. The stop path saves both buffers as gzip text (also after a trace failure, if
+recording was on) and then removes both instances, also after an error or an interrupt. A trace
+problem never changes the result or the exit status of a run: it gives `trace=failed`. The
+pre-check of a series S run refuses to start while `t26cpu` or `t26wake` exists
+(`trace_instance_exists`). The runner never removes an instance it did not make. Do not open any
+file under `instances/t26cpu` or `instances/t26wake` during a series (an open file makes the
+removal fail), and do not run `trace-cmd reset`. If a run reports `trace_instances_left` other
+than `none`, the next run is refused and the series stops. Remove only these two directories
+with `sudo -n rmdir`, report it, move the outputs of that series aside and start the series
+again. The runner cannot resume: it always starts at rep 1.
+
+Excerpt (`r_trace_cut.py`): for a traced run that fails the stall rule it cuts both traces from
+1.5 s before the start of the longest producer period to 1.5 s after its end. The end is the
+runner stamp of that producer line; the start is the end minus the period. Realtime becomes trace
+time with the start marker. Lines are chosen only by their timestamp. For the first traced run of
+the series that passes the rule it cuts 1.0 s from snapshot S2 instead (`trace_ref_*`). Each
+excerpt has at most 20,000 lines; a longer one keeps the lines nearest to the period. The first
+line of an excerpt says what it covers and what the whole saved file covers (`file_first`,
+`file_last`). The excerpts are in the run directory, so they go into the per-run record file.
+
+Limits of the trace:
+
+- Tracing adds work on the traced CPU (a fraction of a microsecond per event). It may make the
+  stall rarer or more frequent. That is why only even reps are traced; compare stalls with and
+  without trace in `stall_summary`.
+- The set-up (buffer allocation, event enables) runs a short work item on every CPU, the isolated
+  ones too. It is done before the tasks start; at S1 only recording is turned on. The trace
+  starts right after the S1 snapshot. The window starts 10 s after T0, so the window itself is
+  covered. It ends at S3.
+- Overwrite is on: if a buffer wraps (`overrun` above 0), the oldest events are gone. A short
+  excerpt is then explained by `file_first` in its first line.
+- `t26cpu` drops events raised on other CPUs; wake-ups aimed at the TT CPU are in `t26wake`.
+- tracefs does not show the sched_ext queues. A TT task that was never put on the CPU's queue can
+  only be inferred.
+- The producer stamp is the time the frame line was printed, a little after the wake-up. The
+  excerpt margins (1.5 s) are much larger than that.

@@ -12,6 +12,12 @@ may start.
 All roots (/proc, /sys, the cgroup root, /dev/shm), the home tree, the
 user ids, PATH lookups and the venv probe come in through PrecheckInput,
 so the tests run on a fake tree.
+
+Series S: the source commit and the timpani-n build keys are those of the
+run's source tree (develop_1.0 has no TIMPANI_SCX_ENQ_LAST), and with a
+trace root a leftover trace instance of an earlier run is a refusal
+(trace_instance_exists), and so is a saved trace of the same run name in
+out/trace (trace_file_exists); the runner never removes either itself.
 """
 
 from __future__ import annotations
@@ -21,18 +27,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, FrozenSet, List, Optional, Tuple
 
-from r_config import (APP_EVT, BUILD_SA, CMAKE_BUILD_TYPE_KEY, CODE_COMMIT,
-                      EVT_LIB, EVT_REL, EXAMPLE_LIB,
+from r_config import (APP_EVT, BUILD_SA, CMAKE_BUILD_TYPE_KEY, DEFAULT_TREE,
+                      EVT_LIB, SOURCE_TREES, EVT_REL, EXAMPLE_LIB,
                       EXAMPLE_REL_CONSUMER, EXAMPLE_REL_PRODUCER,
                       GRPC_MIN_VERSION, OPEN_1_EXAMPLE_BUILD_TYPE,
                       OUR_THREAD_NAMES, PARTITION_ISOLATED, RT_CGROUP,
                       RUN_CGROUP, SHM_FILES, STATE_DISABLED, TCP_PORTS,
                       UDP_PORTS, BUILD_EX, BUILD_O, Build, Case, Device,
-                      Paths, Roots, show_path)
+                      Paths, Roots, SourceTree, show_path)
 from r_place_cpus import format_cpu_list, parse_cpu_list
 from r_precheck_sys import (bound_udp_ports, listening_tcp_ports,
                             our_processes, read_cmake_cache, read_git_head,
                             read_line, read_word, threads_named)
+from r_trace import INSTANCES, leftover_instances, stats_file, trace_file
 
 ROOT_UID = 0
 ROOT_USER = "root"
@@ -48,8 +55,9 @@ TOOLS = ("env_report.sh", "scx_watch.py", "timpani_log_stats.py",
 STUBS = ("schedinfo_pb2.py", "schedinfo_pb2_grpc.py")
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)")
 CMAKE_CACHE = "CMakeCache.txt"
+ENQ_LAST_KEY = "TIMPANI_SCX_ENQ_LAST:BOOL"
 N_CACHE_KEYS = ("CONFIG_TRACE_BPF:BOOL", "CONFIG_TRACE_BPF_EVENT:BOOL",
-                "TIMPANI_SCX_ENQ_LAST:BOOL", "TIMPANI_SCX_API:STRING")
+                ENQ_LAST_KEY, "TIMPANI_SCX_API:STRING")
 
 
 @dataclass(frozen=True)
@@ -79,6 +87,8 @@ class PrecheckInput:
     self_dir: Path
     which: Callable[[str], Optional[str]]
     venv_probe: Callable[[], ProbeResult]
+    tree: SourceTree = SOURCE_TREES[DEFAULT_TREE]
+    trace_root: Optional[Path] = None     # series S: tracefs to look at
 
 
 def _show(inp: PrecheckInput, path: Path) -> str:
@@ -210,7 +220,7 @@ def check_shm_exists(inp: PrecheckInput) -> Optional[Refusal]:
 def _required_files(inp: PrecheckInput) -> Tuple[List[Path], List[Path]]:
     """(executables, plain files) that must exist (precheck 13)."""
     build, src, tools = inp.paths.build, inp.paths.src, inp.paths.tools_dir
-    example = build / BUILD_EX
+    example = inp.paths.example
     executables = [build / inp.build.directory / "timpani-n",
                    build / BUILD_O / "timpani-o",
                    example / EXAMPLE_REL_CONSUMER,
@@ -263,24 +273,34 @@ def _cache_problems(name: str, path: Path,
             for key, wanted in expected if values.get(key) != wanted]
 
 
-def _plain_builds(case: Case) -> Tuple[str, ...]:
-    """Builds whose CMAKE_BUILD_TYPE must be empty (OPEN-1): timpani-o,
-    the example, and sample-apps for a series E case."""
-    return (BUILD_O, BUILD_EX) + ((BUILD_SA,) if case.app == APP_EVT
-                                  else ())
+def _plain_builds(inp: PrecheckInput) -> Tuple[Tuple[str, Path], ...]:
+    """(name, directory) of the builds whose CMAKE_BUILD_TYPE must be
+    empty (OPEN-1): timpani-o, the example (shared by every tree), and
+    sample-apps for a series E case."""
+    builds = ((BUILD_O, inp.paths.build / BUILD_O),
+              (BUILD_EX, inp.paths.example))
+    if inp.case.app == APP_EVT:
+        builds += ((BUILD_SA, inp.paths.build / BUILD_SA),)
+    return builds
+
+
+def _n_expected(inp: PrecheckInput) -> Tuple[Tuple[str, str], ...]:
+    """The timpani-n cache keys; no ENQ_LAST key for a tree without it."""
+    build = inp.build
+    expected = tuple(zip(N_CACHE_KEYS, ("ON", build.trace_event,
+                                        build.enq_last, "AUTO")))
+    return tuple(item for item in expected
+                 if inp.tree.has_enq_last or item[0] != ENQ_LAST_KEY)
 
 
 def check_build_config(inp: PrecheckInput) -> Optional[Refusal]:
     build = inp.build
-    n_expected = tuple(zip(N_CACHE_KEYS, ("ON", build.trace_event,
-                                          build.enq_last, "AUTO")))
     plain = ((CMAKE_BUILD_TYPE_KEY, OPEN_1_EXAMPLE_BUILD_TYPE),)
     problems = _cache_problems(
         build.directory, inp.paths.build / build.directory / CMAKE_CACHE,
-        n_expected)
-    for name in _plain_builds(inp.case):
-        problems += _cache_problems(
-            name, inp.paths.build / name / CMAKE_CACHE, plain)
+        _n_expected(inp))
+    for name, directory in _plain_builds(inp):
+        problems += _cache_problems(name, directory / CMAKE_CACHE, plain)
     if not problems:
         return None
     return Refusal("build_config", "; ".join(problems))
@@ -288,10 +308,10 @@ def check_build_config(inp: PrecheckInput) -> Optional[Refusal]:
 
 def check_source_commit(inp: PrecheckInput) -> Optional[Refusal]:
     head = read_git_head(inp.paths.src)
-    if head == CODE_COMMIT:
+    if head == inp.tree.commit:
         return None
     return Refusal("source_commit", f"the source tree is at "
-                   f"{head or UNREADABLE}, expected {CODE_COMMIT}")
+                   f"{head or UNREADABLE}, expected {inp.tree.commit}")
 
 
 def check_tools_location(inp: PrecheckInput) -> Optional[Refusal]:
@@ -328,6 +348,35 @@ def check_runner_on_isolated_cpu(inp: PrecheckInput) -> Optional[Refusal]:
                    "login shell")
 
 
+def check_trace_instance(inp: PrecheckInput) -> Optional[Refusal]:
+    """Series S: a trace instance of an earlier run is still there."""
+    if inp.trace_root is None:
+        return None
+    left = leftover_instances(inp.trace_root)
+    if not left:
+        return None
+    return Refusal("trace_instance_exists",
+                   f"the trace instance {', '.join(left)} exists under "
+                   f"{inp.trace_root}; an earlier run did not remove it")
+
+
+def check_trace_file(inp: PrecheckInput) -> Optional[Refusal]:
+    """Series S: a saved trace of this run name is still in out/trace (an
+    earlier attempt; move out/trace aside together with out/r)."""
+    if inp.trace_root is None:
+        return None
+    run = inp.run_dir.name
+    found = [path for name in INSTANCES
+             for path in (trace_file(inp.paths.trace, run, name),
+                          stats_file(inp.paths.trace, run, name))
+             if path.exists()]
+    if not found:
+        return None
+    return Refusal("trace_file_exists",
+                   f"{_show(inp, found[0])} exists; an earlier attempt "
+                   f"saved a trace under this run name")
+
+
 CHECKS: Tuple[Callable[[PrecheckInput], Optional[Refusal]], ...] = (
     check_not_root, check_kernel_release, check_isolated_set,
     check_rt_cgroup, check_run_cgroup_exists, check_lock_held,
@@ -335,7 +384,7 @@ CHECKS: Tuple[Callable[[PrecheckInput], Optional[Refusal]], ...] = (
     check_task_thread_name_in_use, check_port_in_use, check_shm_exists,
     check_missing_file, check_missing_program, check_build_config,
     check_source_commit, check_tools_location, check_venv,
-    check_runner_on_isolated_cpu,
+    check_runner_on_isolated_cpu, check_trace_instance, check_trace_file,
 )
 
 

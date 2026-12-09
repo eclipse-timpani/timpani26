@@ -24,8 +24,8 @@ from typing import (IO, Callable, Dict, Iterator, List, Mapping, Optional,
 
 from r_case_deps import Deps
 from r_case_record import Commands, EventLog, Record, show_text
-from r_config import (OPEN_2_TASKS_ON_PAIR, Build, Case, Device, Layout,
-                      Limits, Paths)
+from r_config import (DEFAULT_OPTIONS, OPEN_2_TASKS_ON_PAIR, Build, Case,
+                      Device, Layout, Limits, Paths, RunOptions)
 from r_place import Snapshot, SnapshotCheck
 from r_place_report import Registrations
 from r_proc import Child, ChildSpec, LineReader, signal_name, start_child
@@ -123,7 +123,8 @@ class RunContext:
 
     def __init__(self, deps: Deps, case: Case, rep: int, device: Device,
                  build: Build, layout: Layout, paths: Paths, run_dir: Path,
-                 files: "RunFiles", gate: SignalGate) -> None:
+                 files: "RunFiles", gate: SignalGate,
+                 options: RunOptions = DEFAULT_OPTIONS) -> None:
         self.deps = deps
         self.case = case
         self.rep = rep
@@ -131,6 +132,7 @@ class RunContext:
         self.build = build
         self.layout = layout
         self.paths = paths
+        self.options = options
         self.run_dir = run_dir
         self.limits: Limits = deps.config.limits
         self.record: Record = files.record
@@ -156,6 +158,7 @@ class RunContext:
         self.cleanup_failed: List[str] = []
         self.result = "error"
         self.reason = "none"
+        self.trace: Optional[object] = None   # r_case_trace.TraceState
 
     # ------------------------------------------------------------ helpers
 

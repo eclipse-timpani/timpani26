@@ -16,10 +16,15 @@ nothing when a pre-check fails.
 Usage (as the user who owns $HOME/t26s2, through sudo):
     sudo -n env "PATH=$PATH" python3 \\
         $HOME/t26s2/tools/scripts/target-verify/r_case.py \\
-        --device <a|b1|b2> --case <case> --rep <n>
+        --device <a|b1|b2> --case <case> --rep <n> \\
+        [--series S] [--tree pr|dev]
 
-Files: the run directory $HOME/t26s2/out/r/<device>_581bb2e_<case>_<rep>
-(runner.md 6.9); result.txt ends with result=<word>.
+Files: the run directory $HOME/t26s2/out/r/<device>_<commit7>_<case>_<rep>
+(runner.md 6.9), commit7 = 581bb2e (tree pr) or 2487a60 (tree dev);
+result.txt ends with result=<word>. --series S (r_series.py passes it)
+allows rep 1..20 of B-share, takes the scheduler trace in every even rep
+and writes the stall keys (r_case_trace.py); --tree dev (series S only)
+uses $HOME/t26s2/src-dev and build-dev.
 
 Exit status:
   0  completed or exited_early
@@ -54,9 +59,12 @@ from r_case_record import fmt3
 from r_case_steps import run_setup, timeline
 from r_case_stop import run_stop_path
 from r_case_window import run_window
-from r_config import (DEFAULT_CONFIG, RUNNER_VERSION, STATE_DISABLED,
-                      Device, case_device, paths_for, run_name, usage_error)
+from r_config import (DEFAULT_CONFIG, DEFAULT_TREE, RUNNER_VERSION,
+                      SERIES_S, SOURCE_TREES, STATE_DISABLED, Device,
+                      RunOptions, case_device, paths_for, run_name,
+                      usage_error)
 from r_precheck import PrecheckInput, Refusal, run_prechecks
+from r_trace import tracefs_root
 
 __all__ = ("CaseArgs", "run_case", "exit_code", "main")
 
@@ -82,6 +90,11 @@ class CaseArgs:
     device: str
     case: str
     rep: int
+    tree: str = DEFAULT_TREE
+    series: Optional[str] = None
+
+    def options(self) -> RunOptions:
+        return RunOptions(self.tree, self.series)
 
 
 def exit_code(result: str, values: Mapping[str, str],
@@ -194,17 +207,20 @@ def _precheck_input(args: CaseArgs, deps: Deps, run_dir: Path,
                     acquired: bool) -> PrecheckInput:
     config = deps.config
     case = config.cases[args.case]
-    paths = paths_for(deps.home)
+    paths = paths_for(deps.home, args.tree)
     try:
         affinity = deps.getaffinity(0)
     except OSError:
         affinity = frozenset()
+    trace_root = tracefs_root(deps.roots) if args.series == SERIES_S \
+        else None
     return PrecheckInput(
         roots=deps.roots, paths=paths, device=_device(args, deps),
         case=case, build=config.builds[case.build], run_dir=run_dir,
         lock_acquired=acquired, euid=deps.euid, sudo_user=deps.sudo_user,
         runner_affinity=affinity, self_dir=deps.self_dir, which=deps.which,
-        venv_probe=lambda: deps.venv_probe(paths.venv_py))
+        venv_probe=lambda: deps.venv_probe(paths.venv_py),
+        tree=SOURCE_TREES[args.tree], trace_root=trace_root)
 
 
 def _context(args: CaseArgs, deps: Deps, run_dir: Path, files: RunFiles,
@@ -213,13 +229,15 @@ def _context(args: CaseArgs, deps: Deps, run_dir: Path, files: RunFiles,
     case = config.cases[args.case]
     return RunContext(deps, case, args.rep, _device(args, deps),
                       config.builds[case.build], config.layouts[case.layout],
-                      paths_for(deps.home), run_dir, files, gate)
+                      paths_for(deps.home, args.tree), run_dir, files, gate,
+                      args.options())
 
 
 def _start(args: CaseArgs, deps: Deps, acquired: bool,
            gate: SignalGate) -> int:
-    paths = paths_for(deps.home)
-    run_dir = paths.runs / run_name(args.device, args.case, args.rep)
+    paths = paths_for(deps.home, args.tree)
+    run_dir = paths.runs / run_name(args.device, args.case, args.rep,
+                                    args.tree)
     try:
         with gate.section():
             refusals = run_prechecks(_precheck_input(args, deps, run_dir,
@@ -246,7 +264,8 @@ def _start(args: CaseArgs, deps: Deps, acquired: bool,
 
 def run_case(args: CaseArgs, deps: Deps) -> int:
     """One run (runner.md 6.3-6.11); returns the exit status."""
-    error = usage_error(deps.config, args.device, args.case, args.rep)
+    error = usage_error(deps.config, args.device, args.case, args.rep,
+                        args.series, args.tree)
     if error is not None:
         print(f"error: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -272,8 +291,11 @@ def parse_arguments(argv: Sequence[str]) -> CaseArgs:
     parser.add_argument("--device", required=True)
     parser.add_argument("--case", required=True)
     parser.add_argument("--rep", required=True, type=int)
+    parser.add_argument("--series", choices=(SERIES_S,))
+    parser.add_argument("--tree", default=DEFAULT_TREE,
+                        choices=sorted(SOURCE_TREES))
     args = parser.parse_args(argv)
-    return CaseArgs(args.device, args.case, args.rep)
+    return CaseArgs(args.device, args.case, args.rep, args.tree, args.series)
 
 
 def home_of(user: Optional[str],
@@ -294,7 +316,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     environ = dict(os.environ)
     home = home_of(environ.get("SUDO_USER"))
     if home is None:
-        error = usage_error(DEFAULT_CONFIG, args.device, args.case, args.rep)
+        error = usage_error(DEFAULT_CONFIG, args.device, args.case, args.rep,
+                            args.series, args.tree)
         if error is not None:
             print(f"error: {error}", file=sys.stderr)
             return EXIT_USAGE

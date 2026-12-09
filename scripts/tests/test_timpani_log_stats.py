@@ -460,3 +460,43 @@ def test_no_cbs_registration_gives_not_available_values():
 
     assert value_of(report, "cbs_budget_us_last") == "n/a"
     assert value_of(report, "cbs_period_us_last") == "n/a"
+
+
+# ------------------------------------------- BUDGET_EXCEED gap (series S)
+
+DMISS_FAULT_LINE = FAULT_LINE.replace("dmiss_count=0", "dmiss_count=3")
+
+
+def test_be_gap_is_the_longest_time_between_two_be_lines_in_the_window():
+    lines = [stamped(9.0, FAULT_LINE), stamped(10.5, FAULT_LINE),
+             stamped(10.52, FAULT_LINE), stamped(10.76, FAULT_LINE),
+             stamped(10.78, DMISS_FAULT_LINE), stamped(10.8, FAULT_LINE),
+             stamped(21.0, FAULT_LINE)]
+
+    report = windowed_report(lines, (10.0, 20.0))
+
+    assert value_of(report, "be_gap_ms_max_in_window") == "240.000"
+
+
+def test_be_gap_needs_two_be_lines_in_the_window():
+    lines = [stamped(9.0, FAULT_LINE), stamped(12.0, FAULT_LINE),
+             stamped(13.0, DMISS_FAULT_LINE)]
+
+    report = windowed_report(lines, (10.0, 20.0))
+
+    assert value_of(report, "be_gap_ms_max_in_window") == "n/a"
+
+
+def test_be_gap_is_not_available_without_a_window():
+    report = windowed_report([stamped(12.0, FAULT_LINE)] * 2, None)
+
+    assert value_of(report, "be_gap_ms_max_in_window") == "n/a"
+
+
+def test_be_gap_skips_unstamped_lines():
+    lines = [stamped(11.0, FAULT_LINE), FAULT_LINE,
+             stamped(11.02, FAULT_LINE)]
+
+    report = windowed_report(lines, (10.0, 20.0))
+
+    assert value_of(report, "be_gap_ms_max_in_window") == "20.000"

@@ -11,10 +11,12 @@ of E cases (series E, the Event core) in r_summary_e.py. Only reads;
 output on stdout.
 
 Usage:
-    r_summary.py --device <a|b1|b2> [--series B|E] [--runs-dir DIR]
-                 [--r6-0-dir DIR]
+    r_summary.py --device <a|b1|b2> [--series B|E|S] [--tree pr|dev]
+                 [--runs-dir DIR] [--r6-0-dir DIR]
 With --series only the runs of the cases of that series are rows, in its
-order; without it every run of the code commit is a row.
+order; without it every run of the code commit is a row. --series S gives
+the rows and the stall_summary line of r_summary_s.py for the tree
+(--tree, default pr; dev only with series S).
 Defaults: $HOME/t26s2/out/r and $HOME/t26s2/out/r6_0 of the user who
 called sudo (or of the current user).
 
@@ -37,15 +39,17 @@ from pathlib import Path
 from typing import (Callable, Dict, List, Mapping, Optional, Sequence,
                     Tuple)
 
-from r_config import (CODE_COMMIT7, DEFAULT_CONFIG, OPEN_7_DOMINANT_SHARE,
-                      OPEN_7_R6X_MAX_FOREIGN_RUN_MS, OPEN_7_R6X_MAX_IRQ,
-                      RUN_R6_0, SERIES_B, SERIES_BY_NAME, Device, paths_for,
-                      series_for, series_of_case)
+import r_summary_s
+from r_config import (ALL_SERIES, CODE_COMMIT7, DEFAULT_CONFIG, DEFAULT_TREE,
+                      OPEN_7_DOMINANT_SHARE, OPEN_7_R6X_MAX_FOREIGN_RUN_MS,
+                      OPEN_7_R6X_MAX_IRQ, RUN_R6_0, SERIES_B, SERIES_S,
+                      SOURCE_TREES, Device, paths_for, series_for,
+                      series_of_case)
 from r_summary_b import (B_DERIVED, B_RECORDS, KICK_SLOWED_RECORD_CASES,
                          b_checks, is_b_case)
 from r_summary_core import (FAIL, NA, PASS, RECORD, UNKNOWN_VALUES, Check,
                             Run, check_keys, device_of, equals, positive,
-                            value)
+                            read_keys, value)
 from r_summary_e import E_DERIVED, E_RECORDS, e_checks, is_e_case
 
 EXIT_OK = 0
@@ -55,7 +59,6 @@ SOURCES = {"R": "result.txt", "N": "n_stats.txt", "O": "o_stats.txt",
            "A": "app_stats.txt", "K": "kmsg_stats.txt",
            "I": "irq_stats.txt", "G": "gp_stats.txt", "ET": "gpev_tt.txt",
            "EC": "gpev_cbs.txt", "E": "evt_stats.txt"}
-KEY_RE = re.compile(r"^([A-Za-z0-9_]+)=(.*)$")
 CPU_LINE_RE = re.compile(r"^cpu (\S+) (.*)$")
 CPU_COUNT_RE = re.compile(r"C(\d+)=(\d+)")
 TERMS = ("tt", "wakelat", "oncpu", "offcpu", "gap")
@@ -120,19 +123,6 @@ def parse_cpu_line(line: str) -> Optional[Tuple[str, Dict[int, int]]]:
         return None
     return match.group(1), {int(cpu): int(count) for cpu, count in
                             CPU_COUNT_RE.findall(match.group(2))}
-
-
-def read_keys(path: Path) -> Dict[str, str]:
-    values: Dict[str, str] = {}
-    try:
-        lines = path.read_text(errors="replace").splitlines()
-    except OSError:
-        return values
-    for line in lines:
-        match = KEY_RE.match(line)
-        if match is not None:
-            values[match.group(1)] = match.group(2)
-    return values
 
 
 def read_sink(path: Path) -> Dict[str, str]:
@@ -471,18 +461,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Summarise the bundle B runs of one device.")
     parser.add_argument("--device", required=True,
                         choices=sorted(DEFAULT_CONFIG.devices))
-    parser.add_argument("--series", choices=sorted(SERIES_BY_NAME))
+    parser.add_argument("--series", choices=sorted(ALL_SERIES))
+    parser.add_argument("--tree", default=DEFAULT_TREE,
+                        choices=sorted(SOURCE_TREES))
     parser.add_argument("--runs-dir", type=Path)
     parser.add_argument("--r6-0-dir", type=Path)
     try:
         args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     except SystemExit as stop:
         return EXIT_OK if stop.code == 0 else EXIT_USAGE
+    if args.tree != DEFAULT_TREE and args.series != SERIES_S:
+        print(f"error: tree {args.tree} is only for series {SERIES_S}",
+              file=sys.stderr)
+        return EXIT_USAGE
     out = default_out(os.environ)
     runs_dir = args.runs_dir or out / "r"
     r6_0_dir = args.r6_0_dir or out / "r6_0"
     try:
-        lines = summary_lines(args.device, runs_dir, r6_0_dir, args.series)
+        if args.series == SERIES_S:
+            lines = r_summary_s.summary_lines(args.device, runs_dir,
+                                              args.tree)
+        else:
+            lines = summary_lines(args.device, runs_dir, r6_0_dir,
+                                  args.series)
     except OSError as exc:
         print(f"error: the runs directory cannot be read: {exc}",
               file=sys.stderr)
