@@ -42,6 +42,7 @@
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "schedstat_monitor.h"
 #endif
+#include "task_name_map.h"
 #include "task_registry.h"
 #include "timer_master.h"
 #include "version.h"
@@ -693,6 +694,8 @@ int main(int argc, char** argv)
         // waits, for the kick after its removal (issue #82).
         timpani::node::CbsServerCpus cbs_key_to_cpu;
         std::map<uint64_t, std::string> workload_hash_to_id;
+        // task_id of a BPF fault report, which carries only hashes.
+        timpani::node::TaskNameMap task_hash_to_name;
         std::mutex workload_map_mutex;
         // Serializes full-table apply with recovery eviction. Lock order:
         // table_apply_mutex, then workload_map_mutex.
@@ -823,13 +826,22 @@ int main(int argc, char** argv)
         // by the recovery_callback above, triggered by Pullpiri's STOP signal.
         // Pullpiri owns the workload lifecycle; N does not know whether the
         // workload is still alive or already terminated.
-        fault_monitor.set_callback([&node_client, &workload_hash_to_id, &workload_map_mutex](const auto& event, uint32_t current_dmiss) {
+        fault_monitor.set_callback([&node_client, &workload_hash_to_id,
+                                    &task_hash_to_name, &workload_map_mutex](
+                                       const auto& event,
+                                       uint32_t current_dmiss) {
             timpani::node::v1::FaultInfo fault;
             {
                 std::lock_guard<std::mutex> lock(workload_map_mutex);
                 auto it = workload_hash_to_id.find(event.workload_id_hash);
                 if (it != workload_hash_to_id.end()) {
                     fault.set_workload_id(it->second);
+                }
+                // Unknown hash: task_id stays empty, the hash still goes out.
+                const auto task_name =
+                    task_hash_to_name.find(event.task_id_hash);
+                if (task_name) {
+                    fault.set_task_id(*task_name);
                 }
             }
             fault.set_workload_id_hash(event.workload_id_hash);
@@ -856,9 +868,9 @@ int main(int argc, char** argv)
         auto apply_full_table =
             [&timer_master, &bpf_loader, &runtime_options, &workload_to_pids,
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
-             &workload_hash_to_id, &workload_map_mutex, &table_apply_mutex,
-             &fault_monitor, &replenisher, &replenish_port, &cbs_key_to_cpu,
-             &evt_runtime
+             &workload_hash_to_id, &task_hash_to_name, &workload_map_mutex,
+             &table_apply_mutex, &fault_monitor, &replenisher, &replenish_port,
+             &cbs_key_to_cpu, &evt_runtime
 #ifdef CONFIG_TRACE_BPF_EVENT
              ,
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
@@ -936,6 +948,7 @@ int main(int argc, char** argv)
                 workload_to_cbs_keys.clear();
                 cbs_key_to_cpu.clear();
                 workload_hash_to_id.clear();
+                task_hash_to_name.clear();
             }
             // Reset FaultMonitor dmiss counters and limits for fresh table
             fault_monitor.clear_state();
@@ -1092,7 +1105,8 @@ int main(int argc, char** argv)
                         entry.task_name =
                             tt_slot.task_id(); /* comm name, e.g. "task_1" */
                         entry.workload_id_hash = tt_slot.workload_id_hash();
-                        if (tt_slot.deadline_us() > 0) entry.deadline_us = tt_slot.deadline_us();
+                        if (tt_slot.deadline_us() > 0)
+                            entry.deadline_us = tt_slot.deadline_us();
                         slots.push_back(entry);
 
                         // Populate BPF tt_table_map so dispatch() can consume
@@ -1118,6 +1132,8 @@ int main(int argc, char** argv)
                             workload_to_slots[tt_slot.workload_id()].push_back(tt_key);
                             workload_to_hash[tt_slot.workload_id()] = tt_slot.workload_id_hash();
                             workload_hash_to_id[tt_slot.workload_id_hash()] = tt_slot.workload_id();
+                            task_hash_to_name.set(tt_slot.task_id_hash(),
+                                                  tt_slot.task_id());
                         }
 
 
@@ -1278,6 +1294,8 @@ int main(int argc, char** argv)
                             }
                             workload_to_hash[cbs_entry.workload_id()] = cbs_entry.workload_id_hash();
                             workload_hash_to_id[cbs_entry.workload_id_hash()] = cbs_entry.workload_id();
+                            task_hash_to_name.set(cbs_entry.task_id_hash(),
+                                                  cbs_entry.task_id());
                         }
 
 
@@ -1317,7 +1335,8 @@ int main(int argc, char** argv)
                        std::map<std::string, std::vector<TtSlotKey>>& slots,
                        std::map<std::string, uint64_t>& hashes,
                        std::map<std::string, std::vector<uint64_t>>& cbs_keys,
-                       std::map<uint64_t, std::string>& ids)
+                       std::map<uint64_t, std::string>& ids,
+                       timpani::node::TaskNameMap& task_names)
                 : timer_(timer),
                   bpf_(bpf),
                   faults_(faults),
@@ -1326,7 +1345,8 @@ int main(int argc, char** argv)
                   slots_(slots),
                   hashes_(hashes),
                   cbs_keys_(cbs_keys),
-                  ids_(ids)
+                  ids_(ids),
+                  task_names_(task_names)
             {
             }
 
@@ -1376,11 +1396,13 @@ int main(int argc, char** argv)
                 hashes_.clear();
                 cbs_keys_.clear();
                 ids_.clear();
+                task_names_.clear();
                 for (const auto& item : prepared.tasks) {
                     const auto& task = item.second;
                     pids_[task.workload_id].push_back(task.pid);
                     hashes_[task.workload_id] = task.workload_id_hash;
                     ids_[task.workload_id_hash] = task.workload_id;
+                    task_names_.set(item.first, task.task_id);
                 }
                 for (const auto& slot : prepared.slots) {
                     const auto id =
@@ -1408,11 +1430,12 @@ int main(int argc, char** argv)
             std::map<std::string, uint64_t>& hashes_;
             std::map<std::string, std::vector<uint64_t>>& cbs_keys_;
             std::map<uint64_t, std::string>& ids_;
+            timpani::node::TaskNameMap& task_names_;
         };
-        Phase0Port phase0_port(timer_master, bpf_loader, fault_monitor,
-                               workload_map_mutex, workload_to_pids,
-                               workload_to_slots, workload_to_hash,
-                               workload_to_cbs_keys, workload_hash_to_id);
+        Phase0Port phase0_port(
+            timer_master, bpf_loader, fault_monitor, workload_map_mutex,
+            workload_to_pids, workload_to_slots, workload_to_hash,
+            workload_to_cbs_keys, workload_hash_to_id, task_hash_to_name);
 
         // Phase 0 attempt on the main non-RT loop: pre-check, boundary
         // handover, completion checks and cleanup before the ACK decision.

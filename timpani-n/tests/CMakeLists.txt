@@ -146,6 +146,44 @@ set_tests_properties(ReplenishReportTest PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
 
+# task_name_map.h: task hash to task name, for the task_id of a BPF fault
+# report (feature 008 P1). Header-only.
+add_executable(test_task_name_map test_task_name_map.cpp)
+target_include_directories(test_task_name_map PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_task_name_map PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_task_name_map
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME TaskNameMapTest COMMAND test_task_name_map)
+set_tests_properties(TaskNameMapTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# fault_identity.h: node and time of a fault report sent by
+# NodeClient::send_fault (feature 008 P1). Header-only.
+add_executable(test_fault_identity test_fault_identity.cpp)
+target_include_directories(test_fault_identity PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_fault_identity PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_fault_identity
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME FaultIdentityTest COMMAND test_fault_identity)
+set_tests_properties(FaultIdentityTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
 # timpani_evt_shm.h: /timpani_evt layout and the pure Event protocol
 # (feature 008 P1), deterministic tests and thread races. Header-only.
 foreach(evt_test timpani_evt_shm timpani_evt_edge timpani_evt_race)
