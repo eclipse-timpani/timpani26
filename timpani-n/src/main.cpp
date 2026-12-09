@@ -34,6 +34,7 @@
 #include "gpdata_writer.h"
 #endif
 #include "grpc/node_client.h"
+#include "late_binding.h"
 #include "phase0_attempt.h"
 #include "phase0_prepare.h"
 #include "replenish_kicker.h"
@@ -418,6 +419,25 @@ static pid_t find_task_by_comm(const std::string& comm, bool& is_thread)
     return is_thread ? find_tid_by_comm(comm) : id;
 }
 
+/// The late binding lookup: the same /proc search as a table apply.
+static bool task_exists(const std::string& comm)
+{
+    bool is_thread = false;
+    return find_task_by_comm(comm, is_thread) >= 0;
+}
+
+/**
+ * @brief Result of one full-table apply.
+ *
+ * A task without a process or thread yet is not an apply error: the
+ * application may start after the table (feature 008 P1, late binding).
+ */
+struct FullTableApplyResult {
+    bool success = true;
+    std::string error;
+    std::set<std::string> unresolved;
+};
+
 int main(int argc, char** argv)
 {
     RuntimeOptions runtime_options;
@@ -700,6 +720,13 @@ int main(int argc, char** argv)
         // Serializes full-table apply with recovery eviction. Lock order:
         // table_apply_mutex, then workload_map_mutex.
         std::mutex table_apply_mutex;
+        // Late binding (feature 008 P1): the last table from Timpani-O and
+        // the task names its apply could not find. Guarded by
+        // late_bind_mutex, which is taken before table_apply_mutex, so a new
+        // table, a STOP and the main loop scan never interleave.
+        std::mutex late_bind_mutex;
+        timpani::node::LateBinding<timpani::node::v1::HierarchicalScheduleTable>
+            late_binding;
 
         // Connect callbacks
         node_client.set_shutdown_callback([](uint32_t grace_period_ms) {
@@ -739,14 +766,25 @@ int main(int argc, char** argv)
                           << "); use full_table replacement" << std::endl;
             });
         } else {
-            node_client.set_recovery_callback([&timer_master, &bpf_loader, &workload_to_pids, &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys, &workload_hash_to_id, &workload_map_mutex,
+            node_client.set_recovery_callback([&timer_master, &bpf_loader,
+                                               &workload_to_pids,
+                                               &workload_to_slots,
+                                               &workload_to_hash,
+                                               &workload_to_cbs_keys,
+                                               &workload_hash_to_id,
+                                               &workload_map_mutex,
                                                &table_apply_mutex, &evt_runtime,
-                                               &fault_monitor,
-                                               &replenisher, &replenish_port,
-                                               &cbs_key_to_cpu](const auto& recovery_signal) {
+                                               &fault_monitor, &replenisher,
+                                               &replenish_port, &cbs_key_to_cpu,
+                                               &late_bind_mutex, &late_binding](
+                                                  const auto& recovery_signal) {
                 std::cout << "[main] Received recovery signal for workload: " << recovery_signal.workload_id()
                           << " action: " << recovery_signal.action() << std::endl;
                 if (recovery_signal.action() == timpani::node::v1::RecoverySignal::ACTION_STOP) {
+                    std::lock_guard<std::mutex> late_lock(late_bind_mutex);
+                    // Applying the stored table again would bring the
+                    // stopped workload back, so late binding ends here.
+                    late_binding.on_stop();
                     std::lock_guard<std::mutex> apply_lock(table_apply_mutex);
                     std::lock_guard<std::mutex> lock(workload_map_mutex);
                     std::string wid = recovery_signal.workload_id();
@@ -864,7 +902,8 @@ int main(int argc, char** argv)
         // Wire table_callback: received HierarchicalScheduleTable → TimerMaster
         // slots (Re-set callback now that timer_master is in scope).
         // apply_full_table() is the legacy full-table apply; the caller sends
-        // TableApplied with the returned {success, error}.
+        // TableApplied with the returned success and error; the unresolved
+        // task names go to late binding.
         auto apply_full_table =
             [&timer_master, &bpf_loader, &runtime_options, &workload_to_pids,
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
@@ -876,7 +915,7 @@ int main(int argc, char** argv)
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
 #endif
         ](const timpani::node::v1::HierarchicalScheduleTable& table)
-            -> std::pair<bool, std::string> {
+            -> FullTableApplyResult {
             std::lock_guard<std::mutex> apply_lock(table_apply_mutex);
             std::cout << "[main] Received table: " << table.table_id()
                       << " hyperperiod=" << table.hyperperiod_us() << "us"
@@ -995,6 +1034,9 @@ int main(int argc, char** argv)
             uint32_t slot_idx = 0;
             bool apply_success = true;
             std::string apply_error;
+            // Tasks without a process or thread yet: not an error, the
+            // application may start after the table (late binding).
+            std::set<std::string> unresolved_tasks;
             // CBS servers of this table, for the backup replenisher.
             std::vector<timpani::node::ReplenishServer> replenish_servers;
 
@@ -1028,7 +1070,7 @@ int main(int argc, char** argv)
                             std::cerr
                                 << "[main] Task not found in /proc: " << task_id
                                 << std::endl;
-                            record_apply_error("TT task not found: " + task_id);
+                            unresolved_tasks.insert(task_id);
                         } else {
 #ifdef CONFIG_TRACE_BPF_EVENT
                             if (runtime_options.enable_plot &&
@@ -1193,7 +1235,7 @@ int main(int argc, char** argv)
                         if (pid < 0) {
                             std::cerr << "[main] CBS task not found in /proc: "
                                       << task_id << std::endl;
-                            record_apply_error("CBS task not found: " + task_id);
+                            unresolved_tasks.insert(task_id);
                             continue;
                         }
 
@@ -1319,7 +1361,7 @@ int main(int argc, char** argv)
                       << replenish_servers.size() << " CBS server(s)"
                       << std::endl;
             replenisher.set_servers(std::move(replenish_servers));
-            return {apply_success, apply_error};
+            return {apply_success, apply_error, unresolved_tasks};
         };
 
         // DDR-011 Phase 0 (L-P0-06) side effects of one attempt, used only by
@@ -1458,12 +1500,61 @@ int main(int argc, char** argv)
             return phase0::run_attempt(table, env, phase0_active, phase0_port);
         };
 
+        // A table from Timpani-O: apply it, then keep it and the names it
+        // could not find for the late binding scan. The new table replaces
+        // the old one and its names.
+        auto apply_table_from_o =
+            [&apply_full_table, &late_bind_mutex, &late_binding](
+                const timpani::node::v1::HierarchicalScheduleTable& table)
+            -> FullTableApplyResult {
+            std::lock_guard<std::mutex> late_lock(late_bind_mutex);
+            FullTableApplyResult result = apply_full_table(table);
+            late_binding.on_table(table, result.unresolved);
+            if (!result.unresolved.empty()) {
+                std::cout << "[main] Table applied with unresolved task(s): "
+                          << timpani::node::format_task_names(result.unresolved)
+                          << std::endl;
+            }
+            return result;
+        };
+
+        // One scan of the main loop: apply the stored table again when a
+        // task it could not find has appeared, by the same code path as at
+        // apply time. Without such a task it does nothing, so a name that
+        // never appears causes no apply.
+        auto run_late_binding_scan = [&apply_full_table, &late_bind_mutex,
+                                      &late_binding]() {
+            std::lock_guard<std::mutex> late_lock(late_bind_mutex);
+            late_binding.scan(
+                task_exists,
+                [&apply_full_table](
+                    const timpani::node::v1::HierarchicalScheduleTable& table,
+                    const std::set<std::string>& found) {
+                    std::cout << "[main] Late binding: found "
+                              << timpani::node::format_task_names(found)
+                              << "; applying the stored table again"
+                              << std::endl;
+                    // No second TableApplied: Timpani-O already has the
+                    // answer for this table_id.
+                    const FullTableApplyResult result = apply_full_table(table);
+                    if (!result.success) {
+                        std::cerr << "[main] Late binding apply error: "
+                                  << result.error << std::endl;
+                    }
+                    std::cout
+                        << "[main] Late binding done: unresolved="
+                        << timpani::node::format_task_names(result.unresolved)
+                        << std::endl;
+                    return result.unresolved;
+                });
+        };
+
         if (!phase0_enabled) {
             node_client.set_table_callback(
-                [&node_client, &apply_full_table](const auto& table) {
-                    const auto result = apply_full_table(table);
-                    node_client.send_table_applied(table.table_id(),
-                                                   result.first, result.second);
+                [&node_client, &apply_table_from_o](const auto& table) {
+                    const auto result = apply_table_from_o(table);
+                    node_client.send_table_applied(
+                        table.table_id(), result.success, result.error);
                 });
         } else {
             node_client.set_table_callback([&node_client, &phase0_attempt](
@@ -1494,6 +1585,8 @@ int main(int argc, char** argv)
                 sleep(1);
                 report_kick_failures();
                 report_replenish_stats(/*is_final=*/false);
+                // A signal ends sleep() early: no apply once shutdown began.
+                if (!g_shutdown) run_late_binding_scan();
             }
         } else {
             namespace phase0 = timpani::node::phase0;
