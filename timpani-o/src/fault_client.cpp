@@ -43,11 +43,11 @@ bool FaultServiceClient::IsInitialized() const
     return initialized_;
 }
 
-bool FaultServiceClient::NotifyFault(const std::string &workload_id,
-                                     const std::string &node_id,
-                                     const std::string &task_name,
+bool FaultServiceClient::NotifyFault(const std::string& workload_id,
+                                     const std::string& node_id,
+                                     const std::string& task_name,
                                      FaultType fault_type,
-                                     uint32_t cumulative_dmiss)
+                                     uint32_t cumulative_dmiss, uint32_t count)
 {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -62,6 +62,7 @@ bool FaultServiceClient::NotifyFault(const std::string &workload_id,
     request.set_task_name(task_name);
     request.set_type(fault_type);
     request.set_cumulative_dmiss(cumulative_dmiss);
+    request.set_count(count);
 
     if (!FlushRetryQueueLocked()) {
         TLOG_WARN("Retry queue flush failed. New fault will be queued on send failure.");
@@ -85,7 +86,8 @@ bool FaultServiceClient::SendFaultRpc(const FaultInfo& request)
 
     TLOG_INFO("Notifying Pullpiri - Workload: ", request.workload_id(),
               ", Node: ", request.node_id(), ", Task: ", request.task_name(),
-              ", Fault Type: ", FaultTypeToStr(request.type()));
+              ", Fault Type: ", FaultTypeToStr(request.type()),
+              ", Count: ", request.count());
 
     Status status = stub_->NotifyFault(&context, request, &reply);
 
@@ -179,6 +181,12 @@ const char* FaultServiceClient::FaultTypeToStr(FaultType type)
             return "UNKNOWN";
         case FaultType::DMISS:
             return "DMISS";
+        case FaultType::BUDGET_EXCEED:
+            return "BUDGET_EXCEED";
+        case FaultType::WATCHDOG:
+            return "WATCHDOG";
+        case FaultType::MIT_VIOLATION:
+            return "MIT_VIOLATION";
         default:
             return "INVALID";
     }

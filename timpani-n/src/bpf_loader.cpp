@@ -616,6 +616,40 @@ bool BpfLoader::kick_tt_cpu(uint32_t cpu) {
            options.retval == 0;
 }
 
+bool BpfLoader::run_replenish_kick(::ReplenishKickArgs& args) {
+    if (!skel_) return false;
+    const int program_fd =
+        bpf_program__fd(skel_->progs.timpani_replenish_kick);
+    if (program_fd < 0) return false;
+    // The kernel copies the context in, runs the program and copies the
+    // context back to the same buffer.
+    LIBBPF_OPTS(bpf_test_run_opts, options);
+    options.ctx_in = &args;
+    options.ctx_size_in = sizeof(args);
+    return bpf_prog_test_run_opts(program_fd, &options) == 0 &&
+           options.retval == 0;
+}
+
+bool BpfLoader::read_promote_stats(::PromoteStats& stats) const {
+    if (!skel_ || !skel_->bss) return false;
+    const ::PromoteStats& live = skel_->bss->promote_stats;
+    // The copy is not a snapshot: the scheduler keeps counting while the
+    // fields are read. Reading in the reverse order of promote_stats_add()
+    // (which counts a promotion, then its refill, then its bucket) makes it
+    // unlikely that the copy shows more bucket entries than refills, or
+    // more refills than promotions. It is no guarantee: the counters of
+    // the promotions of that moment can be off by one. Diagnostic values.
+    for (int i = 0; i < PROMOTE_LATE_BUCKETS; i++) {
+        stats.late_bucket[i] =
+            __atomic_load_n(&live.late_bucket[i], __ATOMIC_RELAXED);
+    }
+    stats.late_max_ns = __atomic_load_n(&live.late_max_ns, __ATOMIC_RELAXED);
+    stats.late_sum_ns = __atomic_load_n(&live.late_sum_ns, __ATOMIC_RELAXED);
+    stats.refills = __atomic_load_n(&live.refills, __ATOMIC_RELAXED);
+    stats.promotions = __atomic_load_n(&live.promotions, __ATOMIC_RELAXED);
+    return true;
+}
+
 bool BpfLoader::drain_tt_held() {
     constexpr auto timeout = std::chrono::milliseconds(100);
     constexpr auto poll = std::chrono::milliseconds(1);

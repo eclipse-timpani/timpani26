@@ -46,6 +46,9 @@ enum FaultType {
   DMISS = 1;
   BUDGET_EXCEED = 2;
   WATCHDOG = 3;
+  // L2: arrivals of one Event source closer than its MIT (the CBS period in
+  // P1). Counted at post; the violating Event is still accepted.
+  MIT_VIOLATION = 4;
 }
 
 message FaultInfo {
@@ -67,6 +70,10 @@ message FaultInfo {
   // Included for debug/verification to confirm the threshold value
   // that triggered this fault report.
   uint32    current_limit = 9;
+  // Occurrences covered by this report (see schedinfo FaultInfo.count):
+  // BUDGET_EXCEED is 1 per throttle episode. 0 = not set by the node.
+  // Not the cumulative dmiss_count above, which stays verification-only.
+  uint32    count = 10;
 }
 
 message TableApplied {

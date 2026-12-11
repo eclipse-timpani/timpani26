@@ -112,6 +112,43 @@ struct FaultEvent {
     __u64 activation_ns;        /* t_act of the interval */
 };
 
+/* Context of the BPF program timpani_replenish_kick (LLD-008 4.4). User
+ * space fills cbs_key and cpu; the program fills the other fields and the
+ * kernel copies the context back. The program reads the server state and
+ * never writes it. */
+struct ReplenishKickArgs {
+    __u64 cbs_key;          /* in: key of the server in the CBS map */
+    __u32 cpu;              /* in: CPU the server is assigned to */
+    __u32 throttled;        /* out: 1 while the task waits for the window end */
+    __u32 remaining_us;     /* out */
+    __u32 kicked;           /* out: 1 if the CPU was asked to reschedule */
+    __u64 replenish_at_ns;  /* out: end of the current window; 0 = none */
+};
+
+/* Counters of the CBS promotion scan, kept in .bss for the daemon to read.
+ * They change no scheduling decision; they exist so that a target run can
+ * show that throttled servers are promoted and how long after their window
+ * end (SRS-008 TMG-003).
+ *
+ * "late" is the time from the window end to the promotion of a server that
+ * had no budget left. It contains everything that kept the CPU from
+ * running the scan: a TT slot, a task with slice left, a late kick.
+ * Buckets: up to each PROMOTE_LATE_LIMIT<n>_US, and above the last. */
+#define PROMOTE_LATE_LIMIT0_US 50
+#define PROMOTE_LATE_LIMIT1_US 100 /* candidate limit of SRS-008 TMG-003 */
+#define PROMOTE_LATE_LIMIT2_US 500
+#define PROMOTE_LATE_LIMIT3_US 1000
+#define PROMOTE_LATE_LIMIT4_US 5000
+#define PROMOTE_LATE_BUCKETS 6
+
+struct PromoteStats {
+    __u64 promotions;   /* tasks moved from the throttled to the ready queue */
+    __u64 refills;      /* of these: budget refilled at a window end */
+    __u64 late_sum_ns;  /* over the refills */
+    __u64 late_max_ns;  /* may miss a value when two CPUs promote at once */
+    __u64 late_bucket[PROMOTE_LATE_BUCKETS];
+};
+
 /*
  * KernelControl — 2-bank handover state, placed in .bss by the BPF program
  * and written by BpfLoader (userspace) via the skeleton bss map.

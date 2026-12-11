@@ -894,3 +894,516 @@ TEST(QueueOrderTest, StartIntervalWithoutServerStillStartsInterval)
     EXPECT_EQ(started, 1);
     EXPECT_EQ(meta.job_flags, 0u);
 }
+
+// The context of the kick program is copied in and out by the kernel, so the
+// layout is part of the interface between the BPF program and the daemon.
+TEST(MapLayoutTest, ReplenishKickArgsHasNoImplicitPadding)
+{
+    EXPECT_EQ(sizeof(ReplenishKickArgs), 32u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, cbs_key), 0u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, cpu), 8u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, throttled), 12u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, remaining_us), 16u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, kicked), 20u);
+    EXPECT_EQ(offsetof(ReplenishKickArgs, replenish_at_ns), 24u);
+}
+
+// ---- Replenish kick (LLD-008 4.4, DDR-008 D-07) ---------------------------
+
+namespace
+{
+
+constexpr int TT_IDLE = 0;
+constexpr int TT_ACTIVE = 1;
+
+// A server that used its whole budget in the window [0, 18 ms) and is still
+// runnable: it waits in the throttled queue for the window end.
+CbsState make_throttled_server()
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    cbs_on_enqueue(&server, &meta);
+    return server;
+}
+
+// Output fields hold values the helper must overwrite.
+ReplenishKickArgs make_dirty_args()
+{
+    ReplenishKickArgs args = {};
+    args.cbs_key = 0x1234;
+    args.cpu = 3;
+    args.throttled = 0xdead;
+    args.remaining_us = 0xdead;
+    args.kicked = 0xdead;
+    args.replenish_at_ns = 0xdead;
+    return args;
+}
+
+}  // namespace
+
+TEST(ReplenishKickTest, UnknownServerReportsNothingAndIsNotDue)
+{
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(nullptr, at(30), TT_IDLE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 0u);
+    EXPECT_EQ(args.remaining_us, 0u);
+    EXPECT_EQ(args.replenish_at_ns, 0u);
+    EXPECT_EQ(args.kicked, 0u);
+}
+
+TEST(ReplenishKickTest, InputFieldsAreKept)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    cbs_replenish_kick(&server, at(30), TT_IDLE, &args);
+
+    EXPECT_EQ(args.cbs_key, 0x1234u);
+    EXPECT_EQ(args.cpu, 3u);
+}
+
+TEST(ReplenishKickTest, ThrottledServerAfterWindowEndIsKicked)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(18) + 1, TT_IDLE, &args);
+
+    EXPECT_EQ(due, 1);
+    EXPECT_EQ(args.throttled, 1u);
+    EXPECT_EQ(args.remaining_us, 0u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// Same boundary as rule 3: the window end itself already counts as ended.
+TEST(ReplenishKickTest, ThrottledServerExactlyAtWindowEndIsKicked)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    EXPECT_EQ(cbs_replenish_kick(&server, at(18), TT_IDLE, &args), 1);
+}
+
+TEST(ReplenishKickTest, ThrottledServerInsideWindowIsNotKicked)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(18) - 1, TT_IDLE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 1u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// A server that is not throttled has no task waiting for a promotion.
+TEST(ReplenishKickTest, ServerThatIsNotThrottledIsNotKicked)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), 500 * NS_PER_US);
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(30), TT_IDLE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 0u);
+    EXPECT_EQ(args.remaining_us, BUDGET_US - 500u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// During a TT slot dispatch returns at the TT gate, so a kick would promote
+// nothing. The state is still reported; the caller looks again soon.
+TEST(ReplenishKickTest, ActiveTtSlotSuppressesKickButStateIsReported)
+{
+    const CbsState server = make_throttled_server();
+    ReplenishKickArgs args = make_dirty_args();
+
+    const int due = cbs_replenish_kick(&server, at(30), TT_ACTIVE, &args);
+
+    EXPECT_EQ(due, 0);
+    EXPECT_EQ(args.throttled, 1u);
+    EXPECT_EQ(args.replenish_at_ns, at(0) + PERIOD_NS);
+}
+
+// The kick asks for exactly what the promotion scan will grant: no kick for
+// a server the scan would leave in the throttled queue, and none missing.
+TEST(ReplenishKickTest, KickIsDueExactlyWhenPromotionWouldSucceed)
+{
+    const __u64 window_end = at(0) + PERIOD_NS;
+    const __u64 times[] = {at(1), window_end - 1, window_end, window_end + 1,
+                           at(40)};
+
+    for (const __u64 now : times) {
+        const CbsState server = make_throttled_server();
+        CbsState promoted = server;
+        ReplenishKickArgs args = make_dirty_args();
+
+        const int due = cbs_replenish_kick(&server, now, TT_IDLE, &args);
+
+        EXPECT_EQ(due, cbs_try_promote(&promoted, now))
+            << "now - window_end = "
+            << static_cast<long long>(now - window_end);
+    }
+}
+
+// ---- Rescan after a removed registration (issue #82) ----------------------
+
+// A throttled task whose registration was removed waits in the throttled
+// queue of its CPU. An idle CPU must run its promotion scan once, which
+// moves the task out of that queue.
+
+namespace
+{
+
+constexpr int BANKED = 1;
+constexpr int NOT_BANKED = 0;
+constexpr int CPU_ISOLATED = 1;
+constexpr int CPU_NOT_ISOLATED = 0;
+
+}  // namespace
+
+TEST(ReplenishKickTest, UnknownServerOnIsolatedCpuAsksForRescan)
+{
+    EXPECT_EQ(cbs_replenish_rescan(nullptr, BANKED, CPU_ISOLATED), 1);
+}
+
+// No queue of this scheduler exists on such a CPU; the start-up probe uses
+// such a CPU and must never kick.
+TEST(ReplenishKickTest, UnknownServerOnUnmanagedCpuAsksNoRescan)
+{
+    EXPECT_EQ(cbs_replenish_rescan(nullptr, BANKED, CPU_NOT_ISOLATED), 0);
+}
+
+TEST(ReplenishKickTest, KnownServerNeverAsksForRescan)
+{
+    const CbsState server = make_throttled_server();
+
+    EXPECT_EQ(cbs_replenish_rescan(&server, BANKED, CPU_ISOLATED), 0);
+    EXPECT_EQ(cbs_replenish_rescan(&server, BANKED, CPU_NOT_ISOLATED), 0);
+}
+
+// Without a bank the server could not be looked up at all: it may well be
+// registered.
+TEST(ReplenishKickTest, NoRescanWhenBankWasNotAcquired)
+{
+    EXPECT_EQ(cbs_replenish_rescan(nullptr, NOT_BANKED, CPU_ISOLATED), 0);
+}
+
+// Whether the kick program sends its kick: for a due server on an isolated
+// CPU, or for a rescan.
+
+namespace
+{
+
+constexpr int DUE = 1;
+constexpr int NOT_DUE = 0;
+constexpr int RESCAN = 1;
+constexpr int NO_RESCAN = 0;
+
+}  // namespace
+
+TEST(ReplenishKickTest, DueServerOnIsolatedCpuSendsKick)
+{
+    const int sends = cbs_replenish_sends_kick(DUE, CPU_ISOLATED, NO_RESCAN);
+
+    EXPECT_EQ(sends, 1);
+}
+
+// The program reports such a server as unmanaged instead.
+TEST(ReplenishKickTest, DueServerOnUnmanagedCpuSendsNoKick)
+{
+    const int sends =
+        cbs_replenish_sends_kick(DUE, CPU_NOT_ISOLATED, NO_RESCAN);
+
+    EXPECT_EQ(sends, 0);
+}
+
+TEST(ReplenishKickTest, RescanSendsKick)
+{
+    const int sends = cbs_replenish_sends_kick(NOT_DUE, CPU_ISOLATED, RESCAN);
+
+    EXPECT_EQ(sends, 1);
+}
+
+TEST(ReplenishKickTest, NothingDueAndNoRescanSendsNoKick)
+{
+    const int sends =
+        cbs_replenish_sends_kick(NOT_DUE, CPU_ISOLATED, NO_RESCAN);
+
+    EXPECT_EQ(sends, 0);
+}
+
+// ---- Last runnable task on a CPU (SCX_ENQ_LAST, LLD-008 4.4) --------------
+
+// With SCX_OPS_ENQ_LAST the CPU goes idle after the enqueue of its last
+// task unless it is asked to schedule once more.
+
+namespace
+{
+
+constexpr int NOT_LAST = 0;
+constexpr int LAST = 1;
+
+}  // namespace
+
+TEST(EnqueueLastTest, ReadyLastTaskNeedsAnotherSchedulingCycle)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), 500 * NS_PER_US);
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_READY);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(1)), 1);
+}
+
+// A throttled server runs again only through replenishment: inside its
+// window the CPU may go idle, and the backup replenisher wakes it.
+TEST(EnqueueLastTest, ThrottledLastTaskInsideWindowWaitsForReplenishment)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(2)), 0);
+    EXPECT_EQ(
+        cbs_enqueue_needs_resched(&server, verdict, LAST, at(18) - 1), 0);
+}
+
+// The charge crosses the window end: the budget runs out at 19 ms, after
+// the window [0, 18 ms) has ended. Enqueue does not refill, so the CPU must
+// run the promotion scan itself.
+TEST(EnqueueLastTest, ThrottledLastTaskAfterWindowEndNeedsAnotherCycle)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(17), BUDGET_US * NS_PER_US);  // ends at 19 ms
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(18)), 1);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(19)), 1);
+    EXPECT_EQ(server.remaining_us, 0u);  // still no refill at enqueue
+}
+
+TEST(EnqueueLastTest, RequeueOfThrottledLastTaskFollowsTheSameRule)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), BUDGET_US * NS_PER_US);
+    cbs_on_enqueue(&server, &meta);
+    const int verdict = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(verdict, CBS_ENQ_THROTTLE_STAY);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(5)), 0);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, verdict, LAST, at(20)), 1);
+}
+
+// Another task is runnable on the CPU: it schedules anyway, and an extra
+// request would only cost a reschedule on every enqueue.
+TEST(EnqueueLastTest, TaskThatIsNotLastNeverNeedsAnExtraCycle)
+{
+    TaskMeta meta = make_waiting_task();
+    CbsState server = make_server();
+    job_fsm_start_interval(&meta, &server, at(0));
+    run_and_charge(&server, at(0), 500 * NS_PER_US);
+    const int ready = cbs_on_enqueue(&server, &meta);
+    run_and_charge(&server, at(1), BUDGET_US * NS_PER_US);
+    const int throttled = cbs_on_enqueue(&server, &meta);
+
+    ASSERT_EQ(ready, CBS_ENQ_READY);
+    ASSERT_EQ(throttled, CBS_ENQ_THROTTLE_ENTER);
+    EXPECT_EQ(cbs_enqueue_needs_resched(&server, ready, NOT_LAST, at(1)), 0);
+    EXPECT_EQ(
+        cbs_enqueue_needs_resched(&server, throttled, NOT_LAST, at(5)), 0);
+    EXPECT_EQ(
+        cbs_enqueue_needs_resched(&server, throttled, NOT_LAST, at(30)), 0);
+}
+
+// ---- Promotion statistics (verification aid, SRS-008 TMG-003) -------------
+
+namespace
+{
+
+constexpr __u64 DIRTY_NS = 0xdead;
+
+__u64 bucket_total(const PromoteStats& stats)
+{
+    __u64 total = 0;
+    for (int i = 0; i < PROMOTE_LATE_BUCKETS; i++)
+        total += stats.late_bucket[i];
+    return total;
+}
+
+}  // namespace
+
+TEST(MapLayoutTest, PromoteStatsHasNoImplicitPadding)
+{
+    EXPECT_EQ(sizeof(PromoteStats),
+              (4 + PROMOTE_LATE_BUCKETS) * sizeof(__u64));
+}
+
+TEST(PromoteRefillTest, RefillAfterWindowEndReportsHowLateItIs)
+{
+    const CbsState server = make_throttled_server();
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill = cbs_promote_is_refill(
+        &server, server.replenish_at_ns + 70 * NS_PER_US, &late_ns);
+
+    EXPECT_EQ(refill, 1);
+    EXPECT_EQ(late_ns, 70 * NS_PER_US);
+}
+
+TEST(PromoteRefillTest, RefillExactlyAtWindowEndIsNotLate)
+{
+    const CbsState server = make_throttled_server();
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill =
+        cbs_promote_is_refill(&server, server.replenish_at_ns, &late_ns);
+
+    EXPECT_EQ(refill, 1);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+TEST(PromoteRefillTest, ServerInsideItsWindowIsNotRefilled)
+{
+    const CbsState server = make_throttled_server();
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill =
+        cbs_promote_is_refill(&server, server.replenish_at_ns - 1, &late_ns);
+
+    EXPECT_EQ(refill, 0);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+// A server that still has budget is promoted without a refill, also after
+// its window end: that promotion says nothing about the window end.
+TEST(PromoteRefillTest, ServerWithBudgetIsNotRefilled)
+{
+    CbsState server = make_throttled_server();
+    server.remaining_us = 500;
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill = cbs_promote_is_refill(
+        &server, server.replenish_at_ns + NS_PER_MS, &late_ns);
+
+    EXPECT_EQ(refill, 0);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+// Without a window there is no window end to be late for.
+TEST(PromoteRefillTest, ServerWithoutWindowIsNotCountedAsRefill)
+{
+    CbsState server = make_throttled_server();
+    server.replenish_at_ns = 0;
+    __u64 late_ns = DIRTY_NS;
+
+    const int refill = cbs_promote_is_refill(&server, at(30), &late_ns);
+
+    EXPECT_EQ(refill, 0);
+    EXPECT_EQ(late_ns, 0u);
+}
+
+// The verdict must agree with what cbs_try_promote() does to the server.
+TEST(PromoteRefillTest, VerdictAgreesWithThePromotionItself)
+{
+    const CbsState throttled = make_throttled_server();
+    const __u64 window_end = throttled.replenish_at_ns;
+
+    for (const __u64 now : {window_end - 1, window_end, window_end + 1,
+                            window_end + 5 * NS_PER_MS}) {
+        CbsState promoted = throttled;
+        __u64 late_ns = DIRTY_NS;
+
+        const int refill = cbs_promote_is_refill(&throttled, now, &late_ns);
+        cbs_try_promote(&promoted, now);
+
+        const bool was_refilled = promoted.replenish_at_ns != window_end;
+        EXPECT_EQ(refill != 0, was_refilled) << now - window_end;
+    }
+}
+
+TEST(PromoteLateBucketTest, LimitBelongsToItsOwnBucket)
+{
+    const __u64 limit0 = PROMOTE_LATE_LIMIT0_US * NS_PER_US;
+    const __u64 limit1 = PROMOTE_LATE_LIMIT1_US * NS_PER_US;
+    const __u64 limit2 = PROMOTE_LATE_LIMIT2_US * NS_PER_US;
+    const __u64 limit3 = PROMOTE_LATE_LIMIT3_US * NS_PER_US;
+    const __u64 limit4 = PROMOTE_LATE_LIMIT4_US * NS_PER_US;
+
+    EXPECT_EQ(promote_late_bucket(0), 0u);
+    EXPECT_EQ(promote_late_bucket(limit0), 0u);
+    EXPECT_EQ(promote_late_bucket(limit0 + 1), 1u);
+    EXPECT_EQ(promote_late_bucket(limit1), 1u);
+    EXPECT_EQ(promote_late_bucket(limit1 + 1), 2u);
+    EXPECT_EQ(promote_late_bucket(limit2), 2u);
+    EXPECT_EQ(promote_late_bucket(limit2 + 1), 3u);
+    EXPECT_EQ(promote_late_bucket(limit3), 3u);
+    EXPECT_EQ(promote_late_bucket(limit3 + 1), 4u);
+    EXPECT_EQ(promote_late_bucket(limit4), 4u);
+    EXPECT_EQ(promote_late_bucket(limit4 + 1), 5u);
+    EXPECT_EQ(promote_late_bucket(~0ULL), 5u);
+}
+
+// The candidate limit of SRS-008 TMG-003 is one of the bucket limits, so
+// that the share of promotions within it can be read off directly.
+TEST(PromoteLateBucketTest, CandidateLimitOfTheRequirementIsABucketLimit)
+{
+    EXPECT_EQ(PROMOTE_LATE_LIMIT1_US, 100);
+}
+
+TEST(PromoteStatsTest, PromotionWithoutRefillIsCountedOnly)
+{
+    PromoteStats stats = {};
+
+    promote_stats_add(&stats, /*is_refill=*/0, /*late_ns=*/0);
+    promote_stats_add(&stats, /*is_refill=*/0, /*late_ns=*/0);
+
+    EXPECT_EQ(stats.promotions, 2u);
+    EXPECT_EQ(stats.refills, 0u);
+    EXPECT_EQ(stats.late_sum_ns, 0u);
+    EXPECT_EQ(stats.late_max_ns, 0u);
+    EXPECT_EQ(bucket_total(stats), 0u);
+}
+
+TEST(PromoteStatsTest, RefillAddsItsLatenessToSumMaxAndOneBucket)
+{
+    PromoteStats stats = {};
+
+    promote_stats_add(&stats, /*is_refill=*/1, 70 * NS_PER_US);
+    promote_stats_add(&stats, /*is_refill=*/1, 2 * NS_PER_MS);
+
+    EXPECT_EQ(stats.promotions, 2u);
+    EXPECT_EQ(stats.refills, 2u);
+    EXPECT_EQ(stats.late_sum_ns, 70 * NS_PER_US + 2 * NS_PER_MS);
+    EXPECT_EQ(stats.late_max_ns, 2 * NS_PER_MS);
+    EXPECT_EQ(stats.late_bucket[1], 1u);
+    EXPECT_EQ(stats.late_bucket[4], 1u);
+    EXPECT_EQ(bucket_total(stats), 2u);
+}
+
+TEST(PromoteStatsTest, MaxKeepsTheLargestLateness)
+{
+    PromoteStats stats = {};
+
+    promote_stats_add(&stats, /*is_refill=*/1, 2 * NS_PER_MS);
+    promote_stats_add(&stats, /*is_refill=*/1, 70 * NS_PER_US);
+
+    EXPECT_EQ(stats.late_max_ns, 2 * NS_PER_MS);
+}

@@ -57,6 +57,16 @@ option(CONFIG_TRACE_BPF_EVENT "Enable eBPF schedstat tracing for gpdata output" 
 option(BUILD_TESTS "Build unit tests" OFF)
 set(TIMPANI_KERNEL_BTF_FILE "/sys/kernel/btf/vmlinux" CACHE FILEPATH
     "BTF ELF file for the kernel targeted by the sched_ext BPF build")
+option(TIMPANI_SCX_ENQ_LAST
+    "Throttle a CBS task that is alone on its CPU (SCX_OPS_ENQ_LAST). Not verified on a target; see src/bpf/timpani.bpf.c"
+    OFF)
+if(TIMPANI_SCX_ENQ_LAST)
+    set(TIMPANI_SCX_ENQ_LAST_VALUE 1)
+else()
+    set(TIMPANI_SCX_ENQ_LAST_VALUE 0)
+endif()
+# The daemon and the BPF scheduler must agree on it.
+add_compile_definitions(TIMPANI_SCX_ENQ_LAST=${TIMPANI_SCX_ENQ_LAST_VALUE})
 set(TIMPANI_SCX_API "AUTO" CACHE STRING
     "sched_ext API family: AUTO, LEGACY, or DSQ")
 set_property(CACHE TIMPANI_SCX_API PROPERTY STRINGS AUTO LEGACY DSQ)
@@ -209,7 +219,8 @@ if(CONFIG_TRACE_BPF)
     # BPF include path and selected sched_ext API for clang
     set(BPF_EXTRA_CFLAGS
         "-I${SHARED_LIBBPF_PATH}/src"
-        "-DTIMPANI_SCX_USE_NEW_DSQ_API=${TIMPANI_SCX_USE_NEW_DSQ_API}")
+        "-DTIMPANI_SCX_USE_NEW_DSQ_API=${TIMPANI_SCX_USE_NEW_DSQ_API}"
+        "-DTIMPANI_SCX_ENQ_LAST=${TIMPANI_SCX_ENQ_LAST_VALUE}")
 
     add_compile_definitions(CONFIG_TRACE_BPF=1)
 
@@ -221,6 +232,7 @@ if(CONFIG_TRACE_BPF)
     ADD_BPF(src/bpf_loader.cpp src/bpf/timpani.bpf.c timpani.bpf.o timpani.skel.h
         "${CMAKE_SOURCE_DIR}/src/bpf/maps.h"
         "${CMAKE_SOURCE_DIR}/src/bpf/job_fsm.h"
+        "${CMAKE_SOURCE_DIR}/src/bpf/l2_queue.h"
         "${CMAKE_SOURCE_DIR}/../sample-apps/src/tt_completion.h")
 
     if(TIMPANI_ENABLE_GPDATA)
@@ -237,10 +249,17 @@ set(TIMPANI_N_SOURCES
     src/bpf_loader.cpp
     src/fault_monitor.cpp
     src/replenisher.cpp
+    src/replenish_kicker.cpp
+    src/replenish_report.cpp
     src/task_registry.cpp
     src/phase0_prepare.cpp
     src/phase0_handover.cpp
     src/phase0_attempt.cpp
+    # Feature 008 P1: L2 Event object /timpani_evt (daemon side)
+    src/evt_shm_owner.cpp
+    src/deadline_monitor.cpp
+    src/evt_fault_poller.cpp
+    src/evt_runtime.cpp
     src/grpc/node_client.cpp
     ${NODE_CONTROL_PROTO_SRC}
     ${NODE_CONTROL_GRPC_SRC}

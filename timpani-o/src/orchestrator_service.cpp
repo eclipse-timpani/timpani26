@@ -6,6 +6,7 @@
 #include <iostream>
 
 #include "fault_client.h"
+#include "fault_type_map.h"
 #include "tlog.h"
 
 namespace timpani {
@@ -48,7 +49,7 @@ void OrchestratorServiceImpl::forward_faults()
         if (!FaultServiceClient::GetInstance().NotifyFault(
                 fault.workload_id, fault.node_id, fault.task_id,
                 static_cast<schedinfo::v1::FaultType>(fault.fault_type),
-                fault.dmiss_count)) {
+                fault.dmiss_count, fault.count)) {
             TLOG_WARN(
                 "[Orchestrator] Fault forwarding failed (queued for "
                 "retry if enabled): workload=",
@@ -137,8 +138,9 @@ void OrchestratorServiceImpl::handle_node_status(const NodeStatus& status, Conne
 }
 
 void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, ConnectedNode& node) {
-    std::cerr << "[Orchestrator] Fault from " << node.node_id 
+    std::cerr << "[Orchestrator] Fault from " << node.node_id
               << " task=" << fault.task_id() << " type=" << fault.fault_type()
+              << " count=" << fault.count()
               << " dmiss_count=" << fault.dmiss_count()
               << " current_limit=" << fault.current_limit() << std::endl;
 
@@ -151,16 +153,9 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
     if (task_id.empty()) {
         task_id = std::to_string(fault.task_id_hash());
     }
-    
-    schedinfo::v1::FaultType proto_fault_type;
-    switch(fault.fault_type()) {
-        case timpani::node::v1::FaultType::DMISS:
-            proto_fault_type = schedinfo::v1::FaultType::DMISS;
-            break;
-        default:
-            proto_fault_type = schedinfo::v1::FaultType::UNKNOWN;
-            break;
-    }
+
+    const schedinfo::v1::FaultType proto_fault_type =
+        map_node_fault_type(fault.fault_type());
 
     if (fault.current_limit() > 0 && fault.dmiss_count() >= fault.current_limit()) {
         std::cerr << "[Orchestrator] DMISS limit reached: workload=" << workload_id
@@ -179,9 +174,10 @@ void OrchestratorServiceImpl::handle_fault_info(const FaultInfo& fault, Connecte
                        dropped.task_id, " (node=", dropped.node_id,
                        "), which will not be forwarded to Pullpiri");
         }
-        fault_queue_.push_back(PendingFault{
-            std::move(workload_id), node.node_id, std::move(task_id),
-            static_cast<int>(proto_fault_type), fault.dmiss_count()});
+        fault_queue_.push_back(
+            PendingFault{std::move(workload_id), node.node_id,
+                         std::move(task_id), static_cast<int>(proto_fault_type),
+                         fault.dmiss_count(), fault.count()});
     }
     fault_queue_cv_.notify_one();
 }
