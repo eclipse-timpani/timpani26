@@ -5,11 +5,18 @@ SPDX-License-Identifier: MIT
 
 # DDR-004: TIMPANI-O Resource Allocation Algorithm
 
-**날짜:** 2026-04-24 (Last Updated: 2026-12-02)
+**날짜:** 2026-04-24 (Last Updated: 2026-12-21)
 **상태:** Accepted
 **작성:** Human (Lead Architect) + AI
 
 > **2026-12-02 보충 ([DDR-009](DDR-009-data-driven-workload.md) Phase 0, Project Leader 승인):** L1→L1 Data-Driven DAG 간선에 대해 `GlobalScheduler::place_tt_slots()`는 DM 정렬 키를 `(topo_rank, deadline_us, workload_id, task_id)`로 확장하고 선행 하한을 각 매칭 activation ordinal(하이퍼주기 내 동일 occurrence `k`) 단위로 한정해 `min_start(k) = max(frame_start(k), max_placed_l1_pred_end(k))`(`max_placed_l1_pred_end(k) = max_{pred} placed_end[pred][k]`) 및 occurrence별 배치 후 `offset(succ, k) >= offset(pred, k) + duration(pred, k)` 검증(위반 시 `InfeasibleReason::TtSlotConflict`)을 적용한다. 비-DAG Task는 모두 `topo_rank == 0`이므로 기존 DM 배치 결과에 회귀가 없다.
+>
+> **2026-12-21 DDR-009 admission 명확화:** Phase 0 admission은 각 Task의 기존 TT/CBS
+> policy와 위 L1→L1 dependency placement를 합성한 것이며 mixed DAG 전체의 정량
+> E2E 보증은 아니다. 선행 입력 미완료로 TT slot이 비어도 slot은 static reservation을
+> 유지하므로, 이는 scheduling failure가 아니라 결정성 보존이다. `ALL` 후 CBS budget이
+> 고갈된 Successor는 기존 throttle/replenishment gate를 따른다. CBS→TT 등 mixed-layer
+> worst-case path delay는 Phase 1 분석이다.
 
 ---
 

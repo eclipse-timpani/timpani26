@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # DDR-001: TIMPANI Workload Model
 
-**날짜:** 2026-04-06 (Last Updated: 2026-12-02)
+**날짜:** 2026-04-06 (Last Updated: 2026-12-21)
 **상태:** Accepted
 **작성:** Human (Lead Architect) + AI
 
@@ -85,6 +85,25 @@ Sporadic        │  L2 (CBS, Isolated)      │  (timpani 미관리)
 - **timpani 관리 대상**: SafetyCritical 워크로드만 (L1/L2)
 - **timpani 미관리**: NonSafety 워크로드 (L3/L4) — Pullpiri가 직접 배포 (CFS, cgroup cpuset)
 - Periodic + SafetyCritical → L1 (TT). Sporadic + SafetyCritical → L2 (CBS).
+
+### 009 Task-class 호환 행렬 (Phase 0)
+
+워크로드 class는 기본값이며 `TaskInfo.temporal_class` `proto3 optional` field는
+presence를 보존한다. DAG 역할은 resolved class를 바꾸지 않는다.
+
+| 워크로드 기본값 | Task override | 009 Task resolved class | Phase 0 결과 |
+|:---|:---|:---|:---|
+| L1 / Periodic | omitted | L1 | valid; 워크로드 기본값 상속 |
+| L1 / Periodic | explicit `TEMPORAL_PERIODIC = 0` | L1 | valid; explicit 값과 상속 결과가 같음 |
+| L1 / Periodic | explicit `SPORADIC = 1` | L2 | 009 Pipeline Task에서 valid; 기존 CBS mechanism으로 해석 |
+| L2 / Sporadic | omitted | L2 | valid; 워크로드 기본값 상속 |
+| L2 / Sporadic | explicit `TEMPORAL_PERIODIC = 0` | L1 | 009 Pipeline Task에서 valid; 기존 TT mechanism으로 해석 |
+| L2 / Sporadic | explicit `SPORADIC = 1` | L2 | valid; explicit 값과 상속 결과가 같음 |
+| any | unsupported/unknown `ExecutionModel` 또는 invalid `TemporalClass` | — | reject; `predecessors` 유무로 layer를 추론하지 않음 |
+| any | `ExecutionModel.DATA_FLOW = 2` | — | Phase 0에서 `EINVAL` reject; wire compatibility용 enum 값만 유지 |
+
+`NonSafety` 의존성 혼합은 지원하지 않는다. 이 행렬은 CPU ownership, L1=TT,
+L2=CBS mapping을 변경하지 않는다.
 
 > `Sporadic + SafetyCritical` (L2)의 경우, CBS만으로는 ISO 26262 FFI를 만족하기 어렵다. 듀얼모드(TT_FLOOR 워치독)는 DDR-002에서 정의한다.
 

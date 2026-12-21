@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # DDR-001: TIMPANI Workload Model
 
-**Date:** 2026-04-06 (Last Updated: 2026-12-02)
+**Date:** 2026-04-06 (Last Updated: 2026-12-21)
 **Status:** Accepted
 **Author:** Human (Lead Architect) + AI
 
@@ -85,6 +85,25 @@ Sporadic        │  L2 (CBS, Isolated)      │  (Not managed by timpani)
 - **Managed by timpani**: SafetyCritical workloads only (L1/L2)
 - **Not managed by timpani**: NonSafety workloads (L3/L4) — Pullpiri deploys directly (CFS, cgroup cpuset)
 - Periodic + SafetyCritical → L1 (TT). Sporadic + SafetyCritical → L2 (CBS).
+
+### 009 Task-Class Compatibility Matrix (Phase 0)
+
+The workload class is the default; the `TaskInfo.temporal_class` `proto3 optional`
+field preserves presence. A DAG role does not alter the resolved class.
+
+| Workload Default | Task Override | Resolved 009 Task Class | Phase 0 Result |
+|:---|:---|:---|:---|
+| L1 / Periodic | omitted | L1 | valid; inherit workload default |
+| L1 / Periodic | explicit `TEMPORAL_PERIODIC = 0` | L1 | valid; explicit value and inherited result are identical |
+| L1 / Periodic | explicit `SPORADIC = 1` | L2 | valid for a 009 Pipeline Task; resolve to the existing CBS mechanism |
+| L2 / Sporadic | omitted | L2 | valid; inherit workload default |
+| L2 / Sporadic | explicit `TEMPORAL_PERIODIC = 0` | L1 | valid for a 009 Pipeline Task; resolve to the existing TT mechanism |
+| L2 / Sporadic | explicit `SPORADIC = 1` | L2 | valid; explicit value and inherited result are identical |
+| any | unsupported/unknown `ExecutionModel` or invalid `TemporalClass` | — | reject; do not infer the layer from `predecessors` |
+| any | `ExecutionModel.DATA_FLOW = 2` | — | reject with `EINVAL` in Phase 0; retained only for wire compatibility |
+
+`NonSafety` dependency mixing remains unsupported. The matrix does not change CPU
+ownership, the L1=TT mapping, or the L2=CBS mapping.
 
 > For `Sporadic + SafetyCritical` (L2), CBS alone may not satisfy ISO 26262 FFI. The dual-mode approach (TT_FLOOR watchdog) is defined in DDR-002.
 

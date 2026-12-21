@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # DDR-007: L1(TT) + L2(CBS) Integrated Scheduling — Implementation on Isolated CPUs
 
-**Date:** 2026-04-27
+**Date:** 2026-04-27 (Last Updated: 2026-12-21)
 **Status:** Proposal
 **Authors:** Human (Lead Architect) + AI
 
@@ -77,6 +77,28 @@ Step C (runtime, Timpani-N):
   TT slot inactive   → dispatch an L2 CBS task that has positive budget.
   (= Gap)
 ```
+
+### 2.1.1 Data-Driven Readiness Is Not Dispatch Permission (DDR-009)
+
+A Phase 0 Data-Driven Task executes only when
+**`all required inputs are ready AND the original TT/CBS gate permits dispatch`**.
+The 009 state does not replace either existing gate and does not introduce a new
+`sched_ext` scheduling class or Data-Driven DSQ.
+
+| Layer State | `ALL` Ready | Dispatch Result |
+|:---|:---:|:---|
+| L1 TT, before the scheduled readiness check | no | no release/wake |
+| L1 TT, at the scheduled readiness check | yes | existing 011 release plus 009 dispatch; 011/009 pair must be valid |
+| L1 TT, after the scheduled check but before slot end | yes | no mid-slot release or wake; pending until the next allowed TT slot |
+| L1 TT, after slot | yes | pending until the next allowed TT slot; at most one pending item in normal Phase 0 |
+| L2 CBS | yes | 009 dispatch makes the Task runnable, but existing CBS CPU/budget/Gap still governs |
+| L2 CBS, budget exhausted | yes | existing throttle/replenishment behavior; 009 does not bypass or fabricate budget |
+| any class, invalid 011/009 pair | any | fail closed; zero Pipeline execution/signal/wait |
+
+The check is a one-shot boundary at the scheduled TT slot time, not a permission to
+admit readiness anywhere inside the remaining slot. Quantitative mixed-DAG `E2E`
+and Window/Gap analysis remain in Phase 1. Missing-input
+`SKIP` and `DATA_TIMEOUT` remain in Phase 2.
 
 ### 2.2 Time Axis Visualization
 

@@ -6,10 +6,9 @@ SPDX-License-Identifier: MIT
 # DDR-009: Data-Driven Workload — Phase 0 Design Decision Record
 
 **Date:** 2026-10-27
-**Last Updated:** 2026-12-09 (009 independent-SHM rebaseline)
-**Status:** Phase 0 Design Approved (2026-12-02) — Project Leader approved
-`OI-DD-01`/`03`, the 008 field-allocation baseline, and Phase 0 scope; implementation and
-target verification are not yet complete. The independent 009 SHM decision supersedes the prior 011 extension design and requires separate Project Leader approval before implementation.
+**Last Updated:** 2026-12-21 (independent-SHM ABI and pair-publication failure contract)
+**Status:** Phase 0 Design Review Candidate; `OI-DD-02` and dependent 2026-12-21 decisions remain approval-pending in [SRS-009](SRS-009-data-driven-workload.md) §6.
+Implementation and target verification are not yet complete.
 **Parent Baseline:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §7.1, §9, [SRS-009](SRS-009-data-driven-workload.md)
 **Related Designs:** [HLD-009](HLD-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [DDR-011](DDR-011-runtime-table-update.md)
 
@@ -32,7 +31,7 @@ This DDR targets the basic Phase 0 Data-Driven chain on a single node with a fix
 
 - **Decision**:
   - Following 008's separate-object ownership principle, store `Data-Ready` graph
-    state in a Timpani-N-owned 009 POSIX SHM object (working name `/timpani_data`).
+    state in a Timpani-N-owned 009 POSIX SHM object with the fixed name `/timpani_data`.
     Do not change the 011 `struct timpani_ttsched_shm` 1296 B layout, offsets, magic,
     `version = 2U`, `tasks[]`/`releases[]`, or publication protocol.
   - The 009 object has an independent `magic`, `abi_version`, `abi_size`,
@@ -46,9 +45,12 @@ This DDR targets the basic Phase 0 Data-Driven chain on a single node with a fix
   - The 011 TT slot still owns L1 permission; the existing CBS CPU/budget/Gap gate
     owns L2 permission. 009 never bypasses either gate and stores no copy of 011
     release/deadline records.
-  - Fix publication as **011 stable publish → 009 valid publish → Pipeline role
-    enable**. Ordinary non-Pipeline TT keeps the 011 behavior, while a Pipeline Task
-    cannot execute before pair validation completes.
+  - Fix publication as **011 stable publish → client-invisible 009 candidate
+    validation → Pipeline role enable → final client-visible 009 activation
+    marker**. The candidate remains invalid/odd until role enable succeeds; the
+    final even `publication_generation`/valid `magic` marker is RELEASE-published
+    after role enable and is the barrier observed by all client APIs. Ordinary
+    non-Pipeline TT keeps the 011 behavior.
 - **Rationale**:
   1. Feature-specific object ownership, as in 008, keeps ABI, version, ACL, restart,
      and retirement independent and reduces 011 legacy-client regression risk.
@@ -57,11 +59,15 @@ This DDR targets the basic Phase 0 Data-Driven chain on a single node with a fix
      an extension ABI.
   3. Data-Ready is a logical condition before the TT/CBS gate, not a new scheduler
      or DSQ.
-- **Condition**: Before Phase 0 implementation, separately approve the 009 object
-  name/API namespace, header layout, permission, instance/publication/schedule
-  generations, pair publication/retirement, mismatch errno, source late attach,
-  and exact ABI size. 009 must not change the 011 `/timpani_ttsched` layout or
-  public 011 API.
+- **ABI contract condition (`OI-DD-02`)**: The independent 009 object direction requires
+  one normative contract for the 009
+  object/API namespace, exact header and slot layout, field offset/alignment/packing,
+  byte order, atomic/futex representation, permission, instance/publication/schedule
+  generations, pair publication/retirement, mismatch errno, source late attach, and
+  compatibility/version rule. The checklist is a technical review baseline, but the
+  `OI-DD-02` approval remains pending until a reviewable decision identifies the
+  approver, date, scope, and link. 009 must not change the 011
+  `/timpani_ttsched` layout or public 011 API.
 - **Permission boundary**: `/timpani_data` `O_RDWR` grants no write permission on
   008 `/timpani_evt` or 011 `/timpani_ttsched`. Split Source-writer and reader ACLs
   by object. Malicious same-group corruption isolation remains separate.
@@ -122,10 +128,23 @@ This DDR targets the basic Phase 0 Data-Driven chain on a single node with a fix
     not break an 011-only client.
   - Every 009 RT call atomically validates the 011 stable generation against the
     009 `schedule_generation`, plus 009 magic/ABI/instance/even publication
-    generation.
-  - Publication is **011 stable → 009 valid → Pipeline role enable**. The 009
+    generation and the final activation marker.
+  - Publication is **011 stable → client-invisible 009 candidate validation →
+    Pipeline role enable → final client-visible 009 activation marker**. The 009
     `publication_guard` serializes only 009 commits/publication and does not replace
-    the 011 `tt_handover_gate` or BPF-bank handover.
+    the 011 `tt_handover_gate` or BPF-bank handover. The owner keeps the candidate
+    invalid/odd, performs role enable, then RELEASE-publishes the final valid/even
+    marker; all client APIs fail closed before that marker is visible.
+  - **Pair-atomic publication failure rule**: before publication, quiesce the existing
+    Pipeline role. A Pipeline member is a Task registered in 009 `pipeline[]` with role
+    `kSource` or `kSuccessor`; an ordinary 011 `kNone` TT entry is outside this 009
+    failure guarantee. If 009 creation, population, owner-side validation, or role
+    enable fails before the final marker, the failed 009 candidate is disposed and the
+    Pipeline remains inactive. No Pipeline member executes through an 011-only path;
+    ordinary `kNone` TT entries retain their independent 011 behavior. An earlier
+    Pipeline runtime pair is not restored as active; retained planner model state is
+    diagnostic/retry-only. A retry receives a new `instance_id`. Process-crash recovery
+    remains Phase 2 and is not implied by this normal validation-failure rule.
   - After active-commit drain, Safe Abandonment invalidates the 009 magic and
     publication generation, kicks 009 dispatch counters, and unlinks only
     `/timpani_data`. It does not increment 011 `tasks[i].counter`.
@@ -142,9 +161,10 @@ This DDR targets the basic Phase 0 Data-Driven chain on a single node with a fix
   009-writer updates to 011, 011 Task-counter kicks during 009 retirement, or
   automatic old/new-object adoption.
 - **Tests**: 011-only 784/1296 B client regression `0`; 009 exact ABI mismatch
-  `ENOTSUP/EINVAL`; generation mismatch stale execution `0`; intermediate 011/009
-  publication execution `0`; 009 restart/late attach; ACL separation; old-object
-  wake leak `0`.
+  `ENOTSUP/EINVAL`; generation mismatch stale execution `0`; pre-final-marker
+  client access/mutation `0`; mixed-table failure with Pipeline-member execution/wake
+  `0`, Pipeline inactive, and ordinary `kNone` TT following the independent 011 path;
+  009 restart/late attach; ACL separation; old-object wake leak `0`.
 - **Traceability**: `REQ-DD-P0-F-004`..`F-008`, `REQ-DD-015`; `OI-DD-02`, `OI-DD-03`.
 
 ---
@@ -164,9 +184,10 @@ This DDR targets the basic Phase 0 Data-Driven chain on a single node with a fix
 - **Phase 1**: `Activation Window`, Harmonic periods, `E2E` analysis for mixed L1/L2 DAGs, normal updates, and SHM version management.
 - **Phase 2**: `SKIP`, root-cause `DATA_TIMEOUT`, Sink Fallback, and initialization of recovery state common across layers.
 - **Phase 0 Review Gates**:
-  1. Project Leader approved `OI-DD-01`, `OI-DD-02`, and `OI-DD-03` Phase 0
-     design on 2026-12-02; pass all implementation and target verification tests
-     prior to code merge.
+  1. `OI-DD-01` and `OI-DD-03` retain their 2026-12-02 approval record. `OI-DD-02` and
+     dependent 2026-12-21 decisions remain pending until [SRS-009](SRS-009-data-driven-workload.md)
+     §6 cites a reviewable scoped decision. Detailed ABI/API/lifecycle checklist
+     completion is a document merge gate; target evidence must pass before implementation merge.
   2. Represent Source/Successor and L1/L2 independently and connect them to the independent 009 SHM graph.
   3. Ensure that an L1 Successor obeys the TT gate and an L2 Successor obeys the CBS gate.
   4. Verify the minimum TT→TT, TT→CBS, CBS→TT, and CBS→CBS combinations.

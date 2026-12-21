@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # DDR-007: L1(TT) + L2(CBS) 통합 스케줄링 — Isolated CPU 구현방안
 
-**날짜:** 2026-04-27
+**날짜:** 2026-04-27 (Last Updated: 2026-12-21)
 **상태:** Proposal
 **작성:** Human (Lead Architect) + AI
 
@@ -74,6 +74,26 @@ Step C (런타임, Timpani-N):
   TT 슬롯 활성 → L1 task 무조건 dispatch.
   TT 슬롯 비활성(= Gap) → 예산 잔액이 있는 L2 CBS task dispatch.
 ```
+
+### 2.1.1 Data-Driven Readiness는 Dispatch 허가가 아님 (DDR-009)
+
+Phase 0 Data-Driven Task는 **`모든 필요 input ready AND 기존 TT/CBS gate가 dispatch를
+허가`**할 때만 실행된다. 009 state는 기존 gate를 대체하지 않으며 새 `sched_ext`
+scheduling class 또는 Data-Driven DSQ를 만들지 않는다.
+
+| 계층 상태 | `ALL` Ready | Dispatch 결과 |
+|:---|:---:|:---|
+| L1 TT, 예정 readiness check 전 | no | release/wake 없음 |
+| L1 TT, 예정 readiness check 시점 | yes | 기존 011 release + 009 dispatch; valid 011/009 pair 필요 |
+| L1 TT, 예정 check 후 slot 종료 전 | yes | mid-slot release/wake 없음; 다음 허용 TT slot까지 pending |
+| L1 TT, slot 후 | yes | 다음 허용 TT slot까지 pending; Phase 0 정상 pending 상한 1 |
+| L2 CBS | yes | 009 dispatch 후 Runnable이 되지만 기존 CBS CPU/budget/Gap이 계속 결정 |
+| L2 CBS, budget exhausted | yes | 기존 throttle/replenishment; 009가 budget 우회·생성하지 않음 |
+| 모든 class, invalid 011/009 pair | any | fail-closed; Pipeline 실행/signal/wait `0` |
+
+check는 예정 TT slot 시점의 one-shot 경계이며, 남은 slot 구간 어디서나 readiness를
+받아들이는 허가가 아니다. mixed-DAG 정량 `E2E`와 Window/Gap 분석은 Phase 1,
+missing input `SKIP`과 `DATA_TIMEOUT`은 Phase 2에 둔다.
 
 ### 2.2 시간축 시각화
 

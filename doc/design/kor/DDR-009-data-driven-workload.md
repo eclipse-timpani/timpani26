@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT
 # DDR-009: Data-Driven Workload — Phase 0 설계 결정 기록
 
 **작성일:** 2026-10-27
-**최종 수정:** 2026-12-09 (009 별도-SHM 재기준)
-**상태:** Phase 0 설계 승인 (2026-12-02) — Project Leader가 `OI-DD-01`/`03`, 008 field-allocation 기준과 Phase 0 범위를 승인함; 독립 009 SHM 설계는 기존 011 extension 결정을 대체하므로 별도 PL 재승인이 필요하다.  구현 및 타깃 검증은 미완료.
+**최종 수정:** 2026-12-21 (independent-SHM ABI 및 pair-publication failure contract 반영)
+**상태:** Phase 0 설계 검토 candidate; `OI-DD-02`와 2026-12-21 dependent decision은 [SRS-009](SRS-009-data-driven-workload.md) §6에서 승인 대기다.
+구현 및 타깃 검증은 미완료다.
 **상위 기준:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §7.1, §9, [SRS-009](SRS-009-data-driven-workload.md)
 **연계 설계:** [HLD-009](HLD-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [DDR-011](DDR-011-runtime-table-update.md)
 
@@ -30,7 +31,7 @@ SPDX-License-Identifier: MIT
 
 - **결정**:
   - `Data-Ready` 그래프 상태는 008과 같은 object 분리 원칙에 따라 Timpani-N 소유의
-    별도 009 POSIX SHM object(작업명 `/timpani_data`)에 둔다. 011
+    별도 009 POSIX SHM object(고정 이름 `/timpani_data`)에 둔다. 011
     `struct timpani_ttsched_shm`의 1296 B layout, offset, magic, `version = 2U`,
     `tasks[]`/`releases[]`, publication protocol은 변경하지 않는다.
   - 009 object는 독립 `magic`, `abi_version`, `abi_size`, `instance_id`,
@@ -44,19 +45,26 @@ SPDX-License-Identifier: MIT
   - L1 execution permission은 011 TT slot, L2 execution permission은 기존 CBS CPU/
     budget/Gap gate가 계속 소유한다. 009는 이 gate를 우회하지 않으며, 011 release
     deadline 사본을 009 object에 복제하지 않는다.
-  - publication order는 **011 stable publish → 009 valid publish → Pipeline role
-    enable**로 고정한다. 011-only ordinary TT는 011 구간에서 기존 동작을 유지하되,
-    Pipeline Task는 pair validation 완료 전 실행되지 않는다.
+  - publication order는 **011 stable publish → client-invisible 009 candidate
+    validation → Pipeline role enable → client-visible final 009 activation marker**로
+    고정한다. role enable 성공 전 candidate는 invalid/odd로 유지하고, owner는 role
+    enable 후 final even `publication_generation`/valid `magic` marker를 RELEASE
+    publish한다. 모든 client API가 이 marker를 activation barrier로 관찰하며 011-only
+    ordinary TT는 기존 동작을 유지한다.
 - **이유**:
   1. 008처럼 feature별 object ownership을 분리하면 ABI, version, ACL, restart,
      retirement이 서로 독립되고 011 legacy client 회귀 면적이 줄어든다.
   2. 두 POSIX SHM object는 단일 원자 transaction으로 교체할 수 없으므로 generation
      binding과 ordered publication이 extension ABI보다 명시적이고 검증하기 쉽다.
   3. Data-Ready는 TT/CBS gate 앞의 논리 조건이며 별도 scheduler나 DSQ를 대체하지 않는다.
-- **조건**: Phase 0 구현 전에 009 object 이름/API namespace, header layout,
-  permission, instance/publication/schedule generation, pair publication/retire,
-  mismatch errno, source late-attach, exact ABI size를 별도 PL 승인한다. 011
-  `/timpani_ttsched` layout이나 011 public API를 009 때문에 변경하지 않는다.
+- **ABI 계약 조건 (`OI-DD-02`)**: 독립 009 object 방향에서는 009 object/API namespace,
+  exact header/slot layout, field offset/
+  alignment/packing, byte order, atomic/futex 표현, permission,
+  instance/publication/schedule generation, pair publication/retirement,
+  mismatch errno, source late-attach, compatibility/version rule에 대한 단일 규범
+  계약을 요구한다. checklist는 기술 검토 기준이며 `OI-DD-02` approval은 approver,
+  date, scope, decision link를 갖춘 검증 가능한 결정이 있을 때까지 pending이다.
+  009 때문에 011 `/timpani_ttsched` layout이나 011 public API는 변경하지 않는다.
 - **권한 경계**: `/timpani_data` `O_RDWR`는 008 `/timpani_evt`와 011
   `/timpani_ttsched` write 권한을 부여하지 않는다. Source writer와 reader ACL은
   object별로 분리한다. 동일 writer group의 악의적 corruption isolation은 별도 과제다.
@@ -114,10 +122,22 @@ SPDX-License-Identifier: MIT
     `/timpani_ttsched`에만 사용한다. 009 API는 011 mapping과 독립된 009 mapping/TLS
     cursor를 열고 정리한다. 009 object 미존재·skew가 011-only client를 깨지 않는다.
   - 각 009 RT call은 011 stable generation과 009 `schedule_generation` pair, 009
-    object magic/ABI/instance/even publication generation을 원자적으로 확인한다.
-  - publication order는 **011 stable → 009 valid → Pipeline role enable**이다. 009
-    object `publication_guard`는 009 Source/Successor commit과 object publication만
-    직렬화하며 011 `tt_handover_gate`/BPF bank handover를 대체하지 않는다.
+    object magic/ABI/instance/even publication generation, final activation marker를
+    원자적으로 확인한다.
+  - publication order는 **011 stable → client-invisible 009 candidate validation →
+    Pipeline role enable → client-visible final 009 activation marker**다. 009 object
+    `publication_guard`는 009 Source/Successor commit과 object publication만 직렬화하며
+    011 `tt_handover_gate`/BPF bank handover를 대체하지 않는다. owner는 candidate를
+    invalid/odd로 유지하고 role enable 뒤 final valid/even marker를 RELEASE publish한다.
+    client API는 marker가 보이기 전 fail-closed한다.
+  - **Pair-atomic publication failure rule**: publication 전에 기존 Pipeline role을
+    quiesce한다. **Pipeline member**는 009 `pipeline[]`에 `kSource` 또는
+    `kSuccessor`로 등록된 Task이며 ordinary 011 `kNone` TT entry는 이 009 failure
+    guarantee 밖이다. final marker 전 009 생성·채움·owner-side 검증·role enable이
+    실패하면 009 candidate를 폐기하고 Pipeline은 inactive다. Pipeline member의
+    011-only execution은 `0`회이며 ordinary `kNone` TT entry는 독립 011 path를 유지한다.
+    이전 Pipeline runtime pair를 active로 restore하지 않고 planner model은 retry/진단
+    상태일 뿐이다. retry는 새 `instance_id`를 받고 process-crash recovery는 Phase 2다.
   - active commit drain 후 Safe Abandonment는 009 magic과 publication generation을
     invalidate하고 009 dispatch counter를 kick한 뒤 `/timpani_data`만 unlink한다.
     011 `tasks[i].counter`는 이 절차에서 증가시키지 않는다.
@@ -133,8 +153,10 @@ SPDX-License-Identifier: MIT
   009 writer의 011 object update, 009 retire에서 011 task counter kick,
   old/new object auto-adoption.
 - **시험**: 011-only 784/1296 B client 회귀 `0`, 009 exact ABI mismatch `ENOTSUP/INVAL`,
-  generation mismatch stale 실행 `0`, 011/009 중간 publication execution `0`,
-  009 restart/late attach, ACL separation, old-object wake leak `0`.
+  generation mismatch stale 실행 `0`, final marker 전 client 접근/state mutation `0`,
+  mixed-table failure에서 Pipeline member execution/wake `0`·Pipeline inactive 및
+  ordinary `kNone` TT의 독립 011 path, 009 restart/late attach, ACL separation,
+  old-object wake leak `0`.
 - **추적**: `REQ-DD-P0-F-004`..`F-008`, `REQ-DD-015`; `OI-DD-02`, `OI-DD-03`.
 
 ---
@@ -154,8 +176,10 @@ SPDX-License-Identifier: MIT
 - **Phase 1**: `Activation Window`, Harmonic 주기, L1/L2 혼합 DAG `E2E` 분석, 정상 갱신, SHM 버전 관리.
 - **Phase 2**: `SKIP`, 최초 원인 `DATA_TIMEOUT`, Sink Fallback, 계층 공통 복구 상태 초기화.
 - **Phase 0 검토 게이트**:
-  1. Project Leader가 2026-12-02에 `OI-DD-01`, `OI-DD-02`, `OI-DD-03` Phase 0
-     설계를 승인함; 코드 병합 전 구현 및 타깃 검증 시험 통과 필수
+  1. `OI-DD-01`과 `OI-DD-03`은 2026-12-02 승인 기록을 유지한다. `OI-DD-02`와
+     2026-12-21 dependent decision은 [SRS-009](SRS-009-data-driven-workload.md) §6에
+     검증 가능한 scoped decision이 연결될 때까지 pending이다. ABI/API/lifecycle
+     checklist 완료는 문서 merge gate이며 구현 병합 전 target evidence는 통과해야 한다.
   2. Source/Successor와 L1/L2를 독립적으로 표현해 별도 009 SHM 그래프에 연결
   3. L1 Successor가 TT gate, L2 Successor가 CBS gate를 준수
   4. TT→TT, TT→CBS, CBS→TT, CBS→CBS 최소 조합 검증
