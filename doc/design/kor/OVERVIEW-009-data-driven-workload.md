@@ -9,8 +9,8 @@ SPDX-License-Identifier: MIT
 |:--|:--|
 | 목적 | Data-Driven Workload가 무엇을 해결하고, 어떤 원리로 동작하며, Phase 0에서 어디까지 지원하는지 한눈에 설명한다 |
 | 독자 | 아키텍처, 스케줄러, 애플리케이션, 검증 담당자 |
-| 기준 | `REQ`/`SRS`/`DDR`/`HLD`/`LLD-009` Phase 0 설계와 008·011 연계 문서. 2026-12-09 기준으로 009 전용 공유 메모리를 사용하는 방향으로 정리함 |
-| 상태 | **Phase 0 설계 방향 유지** — 실행 계층과 DAG 구성 원칙은 기존 승인 기준을 따른다. 다만 기존 011 공유 메모리를 늘리던 `OI-DD-02`는 009 전용 공유 메모리 설계로 바뀌었으므로, 구현 전에 이 SHM 구조를 다시 승인해야 한다 |
+| 기준 | `REQ`/`SRS`/`DDR`/`HLD`/`LLD-009` Phase 0 설계와 관련 008·011 문서 |
+| 상태 | **009-owned Phase 0 설계와 M-8은 승인됐다.** 008 B-1 public record는 있고 011 owner decision은 name/date만 기록됐으며 public PR record는 pending이다. Timpani-N 구현·target evidence는 미완료다 |
 
 > **한 문장 요약:** 필요한 선행 작업이 모두 완료되면 후행 Task가 **실행 후보**가 되며, 실제 실행 시점은 Task가 원래 가진 **L1(TT) 또는 L2(CBS) 스케줄러 규칙**이 최종 결정한다. `Data-Ready`는 데이터 의존성과 실행 순서를 조율하는 메커니즘이지, 데이터(payload) 전송이나 내용 무결성을 보증하는 계층이 아니다.
 
@@ -63,10 +63,10 @@ Data-Driven Workload는 **필요한 선행 데이터가 모두 준비된 뒤에�
 | 순위 | 성격 | 중요도 / 변동성 | 변경 영역 | 기존 설계 대비 핵심 변화 |
 |:-:|:--|:--:|:--|:--|
 | **1** | **충돌·대체** | 최상 / 높음 | 워크로드·Task 계층 분류 (`001`·`007`·`008`) | 워크로드 단일 계층 전제를 깨고 한 체인 안에 L1/L2 Task 혼재 허용; `0 = 상속` 가정을 `명시 0 = L1, 미지정 = 상속`으로 대체 |
-| **2** | **충돌·대체** | 최상 / 높음 | 런타임 갱신과 상태 저장 위치 (`011`·`009`) | Phase 0에서는 Pipeline이 포함된 테이블 갱신을 막는다. 009 실행 상태는 011 SHM에 덧붙이지 않고, 역할이 분리된 009 전용 SHM에서 관리한다 |
+| **2** | **충돌·대체** | 최상 / 높음 | 런타임 갱신과 상태 저장 위치 (`011`·`009`) | 선정 mode 최초 Pipeline table만 수용하고 active 이후 ordinary-only/recovery STOP을 포함한 모든 node full table을 막는다. 009 state는 역할이 분리된 전용 SHM에서 관리한다 |
 | **3** | **충돌·대체** | 높음 / 높음 | L1 슬롯 배치 순서 및 `DATA_FLOW` 모델 (`004`·`007`) | L1→L1 구간은 단순 마감순(DM) 대신 DAG 선행 완료 이후(회차별) 배치로 변경; `DATA_FLOW`를 별도 실행 계층으로 쓰지 않고 거절 |
 | **4** | **충돌·대체** | 높음 / 중간~높음 | L1 대기·깨움 및 접근 권한 (`libttsched`·`Timer Master`) | L1 후행 Task는 `Data-Ready`가 있어도 자신의 TT 슬롯을 기다린다. 완료 신호를 다음 Task에 전달하는 Producer는 009 SHM 쓰기 권한을 갖고, 더 이상 신호를 보내지 않는 마지막 Consumer만 읽기 전용으로 둔다 |
-| **5** | **보완·확장** | 높음 / 중간 | 공유 메모리와 앱 API | 008 Event 상태는 `/timpani_evt`, 011 TT 상태는 `/timpani_ttsched`, 009 Pipeline 준비 상태는 별도 `/timpani_data`(작업명)에 둔다. 011 기존 API와 레이아웃은 바꾸지 않는다 |
+| **5** | **보완·확장** | 높음 / 중간 | 공유 메모리와 앱 API | 008 Event 상태는 `/timpani_evt`, 011 TT 상태는 `/timpani_ttsched`, 009 Pipeline 준비 상태는 고정 `/timpani_data` object에 둔다. 011 기존 API와 레이아웃은 바꾸지 않는다 |
 | **6** | **보완·확장** | 중간 / 낮음~중간 | 오프라인 계획 생성 (`Timpani-O`) | DAG 검증·실패 원복(rollback), 실행 설정과 분리된 공통 의존성 메타데이터, CBS 전용 체인의 기준 주기(Hyperperiod) 계산 추가 |
 | **7** | **보완·확장** | 중간 / 낮음 | 커널 스케줄러(`scx_timpani`) 및 `008` Event 경계 | 커널 BPF 스케줄러는 코드 변경 없이 그대로 재사용; Phase 0에서는 동일 L2 Task 내 `008` Event와 `009` Data-Ready 동시 혼용만 분리 |
 
@@ -79,7 +79,7 @@ Data-Driven Workload는 **필요한 선행 데이터가 모두 준비된 뒤에�
    - **왜 바꾸는가?** 실제 주행 파이프라인은 주기적 센서 수집·제어(L1 TT)와 가변 연산(L2 CBS)이 한 체인에 자연스럽게 섞인다. `0`을 상속으로 남겨 두면 L2 기본 워크로드 안에서 L1 Task를 지정할 방법이 없어 혼합 체인을 표현할 수 없다.
 
 2. **[순위 2] Pipeline 갱신 제한과 008·011·009 상태 분리**
-   - **기존 → 009 변경:** 011 `/timpani_ttsched`는 TT 슬롯과 TT 기한 정보를 계속 담당한다. 009의 DAG 준비 상태는 여기에 덧붙이지 않고 별도 `/timpani_data`에 둔다. 시작할 때는 011 TT 계획을 먼저 확정하고, 이어서 009 Pipeline 상태를 유효화한다. 둘이 같은 스케줄 세대와 연결된 것을 확인한 뒤에만 Pipeline Task를 실행한다. Phase 0에서는 Pipeline이 포함된 runtime update는 허용하지 않는다.
+   - **기존 → 009 변경:** 011은 TT slot/deadline, 009는 독립 `/timpani_data`에 DAG state를 둔다. 최초 handover는 hidden 009 준비·검증 → 011 commit → 009 role/marker publish 순서이고, 이후 live Pipeline update는 Phase 0에서 거절한다. active generation pair가 일치하고 009 marker가 visible해야 Pipeline을 실행한다.
    - **왜 바꾸는가?** 서로 다른 기능의 상태를 한 SHM에 섞으면 011의 기존 앱, 권한, 재시작 절차까지 함께 바뀐다. 세 SHM을 분리하면 각 기능의 소유자와 수명 주기를 독립적으로 관리할 수 있고, 011·009 세대가 어긋났을 때 실행을 안전하게 막을 수 있다.
 
 3. **[순위 3] 단순 마감순(DM) L1 슬롯 배치 → 회차별 선행 완료 이후 배치 및 `DATA_FLOW` 미사용 고정**
@@ -95,7 +95,7 @@ Data-Driven Workload는 **필요한 선행 데이터가 모두 준비된 뒤에�
 기존 구현의 계약을 깨뜨리지 않고 **그 위에 안전하게 덧붙이거나 그대로 재사용하는 영역**이다.
 
 5. **[순위 5] 009 전용 공유 메모리와 Pipeline API 추가**
-   - **기존 → 009 보완:** 세 종류의 상태를 같은 메모리에 담지 않는다. 008 Event 정보는 `/timpani_evt`, 011 TT 슬롯 정보는 `/timpani_ttsched`, 009의 선행 완료·실행 순번은 `/timpani_data`(작업명)에 둔다. 009 클라이언트는 011과 009 메모리를 각각 확인하고, 두 메모리가 같은 스케줄 세대를 가리킬 때만 Task를 진행한다.
+   - **기존 → 009 보완:** 세 종류의 상태를 같은 메모리에 담지 않는다. 008 Event 정보는 `/timpani_evt`, 011 TT 슬롯 정보는 `/timpani_ttsched`, 009의 선행 완료·실행 순번은 고정 `/timpani_data` object에 둔다. 009 클라이언트는 011과 009 메모리를 각각 확인하고, 두 메모리가 같은 스케줄 세대를 가리킬 때만 Task를 진행한다.
    - **왜 보완하는가?** 008·011의 기존 ABI와 앱 API를 바꾸지 않으면서 009가 필요한 준비 상태만 별도로 추가할 수 있다. 또한 `/timpani_data`에 문제가 생겨도 일반 TT 작업은 기존 011 정보로 계속 동작할 수 있도록 장애 범위를 좁힌다.
 
 6. **[순위 6] `Timpani-O`의 DAG 검증·공통 메타데이터 분리 및 CBS 전용 기준 주기 보완**
@@ -214,6 +214,8 @@ sequenceDiagram
 - **실행 주기 신원 보장:** Source 활성화마다 실행 순번(`job_token`)이 1회 발급·소비되며, 같은 주기의 완료 신호만 `ALL`로 결합된다. 중복 신호, 이전 주기 지연 신호, 미래 주기 신호는 상태를 바꾸지 않고 거절한다.
 - **시스템 제어 신호와 데이터 완료를 구분한다:** 테이블 전환이나 데몬 종료 때문에 잠든 Task가 깨어나더라도, 이를 데이터 준비 완료로 오인해 실행하지 않는다.
 - **상태 저장 책임을 분리한다:** 008 Event, 011 TT, 009 Data-Ready를 서로 다른 SHM에 둔다. 009 SHM 문제나 세대 불일치가 일반 TT 경로까지 흔들지 않도록 한다.
+- **pair-atomic publication failure:** Pipeline member는 final role activation 전 client-visible이 아니다. final marker 전 실패하면 Pipeline은 inactive, 이전 Pipeline pair는 restore되지 않으며 Pipeline member의 011-only execution은 `0`회다. ordinary `kNone` TT는 독립 011 path를 유지한다.
+- **retirement 전에 admitted writer를 drain한다:** `WRITER_PENDING`은 새 guard admission만 거절하며 active slot을 이미 가진 writer는 거절하지 않는다. owner는 bounded drain 규칙(5 ms/H-quarter defer·50 ms shutdown 상한) 하에서 마지막 held guard exit까지 기다린다. live post-CAS check는 완료하고 actual invalidation은 `ESTALE`이다.
 - **실시간 경로는 단순하게 유지한다:** 완료 신호 전달과 대기에는 동적 할당, 블로킹 락, gRPC/IPC, 파일 시스템 호출을 넣지 않는다.
 - **기존 실행 경로를 보존한다:** 009는 준비 조건만 추가한다. 비-DAG TT/CBS 실행과 011의 일반 TT 테이블 갱신은 기존 경로를 유지한다.
 
@@ -222,7 +224,7 @@ sequenceDiagram
 - **Payload 무결성 비보장:** TIMPANI는 `token`·`ALL`·`dispatch` 순서만 보증한다. 데이터 위치, 크기, 덮어쓰기 방지는 애플리케이션 계약이며 PoC 진단 항목으로 구분한다.
 - **협력적(Cooperative) 정상 실행 전제:** 첫 상태 변경 이후 Source 프로세스가 비정상 종료(crash)할 때의 자동 롤백·재시도·격리는 Phase 2 복구 범위다.
 - **중도 합류(Late Attach) 미지원:** 이미 실행이 진행된 세대에 뒤늦게 합류하는 경로는 Phase 0에서 명시적으로 거절하며, 체인 재동기화는 Phase 1/2에서 다룬다.
-- **혼합 사용 제한:** Phase 0에서는 Pipeline이 포함된 테이블을 실행 중에 바꾸지 않는다. 또한 같은 L2 Task에서 008 Event 큐와 009 Data-Ready를 동시에 쓰지 않는다. 두 조합은 Phase 1에서 별도 통합 설계를 거쳐야 한다.
+- **혼합 사용 제한:** Phase 0는 최초 TT/Pipeline-CBS 011/009 handover만 지원하고 실행 중 Pipeline table의 live reapplication은 지원하지 않는다. 같은 L2 Task의 008 Event/009 Data-Ready 혼용도 금지하며 둘은 Phase 1 별도 통합 설계를 요구한다.
 
 ---
 
@@ -238,14 +240,22 @@ sequenceDiagram
 
 *(호스트 단위 시험과 Linux `sched_ext` 타깃 시험 결과는 구분해 기록한다.)*
 
-### 설계 승인 현황 (2026-12-09 기준)
+### 설계 승인 현황 (2026-12-29 기준)
 
 | 결정 영역 | 상태 | 요약 방향 |
 |:--|:--|:--|
-| **선언 인터페이스 (`OI-DD-01`)** | **Phase 0 설계 승인** | 기존 `008` 필드 배정을 보존해 Task별 실행 계층 지정과 동일 워크로드 DAG 선행 선언을 추가한다 |
-| **공유 메모리·API (`OI-DD-02`)** | **별도 재승인 필요** | 011은 그대로 두고 009 전용 `/timpani_data`(작업명)를 사용한다. 두 SHM이 같은 스케줄 세대일 때만 009 Task를 실행한다. Source와 중간 Producer는 완료 신호를 쓸 수 있고, 마지막 Consumer는 읽기만 할 수 있다 |
-| **TT/CBS 실행 연결 (`OI-DD-03`)** | **Phase 0 설계 승인** | `011` 상주 타이머 경로와 통합해 L1 슬롯 게이트와 L2 CBS 게이트를 집행하며, Phase 0에서는 `008` Event 큐와 동일 Task 혼용을 분리한다 |
-| **후속 확장 (`OI-DD-04`~`08`)** | **Phase 1/2 미결** | `Activation Window`, 정량 `E2E`, Pipeline 런타임 갱신, `008` Event/Job 통합, `SKIP`·`DATA_TIMEOUT`·복구 |
+| **선언 인터페이스 (`OI-DD-01`)** | **009-owned semantic 승인 (2026-12-02)** | Task별 실행 계층 지정과 동일 워크로드 DAG 선행 의미를 정의한다. shared schema field allocation과 다른 문서군에의 반영은 해당 owner 승인 대기다 |
+| **공유 메모리·API (`OI-DD-02`)** | **009-owned 범위 승인 (2026-12-22)** | 011은 유지하고 독립 `/timpani_data` ABI/권한/identity baseline, held-guard lifetime, 009-local public/support surface를 승인한다. SRS §6 기록은 범위를 009-owned work로 한정한다 |
+| **TT/CBS 실행 연결 (`OI-DD-03`)** | **B-1 구현 선정 (2026-12-29)** | `--runtime-table-update-phase0` 최초 candidate는 TT와 모든 CBS key가 009 Pipeline member인 경우만 수용하고 ordinary CBS는 이 mode에서 거절하며 default 008 path를 유지한다. N은 TT/Pipeline CBS를 함께 등록하고 member만 `EvtRuntime::bind_source()`를 생략한다. N 구현·evidence는 Timpani-N implementation-PR gate다 |
+| **011 Identity / 008 Exception (`OI-DD-09`)** | **008 승인 완료; 011 public record pending** | 011 `TaskInfo.name`은 L2 member identity-only다. 008 public approval은 comment `8172340490`; 011 owner decision은 2026-12-29 name/date가 있으나 public PR record/link는 pending이다 |
+| **Activation Failure Report (`OI-DD-10`)** | **승인 (2026-12-29)** | `TableApplied(table_id, success, error)`를 사용해 011 handover 전 failure는 `success=false`, handover 후는 011 no-ACK/trial-failed/disconnect로 보고한다. SRS error prefix는 diagnostic log text이지 parsed wire convention이 아니다. O model은 유지하고 새 panel/proto/polling/automatic retry는 없다 |
+| **Pair-atomic Publication Failure** | **009 Phase 0 승인 (2026-12-22)** | 009 marker/011 handover 전에는 Pipeline member의 011-only execution `0`, Pipeline inactive, 이전 pair restore 없음이다. handover 후 failure는 011 no-ACK/trial-failed semantics다. ordinary 011 `kNone` TT는 독립 path 유지 |
+| **Public API 범위** | **009 Phase 0 승인 (2026-12-22)** | 규범 009 core operation 4개 + 기존 `ttsched_wait_data_until()`/`ttsched_data_metadata()` 지원 export 2개. 공유 `ttsched_refresh_protocol_probes()`는 non-RT integration 지원이고 011 `ttsched_wait_next_period_until()`은 009 API가 아니다. helper/owner function은 새 public API가 아니다 |
+| **검증 방법** | **승인 + B-1 전략 선정 (2026-12-22 / 2026-12-29)** | 하나의 canonical mixed DAG, deterministic CTest host evidence, 동일 TC/BM ID의 Linux 6.12+ `sched_ext` + `PREEMPT_RT` target evidence를 사용한다. Tier 1-4는 pass해야 하며 수동 target evidence는 environment/input/repetition/raw artifact 연결이 필요하다 |
+| **Latency/Phase 경계** | **009 Phase 0 승인 (2026-12-22)** | 5/10 µs는 provisional 관측 target이며 단독 pass criterion이 아니다. mixed-DAG E2E/update는 P1, `SKIP`/`DATA_TIMEOUT`/복구는 P2다 |
+| **cross-document adoption** | **B-1 008/011 결정 승인, 그 밖의 반영은 승인 대기** | B-1의 현재 008 exclusion과 011 identity 사용은 기록됐다. 이후 008 변경은 진행하고 009/011이 새 baseline을 평가·적응한다. shared protobuf/008 ownership, DDR-001/004/007/LLD-008 반영, 관계없는 011 interface 변경은 owner 승인이 필요하다 |
+| **CBS Pipeline Deadline Monitoring** | **008/009 joint open item** | PR #87의 008 Event DeadlineMonitor는 009-gated CBS Pipeline Task를 보지 못한다. RT path에 blocking IPC를 추가하지 않는 deadline trace 위치/방식은 008·009 owner가 별도 결정한다 |
+| **후속 확장 (`OI-DD-04`~`08`)** | **owning document 승인 필요 (Phase 1/2)** | `Activation Window`, 정량 `E2E`, Pipeline 런타임 갱신, `008` Event/Job 통합, `SKIP`·`DATA_TIMEOUT`·복구 |
 
 ---
 
