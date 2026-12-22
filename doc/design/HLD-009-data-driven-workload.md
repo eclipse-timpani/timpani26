@@ -6,10 +6,10 @@ SPDX-License-Identifier: MIT
 # HLD-009: Data-Driven Workload — Phase 0 High-Level Architecture Design
 
 **Date:** 2026-10-27
-**Last Updated:** 2026-12-09 (009 independent-SHM rebaseline)
-**Status:** Phase 0 Design Approved (2026-12-02) — Project Leader approved
-`OI-DD-01`/`03`, the 008 field-allocation baseline, and Phase 0 scope; this is not a
-declaration that the current implementation satisfies the design. The independent 009 SHM decision supersedes the prior 011 extension design and requires separate Project Leader approval before implementation.
+**Last Updated:** 2026-12-23 (review closeout and contract clarification)
+**Status:** 009-owned Phase 0 high-level design approved by the 009 Project Leader in [SRS-009](SRS-009-data-driven-workload.md) §6. Cross-document interface changes and Phase 1/2 decisions remain approval-pending under their owning documents.
+Section 4 identifies current component-slice status; it is not a declaration of
+whole-system implementation completion or target evidence.
 **Parent Baseline:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §7.1, §8.2, [SRS-009](SRS-009-data-driven-workload.md)
 **Decisions / Details:** [DDR-009](DDR-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [DDR-011](DDR-011-runtime-table-update.md)
 
@@ -66,9 +66,9 @@ flowchart LR
 | **`scx_timpani`** | Dispatch an awakened and now-Runnable L1 Task in its TT slot and an L2 Task through the existing CBS budget/Gap path. | Create a separate Data-Driven scheduling layer. |
 | **`Fault Monitor`** | Retain existing system-monitoring safety mechanisms. | Collect/report new Phase 0 `DATA_TIMEOUT` (deferred to Phase 2). |
 
-Common DAG metadata, the independent 009 SHM, and new APIs are incorporated after prior approval. The 011 ABI and each Task's existing TT/CBS entry and timing policy are preserved.
+The 009-owned DAG, independent SHM, and local API contracts are approved in [SRS-009](SRS-009-data-driven-workload.md) §6. Any change owned by another document set is incorporated only after that owner's approval. The 011 ABI and each Task's existing TT/CBS entry and timing policy are preserved.
 
-`O_RDWR` on `/timpani_data` grants no write permission on 008 `/timpani_evt` or 011 `/timpani_ttsched`. Split by capability: Tasks with outgoing Pipeline edges are 009 writers, terminal consumers may be 009 read-only, and 008/011 writer groups remain independent. Identity checks detect accidental misuse/corruption but do not guarantee integrity against a malicious writer in the same group.
+`O_RDWR` on `/timpani_data` grants no write permission on 008 `/timpani_evt` or 011 `/timpani_ttsched`. Split by capability: Tasks with outgoing Pipeline edges are 009 writers, terminal consumers may be 009 read-only, and 008/011 writer groups remain independent. A same-Task 008 conflict is observed only through the bounded read-only retained mapping described by SRS/LLD; no 008 counter or Event state is consumed. Identity checks detect accidental misuse/corruption but do not guarantee integrity against a malicious writer in the same group.
 
 ---
 
@@ -76,9 +76,9 @@ Common DAG metadata, the independent 009 SHM, and new APIs are incorporated afte
 
 ### 3.1 H-DD-P0-01 — Offline Candidate Validation and Deterministic Topological Placement (`Timpani-O`)
 
-O uses an explicit `TaskInfo.temporal_class` and otherwise inherits `SchedInfo.temporal_class` only when the optional field is absent. Explicit `TEMPORAL_PERIODIC = 0` selects L1; this supersedes the 008 placeholder `0 = inherit` and remains subject to `CON-DD-05` approval. It converts the predecessor list `TaskReference(workload_id, task_id)` into normalized Task identifiers in the same workload, validates the DAG, and creates common dependency metadata by `(workload_id_hash, task_id_hash)` key. Each Task retains the existing `TtSlot` or `CbsConfig` representation according to its resolved class, and its execution layer is not inferred from whether `predecessors` is present.
+O uses an explicit `TaskInfo.temporal_class` and otherwise inherits `SchedInfo.temporal_class` only when the optional field is absent. Explicit `TEMPORAL_PERIODIC = 0` selects L1. The 009 Phase 0 rule is approved under `OI-DD-01`; applying it to the 008-owned `.proto` remains subject to separate `CON-DD-05` owner approval. O converts the predecessor list `TaskReference(workload_id, task_id)` into normalized Task identifiers in the same workload, validates the DAG, and creates common dependency metadata by `(workload_id_hash, task_id_hash)` key. Each Task retains the existing `TtSlot` or `CbsConfig` representation according to its resolved class, and its execution layer is not inferred from whether `predecessors` is present.
 
-Phase 0 permits only same-workload references and `ALL` and uses the existing TT slot/CBS admission policy. Phase 1 extends cross-workload references, aggregation of per-layer response times for a mixed DAG, `E2E`, and Window/Gap conditions. On failure, the committed model is retained.
+Phase 0 permits only same-workload references and `ALL` and uses the existing TT slot/CBS admission policy. It rejects a direct `L1 → L1` edge whose repeat counts differ; equal-repeat matching is the only Phase 0 occurrence arithmetic. Phase 1 extends cross-workload references, unequal-repeat matching, aggregation of per-layer response times for a mixed DAG, `E2E`, and Window/Gap conditions. On failure, the committed model is retained.
 
 ### 3.2 H-DD-P0-02 — Node-Local Validation and Independent SHM Pair Publication (`Timpani-N`)
 
@@ -89,26 +89,70 @@ cannot simultaneously belong to TT and CBS execution entries.
 Timpani-N uses two mappings:
 
 - 011 `/timpani_ttsched`: preserve the existing 1296 B `tasks[]`/`releases[]`,
-  magic/version 2, even generation, and TT publication protocol.
+  magic/version 2, even generation, and TT publication protocol. Every Pipeline
+  member, including L2, owns one `tasks[]` name entry for index binding; ordinary
+  TT plus all Pipeline members share the 32-entry capacity, while an L2 entry is
+  identity-only and does not use the 011 counter/release as a Data-Ready authority.
+  This is the 009 Phase 0 binding contract; actual 011 publication implementation
+  remains subject to the 011 owner's approval gate.
 - 009 `/timpani_data`: an independent 009 header + `pipeline[]` with own ABI
   version/size, `instance_id`, `publication_generation`, and binding
   `schedule_generation`.
 
-Publication is **011 stable → 009 valid → Pipeline role enable**. The first RT call
-of a 009 client validates the 011 stable generation, 009 stable publication,
-`schedule_generation == 011 generation`, Task key, and execution model as one pair.
-On mismatch, 009 wait/signal/release returns `ESTALE` with zero execution. A missing
-or skewed 009 object does not affect ordinary non-Pipeline TT. An invalid 011 object
-prevents both TT and 009 Pipeline execution.
+Publication is **011 stable → client-invisible 009 candidate validation → Pipeline
+role enable → final client-visible 009 activation marker**. The first RT call of every
+009 public entry validates the final marker, 011 stable generation, 009 stable
+publication, `schedule_generation == 011 generation`, Task key, and execution model as
+one pair. On mismatch, 009 wait/signal/release fails closed with zero execution. A
+missing or skewed 009 object does not affect ordinary non-Pipeline TT. An invalid 011
+object prevents both TT and 009 Pipeline execution.
+
+The pair-atomic failure boundary applies to initial publication and restart. Before
+publication, the existing Pipeline role is quiesced. A Pipeline member is a Task in
+009 `pipeline[]` with role `kSource`/`kSuccessor`; an ordinary 011 `kNone` TT entry is
+outside the 009 failure scope. If 009 creation, owner-side validation, role enable,
+or final-marker publication fails, the Pipeline remains inactive and no earlier
+Pipeline runtime pair is restored. No Pipeline member is enabled or executed through
+an 011-only path, while an ordinary `kNone` TT entry retains its independent 011
+behavior. A retained planner model is retry/diagnostic state only, and retry creates a
+new 009 instance. See `BM-DD-P0-08`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant N as Timpani-N (non-RT)
+    participant TSHM as 011 /timpani_ttsched
+    participant DSHM as 009 /timpani_data
+    participant R as Pipeline role state
+
+    N->>R: quiesce and disable the existing Pipeline role
+    N->>DSHM: invalidate/unlink any old object, then create/populate with magic=0 and odd generation
+    N->>TSHM: publish candidate to a stable 011 generation
+    N->>DSHM: validate candidate ABI, generation binding, and task graph
+    alt owner-side validation and role enable succeed
+        N->>R: enable the internal Pipeline role
+        N->>DSHM: RELEASE-publish the final valid/even activation marker
+        DSHM-->>N: client-visible active pair
+    else failure before final marker
+        N->>DSHM: invalidate and discard failed candidate
+        N->>R: keep Pipeline role disabled
+        Note over N,R: Pipeline inactive; no earlier Pipeline-pair restoration
+        Note over N,TSHM: block Pipeline members on the 011-only path
+        Note over N,TSHM: ordinary kNone TT keeps its independent 011 path
+    end
+```
 
 The existing `ttsched_init()` retains the 011 mapping contract; 009 APIs lazy-open
 separate mapping/TLS state. The 009 mapping checks only its exact own `abi_size` and
 does not reuse 011's 784/1296 B tier logic. RT paths use no VFS. 009 producer `O_RDWR` (Source or intermediate with outgoing edges), terminal-consumer `O_RDONLY`, and 008/011 ACLs are independent by object/capability.
 
-Phase 0 rejects Pipeline-bearing runtime table updates. 009 retirement drains the
-009 guard, invalidates/kicks/unlinks only 009, and never touches 011
-`tasks[i].counter`. 011 retirement remains owned by DDR-011. Live Pipeline handover
-is Phase 1; crash/pending-owner recovery is Phase 2.
+Phase 0 rejects Pipeline-bearing runtime table updates. 009 retirement sets
+`WRITER_PENDING` to block new guard admission, drains already-admitted active
+holders without ejecting them, then invalidates/kicks/unlinks only 009. The last
+active guard exit wakes the drain waiter; a still-live held tuple cannot close as
+post-CAS `EAGAIN`, and actual invalidation returns `ESTALE`. Retirement never
+touches 011 `tasks[i].counter`. 011 retirement remains owned by DDR-011. Live
+Pipeline handover is Phase 1; crash/pending-owner recovery is Phase 2.
 
 ### 3.3 H-DD-P0-03 — Common Ready/Dispatch State Transitions and Control-Wake Separation
 
@@ -126,8 +170,18 @@ stateDiagram-v2
     PARTIAL_READY --> DISPATCHING: last predecessor for token k -> ALL CAS
 
     DISPATCHING --> RUNNING: wake after D++ at L1 TT slot / L2 ALL commit
-    RUNNING --> WAITING_DATA: after processing token k, forward same token
+    RUNNING --> WAITING_DATA: signal k forwarded, wait for next token k+1
 ```
+
+The four mixed-mode combinations use the same 009 ready state and differ only at the
+existing layer-specific dispatch adapter:
+
+| Dependency | 009 Ready Condition | Dispatch Permission | Result Before/Without Permission |
+|:---|:---|:---|:---|
+| TT → TT | predecessor token reaches `ALL` | valid 011/009 final marker **and** the successor's scheduled TT readiness check | no release/wake; ready committed after that check waits for the next allowed slot |
+| TT → CBS | TT predecessor completes and commits `ALL` for token `k` | existing CBS CPU/budget/Gap gate after the 009 dispatch wake | remains runnable/throttled or waits for replenishment; 009 does not bypass CBS |
+| CBS → TT | CBS predecessor completes and commits `ALL` | successor's scheduled TT check plus valid 011/009 final marker | no TT release/wake before/after the check boundary; late ready remains pending |
+| CBS → CBS | CBS predecessor commits `ALL` | successor's existing CBS CPU/budget/Gap gate | waits for CBS budget/replenishment while preserving the 009 ready identity |
 
 - CAS updates to 009 `/timpani_data` `ready_state`, predecessor bits, and ready
   sequence occur under the 009 publication guard. No 008 Event queue state or
@@ -218,11 +272,13 @@ sequenceDiagram
 | `timpani-o/src/schedinfo_service.{h,cpp}` | Explicit-over-inherit resolution of `TaskInfo.temporal_class` and safe rollback of the existing workload model when candidate validation fails are required. |
 | `timpani-o/src/global_scheduler.{h,cpp}` | DAG validation and common metadata generation are required, as are `hyperperiod_us > 0` for CBS-only operation and `L1→L1` ordering by `(topo_rank, deadline_us, ...)` + `min_start` in `place_tt_slots()`. |
 | `timpani-n/src/main.cpp` | Per-TT/CBS-entry registration, rejection of `ExecutionModel.DATA_FLOW`, and routing Pipeline metadata into `phase0::NPrepared` / `TimerMaster` `enable_phase0()` (rejecting Phase 0 runtime updates whenever either the active or candidate table contains a Pipeline, including removal or ordinary-TT replacement) are required. |
-| `timpani-n/src/timer_master.{h,cpp}` | On the DDR-011 resident RT thread, preserve the 011 slot/release and use an 011/009 pair guard for L1 Source ready CAS and Successor pending gate. Keep release in 011 and ready/dispatch in 009, with pair publication 011 stable → 009 valid → enable. |
-| `sample-apps/src/libttsched.{h,c}` | Preserve the 011 1296 B ABI and offset-12 `version = 2U`; add independent 009 `/timpani_data` mapping/TLS, exact `abi_size`, 011/009 generation-pair validation, Source CAS, late attach, read-only `wait_data`, and `pipeline_commit_alive` *(separate-SHM design reapproval required)*. |
+| `timpani-n/src/timer_master.{h,cpp}` | On the DDR-011 resident RT thread, preserve the 011 slot/release and use an 011/009 pair guard for L1 Source ready CAS and Successor pending gate. Keep release in 011 and ready/dispatch in 009, with publication 011 stable → owner-valid candidate → role enable → final marker. |
+| `sample-apps/src/libttsched.{h,c}` | The current implementation preserves the 011 1296 B ABI and offset-12 `version = 2U`, and provides the independent 009 `/timpani_data` mapping/TLS, exact `abi_size`, final-marker pair validation, Source CAS, late attach, four core operations, two 009 support exports, `timpani_data_commit_enter/exit`, and held-guard pair liveness. `ttsched_refresh_protocol_probes()` remains shared non-RT support; `ttsched_wait_next_period_until()` remains 011 support *(009-owned decision scope approved on 2026-12-22; cross-document interface changes and target evidence remain separate)*. |
 | `timpani-n/src/bpf/timpani.bpf.c` | Reuse the existing `SCHED_TYPE_TT`/`CBS` dispatch rules unchanged (no Data-Ready awareness or separate Data-Driven DSQ). |
 
-The table above is the design starting point and does not signify actual code changes or completed approval.
+The table above is the approved 009-owned design and identifies current
+implementation status without claiming target evidence or cross-document interface
+approval.
 
 ---
 

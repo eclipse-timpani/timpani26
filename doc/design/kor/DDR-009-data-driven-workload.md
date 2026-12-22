@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT
 # DDR-009: Data-Driven Workload — Phase 0 설계 결정 기록
 
 **작성일:** 2026-10-27
-**최종 수정:** 2026-12-09 (009 별도-SHM 재기준)
-**상태:** Phase 0 설계 승인 (2026-12-02) — Project Leader가 `OI-DD-01`/`03`, 008 field-allocation 기준과 Phase 0 범위를 승인함; 독립 009 SHM 설계는 기존 011 extension 결정을 대체하므로 별도 PL 재승인이 필요하다.  구현 및 타깃 검증은 미완료.
+**최종 수정:** 2026-12-23 (review closeout 및 contract 정리)
+**상태:** 009-owned Phase 0 설계는 009 Project Leader가 [SRS-009](SRS-009-data-driven-workload.md) §6에서 승인했다. 다른 문서군의 interface 변경과 Phase 1/2 결정은 각 owning document에서 승인 대기다.
+구현 및 타깃 검증은 미완료다.
 **상위 기준:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §7.1, §9, [SRS-009](SRS-009-data-driven-workload.md)
 **연계 설계:** [HLD-009](HLD-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [DDR-011](DDR-011-runtime-table-update.md)
 
@@ -30,7 +31,7 @@ SPDX-License-Identifier: MIT
 
 - **결정**:
   - `Data-Ready` 그래프 상태는 008과 같은 object 분리 원칙에 따라 Timpani-N 소유의
-    별도 009 POSIX SHM object(작업명 `/timpani_data`)에 둔다. 011
+    별도 009 POSIX SHM object(고정 이름 `/timpani_data`)에 둔다. 011
     `struct timpani_ttsched_shm`의 1296 B layout, offset, magic, `version = 2U`,
     `tasks[]`/`releases[]`, publication protocol은 변경하지 않는다.
   - 009 object는 독립 `magic`, `abi_version`, `abi_size`, `instance_id`,
@@ -44,19 +45,25 @@ SPDX-License-Identifier: MIT
   - L1 execution permission은 011 TT slot, L2 execution permission은 기존 CBS CPU/
     budget/Gap gate가 계속 소유한다. 009는 이 gate를 우회하지 않으며, 011 release
     deadline 사본을 009 object에 복제하지 않는다.
-  - publication order는 **011 stable publish → 009 valid publish → Pipeline role
-    enable**로 고정한다. 011-only ordinary TT는 011 구간에서 기존 동작을 유지하되,
-    Pipeline Task는 pair validation 완료 전 실행되지 않는다.
+  - publication order는 **011 stable publish → client-invisible 009 candidate
+    validation → Pipeline role enable → client-visible final 009 activation marker**로
+    고정한다. role enable 성공 전 candidate는 invalid/odd로 유지하고, owner는 role
+    enable 후 final even `publication_generation`/valid `magic` marker를 RELEASE
+    publish한다. 모든 client API가 이 marker를 activation barrier로 관찰하며 011-only
+    ordinary TT는 기존 동작을 유지한다.
 - **이유**:
   1. 008처럼 feature별 object ownership을 분리하면 ABI, version, ACL, restart,
      retirement이 서로 독립되고 011 legacy client 회귀 면적이 줄어든다.
   2. 두 POSIX SHM object는 단일 원자 transaction으로 교체할 수 없으므로 generation
      binding과 ordered publication이 extension ABI보다 명시적이고 검증하기 쉽다.
   3. Data-Ready는 TT/CBS gate 앞의 논리 조건이며 별도 scheduler나 DSQ를 대체하지 않는다.
-- **조건**: Phase 0 구현 전에 009 object 이름/API namespace, header layout,
-  permission, instance/publication/schedule generation, pair publication/retire,
-  mismatch errno, source late-attach, exact ABI size를 별도 PL 승인한다. 011
-  `/timpani_ttsched` layout이나 011 public API를 009 때문에 변경하지 않는다.
+- **ABI 계약 조건 (`OI-DD-02`)**: 독립 009 object 방향에서는 009 object/API namespace,
+  exact header/slot layout, field offset/alignment/packing, byte order, atomic/futex
+  표현, permission, instance/publication/schedule generation, pair publication/
+  retirement, mismatch errno, Source late-attach, compatibility/version rule의 단일
+  규범 계약을 사용한다. 009-owned Phase 0 baseline은 2026-12-22 009 Project Leader
+  Jaehyun Kim이 [SRS-009](SRS-009-data-driven-workload.md) §6에서 승인했다. 이 승인은
+  011 `/timpani_ttsched` layout/public API 또는 다른 문서군의 interface 변경을 허용하지 않는다.
 - **권한 경계**: `/timpani_data` `O_RDWR`는 008 `/timpani_evt`와 011
   `/timpani_ttsched` write 권한을 부여하지 않는다. Source writer와 reader ACL은
   object별로 분리한다. 동일 writer group의 악의적 corruption isolation은 별도 과제다.
@@ -70,11 +77,11 @@ SPDX-License-Identifier: MIT
 
 - **결정**:
   - Successor의 각 직속 선행에는 서로 다른 bit를 정확히 하나씩 배정한다. 전체 incoming-edge OR-union은 해당 Successor의 `required_mask`와 같고 incoming-edge 수는 `popcount(required_mask)`이며 zero mask에는 incoming edge가 없다. O는 이 인코딩을 결정적으로 생성하고 N은 bit alias, 누락 required bit, 여분 incoming bit가 있으면 게시 전에 거절한다.
-  - `signal_ready(job_token)`는 어떤 destination도 변경하기 전에 호출자 토큰 소유권을 강제한다: Source는 `CLAIMED(job_token)`를 검증하고(`PUBLISHED`→`EAGAIN`, 기타→`ESTALE`), 중간 Successor(`required_mask != 0 && num_out_edges > 0`)는 `job_token`이 직전 성공적인 `ttsched_wait_data()`에서 소비한 토큰과 일치하며 실제 dispatch되었는지 검증한다(`!g_has_consumed_token`→`EAGAIN`, `job_token != g_consumed_token || !counter_ahead(src->dispatch_counter, job_token)`→`ESTALE`, 미수신·미래 토큰을 첫 fan-out 변경 전에 거절; Sink `num_out_edges == 0`은 검증 후 no-op `0` 유지). 이후 `job_token == ready_sequence`이고 해당 선행 비트가 미설정일 때만 destination을 변경한다. 중복 `ttsched_release_source(k)` 또는 유효한 `CLAIMED`·소비-토큰 Successor 상태에서 이미 설정된 활성 선행 비트의 중복 신호는 `EALREADY`를 반환하고, 이미 `CLAIMED(k) -> FREE(k)`로 완료된 Source의 반복 `signal_ready(k)`나 낡은·미래 token은 `ESTALE`을 반환하며 둘 다 상태를 바꾸지 않는다.
+  - `signal_ready(job_token)`는 어떤 destination도 변경하기 전에 호출자 토큰 소유권을 강제한다: Source는 `CLAIMED(job_token)`를 검증하고(`PUBLISHED`→`EAGAIN`, 기타→`ESTALE`), 중간 Successor(`required_mask != 0 && num_out_edges > 0`)는 `job_token`이 직전 성공적인 `ttsched_wait_data()`에서 소비한 토큰과 일치하며 실제 dispatch되었는지 검증한다(`!g_data_has_consumed_token`→`EAGAIN`, `job_token != g_data_consumed_token || !timpani_data_counter_ahead(src->dispatch_counter, job_token)`→`ESTALE`, 미수신·미래 토큰을 첫 fan-out 변경 전에 거절; Sink `num_out_edges == 0`은 검증 후 no-op `0` 유지). 이후 `job_token == ready_sequence`이고 해당 선행 비트가 미설정일 때만 destination을 변경한다. 중복 `ttsched_release_source(k)` 또는 유효한 `CLAIMED`·소비-토큰 Successor 상태에서 이미 설정된 활성 선행 비트의 중복 신호는 `EALREADY`를 반환하고, 이미 `CLAIMED(k) -> FREE(k)`로 완료된 Source의 반복 `signal_ready(k)`나 낡은·미래 token은 `ESTALE`을 반환하며 둘 다 상태를 바꾸지 않는다.
   - Source는 첫 destination CAS 전에 전체 outgoing-edge plan을 검증·preflight한다. edge 수, index, self/중복 destination, required-bit 소속, trigger mode, execution model, 각 destination의 token/중복 상태를 확인하며 preflight 실패는 전체 fan-out에 mutation이 없다. 이 보장은 첫 CAS 이전의 validation atomicity이며, 여러 destination CAS 사이의 process crash를 rollback하는 transaction은 아니다. 한 Source만으로는 다른 선행까지 포함한 global union을 증명할 수 없으므로 runtime preflight는 게시 시 global bijection 검사를 신뢰한다. CAS 재시도 중 동시 동일 호출이 bit/sequence를 먼저 완료하면 늦은 실패가 아니라 수렴 완료로 본다.
   - 첫 destination CAS 이후 Source process가 종료되면 일부 destination bit만 남을 수 있다. Phase 0은 이 상황을 성공으로 복구하지 않으며 해당 chain run을 실패·시험 전제 이탈로 기록한다. crash 중 commit marker, idempotent retry, quarantine은 Phase 2 recovery 계약에서 결정한다.
   - `ALL` CAS는 `ready_state`의 ready mask를 0으로 만들고 활성 token/ready sequence를 1 증가시키는 단일 lock-free 64비트 CAS다. CAS 실패 때마다 token과 bit 검사를 반복한다. 모든 outgoing-edge CAS가 끝난 뒤 CBS `dispatch_counter` 갱신/futex wake를 수행하며 이 연산들은 publication guard 안에서 게시 세대 전환과 직렬화한다.
-  - `ttsched_init()`은 엄격한 Phase 0 attach admission을 적용한다. 009 `/timpani_data`가 아직 미게시이거나 011/009 pair binding이 없고 슬롯이 없는 정상 기동 경로에서는 `g_attached_before_publish = 1`을 기록해 최초 유효 세대 진입 시 cursor `0`에서 시작한다(`/proc` 선행 기동 순서와 정합). 이미 안정 pair-published된 009 object 부착은 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`) 상태에서만 허용하며, 활성 세대 late attach는 Phase 0에서 `ENOTSUP`으로 거절한다(chain-level resync는 Phase 1/2 이관). `ttsched_wait_data()`는 **FIFO 순차 소비(`token = g_last_dispatch_counter++`)**하며 `cur - token > 1U`는 명시적 Phase 0 전제 이탈/fail-stop 진단으로 판정한다. L1 Successor 대상 `signal_ready()` preflight는 `counter_ahead(ready_sequence, dispatch_counter)`이면 `EOVERFLOW`로 거절한다(terminal `O_RDONLY` consumer의 read-only 계약과 중간 Producer의 `O_RDWR` write capability를 모두 깨지 않는 `pending <= 1` 강제). CBS adapter는 같은 guard 안에서 `dispatch_counter`를 증가시키고, TT adapter는 `Timer Master`(`Phase0RtPort::fire()`)가 허용 slot에서 pending ready가 있을 때만 증가시킨다. cooperative 실행에서 같은 token을 두 번 dispatch하지 않는다.
+  - `ttsched_init()`은 엄격한 Phase 0 attach admission을 적용한다. 009 `/timpani_data`가 아직 미게시이거나 011/009 pair binding이 없고 슬롯이 없는 정상 기동 경로에서는 `g_data_attached_before_publish = 1`을 기록해 최초 유효 세대 진입 시 cursor `0`에서 시작한다(`/proc` 선행 기동 순서와 정합). 이미 안정 pair-published된 009 object 부착은 미활성(`dispatch_counter == 0 && ready_state == 0`, Source `HAS_TOKEN == 0`) 상태에서만 허용하며, 활성 세대 late attach는 Phase 0에서 `ENOTSUP`으로 거절한다(chain-level resync는 Phase 2 `REQ-DD-014`로 이관). `ttsched_wait_data()`는 **FIFO 순차 소비(`token = g_data_dispatch_cursor++`)**하며 `cur - token > 1U`는 명시적 Phase 0 전제 이탈/fail-stop 진단으로 판정한다. L1 Successor 대상 `signal_ready()` preflight는 `pending == 0`에서만 다음 완료를 허용한다. `timpani_data_counter_ahead(ready_sequence, dispatch_counter)`(`pending >= 1`)이면 mutation 전에 `EOVERFLOW`로 거절하며 terminal `O_RDONLY` consumer의 read-only 계약과 중간 Producer의 `O_RDWR` write capability를 유지한다. CBS adapter는 같은 guard 안에서 `dispatch_counter`를 증가시키고, TT adapter는 `Timer Master`(`Phase0RtPort::fire()`)가 허용 slot에서 pending ready가 있을 때만 증가시킨다. cooperative 실행에서 같은 token을 두 번 dispatch하지 않는다.
 - **이유**:
   - mask 자체에는 주기 신원이 없다. 선행 비트를 반복 OR하면 cycle `N`은 유지하면서 다른 선행의 cycle `N+1` 신호가 나중에 도착해 서로 다른 payload를 섞은 `ALL`이 만들어질 수 있다.
   - 정확 token 일치와 중복 비트 거절은 SHM 필드 추가 없이 논리 instance를 구분한다. mask reset과 sequence 증가를 한 CAS에 넣어 중간 상태의 관측을 차단한다. `dispatch_counter`가 유일한 wake word이므로 ready만 충족된 L1 Task를 TT slot 전에 깨우지 않는다.
@@ -89,12 +96,12 @@ SPDX-License-Identifier: MIT
 ## 4. D-DD-P0-03 — 실행 계층 독립 DAG 및 TT/CBS 실행 어댑터
 
 - **결정**:
-  - `SchedInfo.temporal_class`는 workload 기본값으로 유지한다. `TaskInfo.temporal_class`는 `optional`이며 Task 값이 있으면 이를 사용하고 필드가 없을 때만 workload 기본값을 상속한다. 따라서 명시적 `TEMPORAL_PERIODIC = 0`은 L1을 선택한다. 이 presence 기반 규칙은 008 P2 placeholder `0 = inherit`를 대체하며 의미 변경 채택은 `CON-DD-05` 승인 대상이다. DAG 역할로 계층을 추론하지 않는다. workload는 생명주기·기본 분류를 묶고 Task override는 각 Task의 TT/CBS 실행 계층을 정하는 009 확장이다.
+  - `SchedInfo.temporal_class`는 workload 기본값으로 유지한다. `TaskInfo.temporal_class`는 `optional`이며 Task 값이 있으면 이를 사용하고 필드가 없을 때만 workload 기본값을 상속한다. 따라서 명시적 `TEMPORAL_PERIODIC = 0`은 L1을 선택한다. 009 Phase 0 presence rule은 `OI-DD-01`로 2026-12-02 승인됐지만, `0 = inherit`를 대체하는 의미를 008-owned `.proto`에 적용하려면 owning document의 `CON-DD-05` 별도 승인이 필요하다. DAG 역할로 계층을 추론하지 않는다. workload는 생명주기·기본 분류를 묶고 Task override는 각 Task의 TT/CBS 실행 계층을 정하는 009 확장이다.
   - 선행은 `TaskReference(workload_id, task_id)`로 전달한다. 빈 `workload_id`는 현재 workload를 뜻하며 Phase 0에는 같은 workload 내부 참조만 허용한다. `predecessors`와 `trigger_mode=ALL`은 실행 계층을 결정하지 않는다.
-  - O는 resolved class에 따라 기존 `TtSlot` 또는 `CbsConfig`를 생성한다. 공통 DAG 메타는 실행 표현과 분리해 `PipelineTaskKey(workload_id_hash, task_id_hash)` 쌍으로 O→N에 전달한다. `node_control.proto`의 기존 `ExecutionModel.DATA_FLOW = 2`는 와이어 호환 보존을 위해 enum에 유지하되 Phase 0에서는 미사용(O 미발행, N 수신 시 `EINVAL` 거절)으로 고정한다.
-  - Source도 L1 TT 또는 L2 CBS일 수 있다. L1 Source는 `Timer Master`가 `start()` 시점에 모든 CPU 스레드가 공유하는 단일 `base_cycle_start`를 확정하고 ordinal 상태를 반복 TT occurrence `slot_idx`가 아니라 논리 SHM Task index별로 보관한다. 따라서 `period < H`인 Task의 모든 발화가 같은 `k = 0, 1, 2, ...` stream을 진행한 뒤 기존 `tasks[i].counter` wake를 수행한다. L2 CBS Source는 `Timpani-N`에 별도 L2 release 데몬/IPC를 신설하지 않고, `O_RDWR`(`timpani-pub`) 권한의 이벤트 어댑터/시험 생성기가 `ttsched_release_source(task_name, k)`(`execution_model == TIMPANI_EXEC_CBS` 강제 검증)로 `k`를 stamp한 뒤 기존 이벤트 경로로 Task를 깨운다. 두 Source 모두 활성화 직후 `ttsched_current_job_token(&token)`으로 stamp된 `k`를 고정하고 완료 시 동일 `ttsched_signal_ready(k)` API를 호출한다.
+  - O는 resolved class에 따라 기존 `TtSlot` 또는 `CbsConfig`를 생성한다. Phase 0 direct `L1 → L1` edge의 repeat 수가 다르면 candidate activation 전에 거절하고, equal-repeat occurrence `k`만 이 단계의 matching arithmetic으로 정의한다. 공통 DAG 메타는 실행 표현과 분리해 `PipelineTaskKey(workload_id_hash, task_id_hash)` 쌍으로 O→N에 전달한다. `node_control.proto`의 기존 `ExecutionModel.DATA_FLOW = 2`는 와이어 호환 보존을 위해 enum에 유지하되 Phase 0에서는 미사용(O 미발행, N 수신 시 `EINVAL` 거절)으로 고정한다.
+  - Source도 L1 TT 또는 L2 CBS일 수 있다. L1 Source는 `Timer Master`가 `start()` 시점에 모든 CPU 스레드가 공유하는 단일 `base_cycle_start`를 확정하고 ordinal 상태를 반복 TT occurrence `slot_idx`가 아니라 논리 SHM Task index별로 보관한다. 따라서 `period < H`인 Task의 모든 발화가 같은 `k = 0, 1, 2, ...` stream을 진행한 뒤 기존 `tasks[i].counter` wake를 수행한다. L2 CBS Source는 `Timpani-N`에 별도 L2 release 데몬/IPC를 신설하지 않고, `O_RDWR`(`timpani-pub`) 권한의 이벤트 어댑터/시험 생성기가 `ttsched_release_source(task_name, k)`(`execution_model == TIMPANI_DATA_EXEC_CBS` 강제 검증)로 `k`를 stamp한 뒤 기존 이벤트 경로로 Task를 깨운다. 두 Source 모두 활성화 직후 `ttsched_current_job_token(&token)`으로 stamp된 `k`를 고정하고 완료 시 동일 `ttsched_signal_ready(k)` API를 호출한다.
   - `origin_epoch_ns`와 `hyperperiod_us`는 게시 전 검증되는 schedule/diagnostic 메타데이터이며 `job_token` 산출 원천이 아니다. Source token authority는 L1의 `Timer Master`와 L2의 `ttsched_release_source()` 호출 주체다.
-  - `Phase0RtPort::fire()`의 경량 `tm_pipeline_commit_enter()` commit 안에서 L1 Timer Master는 Source `ready_state`를 64비트 CAS(`FREE -> PUBLISHED(k)`)로 전이하고 `src_ordinal[shm_idx]++`, `update_current_slot()`, `ttsched_shm_publish_release()`(`releases[]` deadline 보존 및 `tasks[i].counter` release-store), `tasks[i].counter` futex wake를 수행하며 획득 성공 시에만 `pipeline_commit_exit()`로 해제한다. Source 슬롯이 아직 `PUBLISHED`/`CLAIMED`이면 덮어쓰지 않고 overrun/backlog 전제 이탈을 기록하며 해당 주기 stamp를 생략한다. 획득 실패 시 caller release와 wake를 모두 생략한다. `ttsched_init()` 이후 첫 `ttsched_wait_next_period()` 호출 전에 첫 release(`PUBLISHED(0)`, `tasks[i].counter: 0 -> 1`)가 먼저 발생해 L1 Source가 영구 교착(stall)에 빠지는 것을 막기 위해, `ttsched_wait_next_period()`는 기존 공개 시그니처와 일반 비-Pipeline TT 경로를 그대로 유지하되 L1 Pipeline Source에는 **영구 커서 기반 release-aware 대기 프로토콜**(`ttsched_init()`에서 초기화·pre-activation 바인딩되는 `g_last_task_counter`/`g_task_counter_synced`, `counter_ahead(cur, g_last_task_counter)`·`gap == 1U`·`PUBLISHED` 상태·`releases[idx]` deadline 검증 후 `g_last_task_counter` 진행, 그리고 retired 객체의 영구 보존 `tasks[i].counter += 1` control kick과 결합한 무-timeout `FUTEX_WAIT(&tasks[idx].counter, cur, NULL)`)을 적용한다.
+  - `Phase0RtPort::fire()`에서 `timpani_data_commit_enter()`를 감싸는 **[owner pseudocode]** `tm_pipeline_commit_enter()` commit 안에 L1 Timer Master는 Source `ready_state`를 64비트 CAS(`FREE -> PUBLISHED(k)`)로 전이하고 `src_ordinal[shm_idx]++`, `update_current_slot()`, `ttsched_shm_publish_release()`(`releases[]` deadline 보존 및 `tasks[i].counter` release-store), `tasks[i].counter` futex wake를 수행하며 획득 성공 시에만 `timpani_data_commit_exit()`로 해제한다. Source 슬롯이 아직 `PUBLISHED`/`CLAIMED`이면 덮어쓰지 않고 overrun/backlog 전제 이탈을 기록하며 해당 주기 stamp를 생략한다. 획득 실패 시 caller release와 wake를 모두 생략한다. `ttsched_init()`과 첫 `ttsched_wait_next_period()` 사이 release race는 011 ordinary TT 경로를 바꾸지 않고 `ttsched_wait_next_period_internal()`이 stable snapshot/counter 대기를 `ttsched_shm_wait()`에 위임해 닫는다. L1 Pipeline Source에서는 `data_pending_tt_source()`가 paired `PUBLISHED` state, 정확한 011 release/deadline, task-counter 관계, pair liveness를 확인한 뒤 이미 pending인 release를 반환한다. 별도 `g_last_task_counter` state는 추가하지 않는다.
   - Payload는 애플리케이션 소유이며 `Data-Ready`는 payload 전송 및 payload byte 무결성 보증이 아니다. Producer는 payload publish 후 `signal_ready(k)`를 호출하고 ready/CAS 및 dispatch release-acquire 순서가 visibility edge가 된다. payload generation/overwrite 검증은 시스템 수용 기준(`AC-DD-P0-01`)이 아니라 PoC 애플리케이션 전제 진단(`BM-DD-P0-04`)으로 분리한다.
   - Successor의 `ALL`은 ready sequence만 만든다. 실제 dispatch gate는 계층별로 연다.
     - **L1 TT adapter (`Phase0RtPort::fire()`):** 011 scheduled slot 시각에 011/009 pair guard를 얻고 009 `ready_sequence > dispatch_counter` pending을 확인한다. 성공 + pending이면 011 `update_current_slot()`과 `ttsched_shm_publish_release(tt_shm, ...)`로 release/deadline을 기존 011 object에 게시한 뒤, 009 `pipeline[idx].dispatch_counter`만 release-store하고 009 futex를 wake한다. 009가 011 `releases[]` 사본을 저장하지 않으며, pair mismatch·011 publish 실패 시 009 dispatch increment는 `0`회다. pending=false이면 011 release와 009 wake 없이 guard를 해제한다.
@@ -114,10 +121,24 @@ SPDX-License-Identifier: MIT
     `/timpani_ttsched`에만 사용한다. 009 API는 011 mapping과 독립된 009 mapping/TLS
     cursor를 열고 정리한다. 009 object 미존재·skew가 011-only client를 깨지 않는다.
   - 각 009 RT call은 011 stable generation과 009 `schedule_generation` pair, 009
-    object magic/ABI/instance/even publication generation을 원자적으로 확인한다.
-  - publication order는 **011 stable → 009 valid → Pipeline role enable**이다. 009
-    object `publication_guard`는 009 Source/Successor commit과 object publication만
-    직렬화하며 011 `tt_handover_gate`/BPF bank handover를 대체하지 않는다.
+    object magic/ABI/instance/even publication generation, final activation marker를
+    원자적으로 확인한다.
+  - publication order는 **011 stable → client-invisible 009 candidate validation →
+    Pipeline role enable → client-visible final 009 activation marker**다. 009 object
+    `publication_guard`는 009 Source/Successor commit과 object publication만 직렬화하며
+    011 `tt_handover_gate`/BPF bank handover를 대체하지 않는다. `WRITER_PENDING`은 새
+    guard admission만 차단하며 active holder는 held-guard close 또는 actual invalidation
+    전까지 live다. 따라서 drain은 성공한 commit mutation을 post-CAS `EAGAIN`으로 바꾸지 않는다.
+    owner는 candidate를 invalid/odd로 유지하고 role enable 뒤 final valid/even marker를 RELEASE publish한다.
+    client API는 marker가 보이기 전 fail-closed한다.
+  - **Pair-atomic publication failure rule**: publication 전에 기존 Pipeline role을
+    quiesce한다. **Pipeline member**는 009 `pipeline[]`에 `kSource` 또는
+    `kSuccessor`로 등록된 Task이며 ordinary 011 `kNone` TT entry는 이 009 failure
+    guarantee 밖이다. final marker 전 009 생성·채움·owner-side 검증·role enable이
+    실패하면 009 candidate를 폐기하고 Pipeline은 inactive다. Pipeline member의
+    011-only execution은 `0`회이며 ordinary `kNone` TT entry는 독립 011 path를 유지한다.
+    이전 Pipeline runtime pair를 active로 restore하지 않고 planner model은 retry/진단
+    상태일 뿐이다. retry는 새 `instance_id`를 받고 process-crash recovery는 Phase 2다.
   - active commit drain 후 Safe Abandonment는 009 magic과 publication generation을
     invalidate하고 009 dispatch counter를 kick한 뒤 `/timpani_data`만 unlink한다.
     011 `tasks[i].counter`는 이 절차에서 증가시키지 않는다.
@@ -133,8 +154,10 @@ SPDX-License-Identifier: MIT
   009 writer의 011 object update, 009 retire에서 011 task counter kick,
   old/new object auto-adoption.
 - **시험**: 011-only 784/1296 B client 회귀 `0`, 009 exact ABI mismatch `ENOTSUP/INVAL`,
-  generation mismatch stale 실행 `0`, 011/009 중간 publication execution `0`,
-  009 restart/late attach, ACL separation, old-object wake leak `0`.
+  generation mismatch stale 실행 `0`, final marker 전 client 접근/state mutation `0`,
+  mixed-table failure에서 Pipeline member execution/wake `0`·Pipeline inactive 및
+  ordinary `kNone` TT의 독립 011 path, 009 restart/late attach, ACL separation,
+  old-object wake leak `0`.
 - **추적**: `REQ-DD-P0-F-004`..`F-008`, `REQ-DD-015`; `OI-DD-02`, `OI-DD-03`.
 
 ---
@@ -154,8 +177,11 @@ SPDX-License-Identifier: MIT
 - **Phase 1**: `Activation Window`, Harmonic 주기, L1/L2 혼합 DAG `E2E` 분석, 정상 갱신, SHM 버전 관리.
 - **Phase 2**: `SKIP`, 최초 원인 `DATA_TIMEOUT`, Sink Fallback, 계층 공통 복구 상태 초기화.
 - **Phase 0 검토 게이트**:
-  1. Project Leader가 2026-12-02에 `OI-DD-01`, `OI-DD-02`, `OI-DD-03` Phase 0
-     설계를 승인함; 코드 병합 전 구현 및 타깃 검증 시험 통과 필수
+  1. `OI-DD-01`과 `OI-DD-03`은 2026-12-02 승인 기록을 유지한다. `OI-DD-02`와
+     2026-12-21 009-local dependent decision은 [SRS-009](SRS-009-data-driven-workload.md)
+     §6에서 2026-12-22 009-owned 범위로 승인했다. 001/004/007/008/011 소유 변경과
+     Phase 1/2 결정은 각 approval gate를 유지하며, 구현 병합 전 target evidence는
+     통과해야 한다.
   2. Source/Successor와 L1/L2를 독립적으로 표현해 별도 009 SHM 그래프에 연결
   3. L1 Successor가 TT gate, L2 Successor가 CBS gate를 준수
   4. TT→TT, TT→CBS, CBS→TT, CBS→CBS 최소 조합 검증

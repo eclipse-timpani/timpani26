@@ -13,6 +13,8 @@
 
 #include "timpani_data_shm.h"
 
+#define TIMPANI_DATA_PUB_SHUTDOWN_DRAIN_MS 50U
+
 static inline uint64_t timpani_data_ld64(const volatile uint64_t* p)
 {
     return __atomic_load_n(p, __ATOMIC_SEQ_CST);

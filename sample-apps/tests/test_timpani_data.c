@@ -65,6 +65,7 @@ struct signal_context {
 #ifdef TIMPANI_TEST_HOOKS
 void ttsched_test_set_wait_snapshot_hook(void (*hook)(void*), void* context);
 void ttsched_test_set_source_after_cas_hook(void (*hook)(void*), void* context);
+void ttsched_test_set_claim_after_cas_hook(void (*hook)(void*), void* context);
 void ttsched_test_set_fanout_before_publish_hook(void (*hook)(void*),
                                                  void* context);
 void ttsched_test_set_fanout_before_mutation_hook(void (*hook)(void*),
@@ -286,9 +287,12 @@ static void* read_only_adapter_thread(void* argument)
 {
     struct consumer_context* ctx = argument;
 
-    CHECK(prctl(PR_SET_NAME, "read_adapter", 0, 0, 0) == 0);
+    CHECK(prctl(PR_SET_NAME, "sink", 0, 0, 0) == 0);
     ttsched_init();
     ctx->result = ttsched_release_source("source", 0);
+    ctx->error_number = errno;
+    CHECK(ctx->result == -1 && ctx->error_number == EACCES);
+    ctx->result = ttsched_signal_ready(0);
     ctx->error_number = errno;
     return NULL;
 }
@@ -897,12 +901,58 @@ static void invalidate_pair_after_source_cas(void* context)
                      __ATOMIC_RELEASE);
 }
 
+static void pend_commit_after_cas(void* context)
+{
+    (void)context;
+    __atomic_fetch_or(&g_data_shm->header.publication_guard,
+                      TIMPANI_DATA_PUB_WRITER_PENDING, __ATOMIC_RELEASE);
+}
+
+static void* pending_held_guard_adapter_thread(void* argument)
+{
+    struct consumer_context* ctx = argument;
+    uint32_t token = UINT32_MAX;
+
+    CHECK(prctl(PR_SET_NAME, "source", 0, 0, 0) == 0);
+    ttsched_init();
+
+    ttsched_test_set_source_after_cas_hook(pend_commit_after_cas, NULL);
+    CHECK(ttsched_release_source("source", 0) == 0);
+    ttsched_test_set_source_after_cas_hook(NULL, NULL);
+    CHECK((g_data_shm->header.publication_guard &
+           TIMPANI_DATA_PUB_WRITER_PENDING) != 0U);
+    __atomic_fetch_and(&g_data_shm->header.publication_guard,
+                       ~TIMPANI_DATA_PUB_WRITER_PENDING, __ATOMIC_RELEASE);
+
+    ttsched_test_set_claim_after_cas_hook(pend_commit_after_cas, NULL);
+    CHECK(ttsched_current_job_token(&token) == 0);
+    ttsched_test_set_claim_after_cas_hook(NULL, NULL);
+    CHECK(token == 0U);
+    CHECK((g_data_shm->header.publication_guard &
+           TIMPANI_DATA_PUB_WRITER_PENDING) != 0U);
+    __atomic_fetch_and(&g_data_shm->header.publication_guard,
+                       ~TIMPANI_DATA_PUB_WRITER_PENDING, __ATOMIC_RELEASE);
+
+    ttsched_test_set_fanout_before_mutation_hook(pend_commit_after_cas, NULL);
+    CHECK(ttsched_signal_ready(0) == 0);
+    ttsched_test_set_fanout_before_mutation_hook(NULL, NULL);
+    CHECK((g_data_shm->header.publication_guard &
+           TIMPANI_DATA_PUB_WRITER_PENDING) != 0U);
+    __atomic_fetch_and(&g_data_shm->header.publication_guard,
+                       ~TIMPANI_DATA_PUB_WRITER_PENDING, __ATOMIC_RELEASE);
+
+    ctx->result = 0;
+    return NULL;
+}
+
 static void test_release_authorization_commit_and_liveness(void)
 {
     struct consumer_context provisional = {.result = -999};
     struct consumer_context post_cas = {.result = -999};
+    struct consumer_context pending_only = {.result = -999};
     pthread_t provisional_thread;
     pthread_t post_cas_thread;
+    pthread_t pending_only_thread;
 
     g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
     CHECK(pthread_create(&provisional_thread, NULL, provisional_adapter_thread,
@@ -917,6 +967,26 @@ static void test_release_authorization_commit_and_liveness(void)
     CHECK(join_thread_bounded(post_cas_thread) == 0);
     CHECK(post_cas.result == -1);
     CHECK(post_cas.error_number == ESTALE);
+
+    g_data_shm->header.publication_guard = 0U;
+    g_data_shm->pipeline[0].ready_state = TIMPANI_DATA_SOURCE_STATE_FREE;
+    g_data_shm->pipeline[1].ready_state = 0ULL;
+    g_data_shm->pipeline[1].dispatch_counter = 0U;
+    CHECK(pthread_create(&pending_only_thread, NULL,
+                         pending_held_guard_adapter_thread,
+                         &pending_only) == 0);
+    CHECK(join_thread_bounded(pending_only_thread) == 0);
+    CHECK(pending_only.result == 0);
+    CHECK(timpani_data_source_state(g_data_shm->pipeline[0].ready_state) ==
+          TIMPANI_DATA_SOURCE_STATE_FREE);
+    CHECK(timpani_data_ready_sequence(g_data_shm->pipeline[0].ready_state) ==
+          0U);
+    CHECK(timpani_data_ready_sequence(g_data_shm->pipeline[1].ready_state) ==
+          1U);
+    CHECK(g_data_shm->pipeline[1].dispatch_counter == 1U);
+
+    g_data_shm->pipeline[1].ready_state = 0ULL;
+    g_data_shm->pipeline[1].dispatch_counter = 0U;
 }
 
 static void test_read_only_lazy_release(void)
