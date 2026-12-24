@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # HLD-008: Event-Driven Workload Support — 상위 설계 (High-Level Design)
 
 **날짜:** 2026-11-11
-**상태:** Draft (v5.6, 2026-12-14 'P1 구현 결과' 절(이 문서와 다른 점, 이름 대응)을 추가했다. v5.5, 2026-12-04 §1 컨텍스트 그림과 §5.1 TimerMaster 행의 CPU 배치를 바로잡았다(PR #75 리뷰). v5.4, 2026-11-26 게시자·생산자 용어를 정리했다. v5.3, 2026-11-18 용어를 정식 문서와 맞추고 Project Leader(작성자)의 결정을 반영했다. 리뷰 정정: 예산 보충 실행 주체, D-22 행, 수용 판정 Mermaid 라벨, 게시 표현, $L_{post}$ 기준 게시자 구성. v5.2, 2026-11-16 리뷰 반영: §8.2 C·MIT 측정 절차 정정(C 등록 범위, 입력 제어 한계, MIT 관측 방법, C 대조 구간, `budget_used_us` 표시), §8.1 목록 들여쓰기, D-22~D-24 반영(§3, §7, §8.4, §8.5, §10). v5.1 — 2026-11-16 §8 적용 절차 보강: C·MIT 측정 절차, 재게시 의미. v5 — P1 Event–Job 계약 정렬(Issue #53): 한 Event 한 Job, 도달 기준 마감, 공통 Event 큐, DeadlineMonitor, 적용 방법론 재작성) — DDR-008(Proposal)의 D-01~D-24 확정을 전제로 함. D-22와 D-24는 v5.2에서 §3 컴포넌트 표, §7 결정 표, §8.4 배치 전제에 반영했다. D-23은 P2이며 P1 메커니즘을 바꾸지 않는다
+**상태:** Draft (v5.7, 2026-12-17 'P1 구현 결과' 절을 병합된 코드(PR #104, PR #105, PR #89의 라이브러리 변경)에 맞췄다. v5.6, 2026-12-14 'P1 구현 결과' 절(이 문서와 다른 점, 이름 대응)을 추가했다. v5.5, 2026-12-04 §1 컨텍스트 그림과 §5.1 TimerMaster 행의 CPU 배치를 바로잡았다(PR #75 리뷰). v5.4, 2026-11-26 게시자·생산자 용어를 정리했다. v5.3, 2026-11-18 용어를 정식 문서와 맞추고 Project Leader(작성자)의 결정을 반영했다. 리뷰 정정: 예산 보충 실행 주체, D-22 행, 수용 판정 Mermaid 라벨, 게시 표현, $L_{post}$ 기준 게시자 구성. v5.2, 2026-11-16 리뷰 반영: §8.2 C·MIT 측정 절차 정정(C 등록 범위, 입력 제어 한계, MIT 관측 방법, C 대조 구간, `budget_used_us` 표시), §8.1 목록 들여쓰기, D-22~D-24 반영(§3, §7, §8.4, §8.5, §10). v5.1 — 2026-11-16 §8 적용 절차 보강: C·MIT 측정 절차, 재게시 의미. v5 — P1 Event–Job 계약 정렬(Issue #53): 한 Event 한 Job, 도달 기준 마감, 공통 Event 큐, DeadlineMonitor, 적용 방법론 재작성) — DDR-008(Proposal)의 D-01~D-24 확정을 전제로 함. D-22와 D-24는 v5.2에서 §3 컴포넌트 표, §7 결정 표, §8.4 배치 전제에 반영했다. D-23은 P2이며 P1 메커니즘을 바꾸지 않는다
 **작성:** Human + AI
 **상위 문서:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md)
 **관련 문서:** [P1 계약 보강 합의](P1-008-event-job-contract-amendment.md), [DDR-002](DDR-002-scheduling-architecture.md), [DDR-003](DDR-003-interface-protocol.md), [DDR-005](DDR-005-sched-ext-bpf-scheduler.md), [DDR-006](DDR-006-communication-architecture.md), [DDR-007](DDR-007-tt-cbs-integrated-scheduling.md), [DDR-011](DDR-011-runtime-table-update.md), [DDR-012](DDR-012-fault-management.md)
@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 
 > 본 문서는 DDR-008의 결정(D-01~D-24)을 **컴포넌트 구조·런타임 흐름·배포·데이터** 관점에서 전개한다. 결정의 근거는 재논증하지 않고 D-NN을 참조한다. 코드 수준 구조(구조체 필드 순서, 함수, 메모리 배치)는 LLD-008에서 다룬다. 범위는 Phase 1이며, Phase 2 영향 지점은 §11에 표시한다.
 >
-> 본 문서의 공개 API, SHM 레이아웃, protobuf 필드, 수치 경계는 **제안**이다. Project Leader 승인과 Linux 타깃 측정이 필요하며, 수치는 후보값으로만 적는다. P1(기본 동작, DDR-008 D-26)은 구현되었다: PR #87로 develop_1.0에 병합되었고, 후속 작업은 열린 PR #104와 PR #105에 있다. 각 요구사항의 상태는 STATUS-008에 있다. 아래 본문은 구현 전에 쓴 설계이며, 코드와 다른 곳은 'P1 구현 결과' 절을 따른다.
+> 본 문서의 공개 API, SHM 레이아웃, protobuf 필드, 수치 경계는 **제안**이다. Project Leader 승인과 Linux 타깃 측정이 필요하며, 수치는 후보값으로만 적는다. P1(기본 동작, DDR-008 D-26)은 구현되었다: PR #87, PR #104, PR #105로 develop_1.0에 병합되었다. 각 요구사항의 상태는 STATUS-008에 있다. 아래 본문은 구현 전에 쓴 설계이며, 코드와 다른 곳은 'P1 구현 결과' 절을 따른다.
 
 ---
 
@@ -31,7 +31,7 @@ SPDX-License-Identifier: MIT
 
 ---
 
-## P1 구현 결과: 이 문서와 다른 점 (2026-12-14)
+## P1 구현 결과: 이 문서와 다른 점 (2026-12-17)
 
 **읽는 법.** 이 문서의 본문(§1~§11)은 구현 전에 쓴 설계이다. DDR-008의 결정 D-25~D-29가 본문보다 우선한다. 코드 이름은 이름 대응으로 찾고, 각 요구사항의 상태는 STATUS-008에서 확인한다.
 
@@ -39,7 +39,7 @@ SPDX-License-Identifier: MIT
 
 | 결정 | 이 문서에 대한 영향 |
 |:--|:--|
-| D-25 별도 Event 라이브러리 `libtimpani_evt`와 자체 SHM 객체 | §1, §2, §3.0, §3.4, §6.2, §6.3, §7, §10(H-5, H-6), 그리고 Event API가 나오는 그 밖의 모든 절: Event API는 `/timpani_evt` 위의 `timpani_evt_*`이다. `libttsched`와 `/timpani_ttsched`는 TT 전용으로 남는다 |
+| D-25 별도 Event 라이브러리 `libtimpani_evt`와 자체 SHM 객체 | §1, §2, §3.0, §3.4, §6.2, §6.3, §7, §10(H-5, H-6), 그리고 Event API가 나오는 그 밖의 모든 절: Event API는 `/timpani_evt` 위의 `timpani_evt_*`이다. `libttsched`와 `/timpani_ttsched`에는 Event 부분이 없다 |
 | D-26 P1 범위: Event-Driven 기본 동작 | §11 및 아래 "미구현" 목록의 P2 부분: 거기에 적힌 항목은 P2이다. 그 목록의 P1 항목은 열려 있다. §3.6과 §8.2의 경계는 P2 측정 항목이며, 그 경계가 적용되는 동작은 P1이다 |
 | D-27 워크로드당 DMISS 한 번 보고 | §3.2(FaultMonitor), §6.5(DMISS 보고): 워크로드당 한 번 보고하며, 한계를 먼저 넘는 태스크에 대해 보고한다. 이후의 미스는 노드 로그에만 남긴다 |
 | D-28 실시간 Job에서 네트워크·쓰기 작업 금지 | §3.5, §8.4: 출력과 네트워크 전송은 실시간 태스크가 아닌 보조 스레드가 한다 |
@@ -49,35 +49,35 @@ SPDX-License-Identifier: MIT
 
 | 절 | 이 문서의 서술 | 구현 | 근거 |
 |:--|:--|:--|:--|
-| 요약 (상태 항목) | 이 문서를 바탕으로 한 구현과 검증은 아직 수행되지 않았다 | Event 라이브러리, Event 객체, 모니터, `evttask` 샘플이 병합되었다. 타깃 실행은 STATUS-008에 나열되어 있다 | 병합됨 (PR #87) |
+| 요약 (상태 항목) | 이 문서를 바탕으로 한 구현과 검증은 아직 수행되지 않았다 | Event 라이브러리, Event 객체, 모니터, `evttask` 샘플, Event 라이브러리를 쓰는 FCW 샘플이 병합되었다. 타깃 실행은 STATUS-008에 나열되어 있다 | 병합됨 (PR #87, PR #104, PR #105) |
 | 요약 (Event 큐 항목) | Event 큐는 `libttsched` v2(SHM v2 슬롯)에 있다 | Event 큐는 `libtimpani_evt`의 `/timpani_evt` 객체, 32 슬롯에 있다 | D-25 |
 | §1, §2, §3.0, §4 (그림과 표) | `libttsched` v2와 `ttsched_evt_*` | `libtimpani_evt`와 `timpani_evt_*`(이름 대응 참조) | D-25 |
-| §3.1 `SchedInfoServiceImpl` | `validate_l2_params`가 입력을 받을 때 L2 파라미터를 검사한다 | 병합된 코드에는 없다. PR #104가 `timpani-o/src/schedinfo_service.cpp`에 L2 파라미터 검사를 추가한다. 예: 마감이 주기를 넘지 않는다 | 열린 PR #104 |
-| §3.1 `GlobalScheduler` | 함수 `compute_tt_blocking`, `admit_l2_fifo`, `validate_l2_params` | 병합된 코드에는 없다. 병합된 이름은 `is_utilization_admissible`, `allocate_cbs_budgets`, `assign_cpus`, `place_tt_slots`이다(`global_scheduler.cpp`) | 병합됨 (PR #87) |
-| §3.6 수용식 | L2 태스크당 한 식(여기에 $B_{tt}$, $L_{del}^{max}$, $\delta_{ovr}$가 들어간다)과, $D_i \le MIT_i$, $T_i \le MIT_i$ | 병합된 코드는 CPU별 이용률 상한(`U_BOUND` 0.80, `is_utilization_admissible`)만 검사한다. PR #104가 $D_i \le MIT_i$ 검사를 추가한다. FIFO 블로킹 항과 초과 항은 구현되지 않았다 | 병합됨 (PR #87); 열린 PR #104; 미구현 (P2, D-26) |
-| §11(O) | 거부 사유 코드는 Phase 2 항목이다 | PR #104가 코드 `PARAM_INVALID`, `UTIL_EXCEEDED`, `NO_CPU`, `NON_HARMONIC`을 추가한다(`global_scheduler.h`). 병합된 코드에는 이 코드들이 없다 | 열린 PR #104 |
-| §3.2 `TableApplier` | 바인딩 전에 배정 CPU가 워커의 허용 CPU 집합에 있는지 확인한다(FR-N-033) | 병합된 코드와 PR #104에서 찾을 수 없다 | 미구현 (P1) |
-| §3.2 `TaskRegistry` | 이름→TID 해석, 미해결 목록, 500 ms 재스캔, 바인딩 콜백, TID 소멸 시 콜백, `bind_gen` 세기 | 병합된 `TaskRegistry`(`task_registry.h`)에는 `scan_cgroups()`와 `register_task()`가 있다. `main.cpp`는 시작할 때 `scan_cgroups()`를 한 번 호출한다. 미해결 목록, 재스캔, `bind_gen`, 소멸 콜백은 없다. 지연 바인딩은 열린 PR #104(`late_binding.h`)에 있으며 1 s 메인 루프에서 실행된다 | 클래스는 병합됨 (PR #87); 나머지는 미구현; 지연 바인딩은 열린 PR #104 |
+| §3.1 `SchedInfoServiceImpl` | `validate_l2_params`가 입력을 받을 때 L2 파라미터를 검사한다 | 검사의 이름이 다르다. `timpani-o/src/schedinfo_service.cpp`의 `ValidateL2Request`와 `ValidateL2Task`가 각 L2 태스크의 이름, 주기, 실행 시간, 마감, `max_dmiss`를 검사한다. 예: 마감이 주기를 넘지 않는다. `FindNodeNameClash`는 같은 노드의 다른 워크로드가 이미 쓰는 이름을 거부한다 | 병합됨 (PR #104) |
+| §3.1 `GlobalScheduler` | 함수 `compute_tt_blocking`, `admit_l2_fifo`, `validate_l2_params` | 이 함수들은 없다. 코드에는 `is_utilization_admissible`, `allocate_cbs_budgets`, `assign_cpus`, `place_tt_slots`가 있다(`global_scheduler.h`, `.cpp`). L2 파라미터 검사는 `SchedInfoServiceImpl`에 있다(위 행) | 병합됨 (PR #87; 파라미터 검사는 PR #104) |
+| §3.6 수용식 | L2 태스크당 한 식(여기에 $B_{tt}$, $L_{del}^{max}$, $\delta_{ovr}$가 들어간다)과, $D_i \le MIT_i$, $T_i \le MIT_i$ | 코드는 CPU별 이용률 상한(`U_BOUND` 0.80, `is_utilization_admissible`), CPU당 L2 태스크 16개 상한(`MAX_L2_PER_CPU`), $D_i \le MIT_i$를 검사한다. MIT가 주기이므로 $T_i \le MIT_i$는 항상 성립한다(D-29). FIFO 블로킹 항과 초과 항은 구현되지 않았다 | 병합됨 (PR #87; $D_i \le MIT_i$와 16개 상한은 PR #104); FIFO 블로킹 항과 초과 항은 미구현 (P2, D-26) |
+| §11(O) | 거부 사유 코드는 Phase 2 항목이다 | 코드 `PARAM_INVALID`, `UTIL_EXCEEDED`, `NO_CPU`, `NON_HARMONIC`이 있다(`global_scheduler.h`의 `infeasible_reason_code`). TIMPANI-O는 이 코드를 로그에 쓴다. Pullpiri로 가는 응답에는 상태만 있다 | 로그는 병합됨 (PR #104); 응답은 미구현 (P2) |
+| §3.2 `TableApplier` | 바인딩 전에 배정 CPU가 워커의 허용 CPU 집합에 있는지 확인한다(FR-N-033) | 코드에서 찾을 수 없다 | 미구현 (P1) |
+| §3.2 `TaskRegistry` | 이름→TID 해석, 미해결 목록, 500 ms 재스캔, 바인딩 콜백, TID 소멸 시 콜백, `bind_gen` 세기 | `TaskRegistry`(`task_registry.h`)에는 `scan_cgroups()`와 `register_task()`가 있다. `main.cpp`는 시작할 때 `scan_cgroups()`를 한 번 호출한다. 지연 바인딩은 이 클래스에 없다. `LateBinding`(`late_binding.h`)이 마지막 테이블과 그 적용에서 찾지 못한 태스크 이름을 보관하고, 그중 하나가 나타나면 1 s 메인 루프가 보관한 테이블을 다시 적용한다. 바인딩 횟수는 `EvtShmOwner`에 있다. TID 소멸 시 콜백은 없다 | 클래스는 병합됨 (PR #87); 지연 바인딩은 병합됨 (PR #104); 소멸 콜백은 미구현 |
 | §3.2 `TimerMaster` | `/timpani_ttsched`(SHM v2)와 Event 슬롯(`update_evt_slots`, `kind`)을 소유한다 | `timer_master.cpp`에는 Event 코드가 없다. Event 객체는 `/timpani_evt`의 `EvtShmOwner`(`evt_shm_owner.cpp`)가 소유한다 | D-25 |
 | §3.2 `DeadlineMonitor` | 감지 시 `CbsState.throttled`를 읽고, 미스 기록을 SPSC로 FaultMonitor에 보내며, `THROTTLED`와 `NOT_STARTED`를 설정한다 | 스캔 스레드(`deadline_monitor.cpp`, 1 ms, 우선순위 97)가 슬롯에 MISSED를 설정한다. throttled 읽기와 미스 기록 경로는 없다 | 스캔은 병합됨 (PR #87); 나머지는 미구현 (P2, D-26) |
 | §3.2 `FaultMonitor`(카운트 경로와 상세 경로) | 카운트 경로와 상세 경로가 있다. 임계값은 `max_dmiss`와 `current_limit`이다 | `EvtFaultPoller`와 `EvtFaultTracker`(`evt_fault_poller.h`, `.cpp`)가 슬롯 카운터로 DMISS와 MIT_VIOLATION을 보고한다. 상세 경로는 없다 | 카운트 경로는 병합됨 (PR #87); 상세 경로는 미구현 (P2, D-26) |
-| §3.2 `FaultMonitor`(DMISS 보고 단위), §6.5 | FaultInfo는 임계 규칙(`max_dmiss`)이 요구할 때만, 그리고 현재 등록에 대해서만 보낸다 | 병합된 코드: L2 source는 source당 한 번 보고한다(`evt_fault_poller.cpp`의 `dmiss_reported`). TT는 워크로드당 한 번 보고한다(`fault_monitor.h`의 `workload_reported_`). PR #104가 `DmissReportGate`를 추가한다. 이는 TT와 L2에 함께 쓰는 게이트 하나이며 워크로드당 한 번 보고한다 | D-27; 열린 PR #104 |
+| §3.2 `FaultMonitor`(DMISS 보고 단위), §6.5 | FaultInfo는 임계 규칙(`max_dmiss`)이 요구할 때만, 그리고 현재 등록에 대해서만 보낸다 | 게이트 하나, `DmissReportGate`(`dmiss_report_gate.h`)를 TT 경로(`FaultMonitor`)와 L2 경로(`EvtRuntime`)가 함께 쓴다. 보고는 워크로드당 한 번이다. 판정은 그대로 각 태스크의 한계에 대해 한다. L2 source는 등록당 많아야 한 번 게이트에 묻는다(`evt_fault_poller.cpp`의 `dmiss_reported`). 테이블을 적용할 때마다 게이트가 다시 열린다(`FaultMonitor::clear_state()`) | D-27; 병합됨 (PR #104) |
 | §3.2 `EventSourceMonitor` | 100 ms마다 슬롯 카운터를 읽고 `JobTraceCollector`로 보낸다 | 100 ms 폴링은 `EvtFaultPoller`에 있다. `JobTraceCollector`로 보내는 경로는 구현되지 않았다 | 병합됨 (PR #87); 전달은 미구현 (P2, D-26) |
-| §3.2 `JobTraceCollector`, §3.3 `job_trace_rb`, §6.1 `trace_enabled`, §6.2 Job 로그, §6.5 기록 | Job 트레이스 소비자, Job 로그, 히스토그램, 런타임 토글, 실행 구간 레코드 | 이 중 어느 것도 병합된 코드나 PR #104에 없다. 슬롯 카운터만 있다(`timpani_evt_shm.h`). `timer_master.cpp`의 TT 지터 히스토그램은 별도의 TT 출력이며 Job 히스토그램이 아니다 | 미구현 (P2, D-26) |
+| §3.2 `JobTraceCollector`, §3.3 `job_trace_rb`, §6.1 `trace_enabled`, §6.2 Job 로그, §6.5 기록 | Job 트레이스 소비자, Job 로그, 히스토그램, 런타임 토글, 실행 구간 레코드 | 이 중 어느 것도 코드에 없다. 슬롯 카운터만 있다(`timpani_evt_shm.h`). `timer_master.cpp`의 TT 지터 히스토그램은 별도의 TT 출력이며 Job 히스토그램이 아니다 | 미구현 (P2, D-26) |
 | §3.2 `Replenisher` | 윈도우가 끝났지만 승격되지 않은 서버는 1 ms 뒤에 다시 확인한다 | 처음 8번의 헛된 확인까지는 1 ms마다 재시도하고(`REPLENISH_FAST_RETRIES`), 그 뒤에는 한 주기 뒤에 확인한다(`replenisher.h`). 보류된 kick은 1 ms를 유지한다 | 병합됨 (PR #87) |
 | §3.3 `TaskMeta` | `bind_gen`, `t_act`, `t_start`, `last_act`, 실행 구간 플래그, `queue_key_ns`를 추가하고 `mit_us`를 제거한다 | `activation_ns`(t_act), `t_start_ns`, `run_seq`, `queue_key_ns`, `job_flags`(`CARRYOVER`, `THROTTLED`)를 가진다. BPF 헤더에는 `bind_gen`과 `last_act`가 없고 `mit_us`도 없다(`bpf/maps.h`) | 병합됨 (PR #87) |
 | §3.3 `ops.stopping` | 단독 runnable 태스크를 위한 enqueue 경로가 필요하다(LLD-008 §4.4). 옵션 이름은 적혀 있지 않다 | 옵션 `TIMPANI_SCX_ENQ_LAST`가 `timpani-n/CMakeLists.txt`에 있으며 기본값은 OFF이고, 타깃에서 검증되지 않았다 | 병합됨 (PR #87) |
-| §3.4 제목과 코드 블록 | `libttsched` v2 Event API: `ttsched_evt_open/post/wait/done`, `TTSCHED_EVT_*`, Event용 `ttsched_init()`; 승인 대기 중 | `timpani_evt.h`의 `timpani_evt_init/open/post/wait/done`과 `TIMPANI_EVT_*`이며 값은 같다. `libttsched`에는 Event API가 없고, `TIMPANI_TTSCHED_VERSION`은 TT용으로 2를 유지한다 | D-25 |
-| §3.5와 §8.4 `radar_based_fcw`(FCW 샘플) | FCW 샘플은 `ttsched_evt_post`로 게시하고, 워커는 `ttsched_evt_wait`로 기다린다 | 병합된 FCW는 여전히 `timpani_rt`와 `std::queue`를 쓴다. PR #105는 `timpani_evt_*`, `fcw_log` 스레드, `SpscRing`을 쓴다 | 병합됨 (PR #87); 열린 PR #105 |
-| §3.5와 §8.4 (2) `timpani_rt` | `libtimpani_rt`는 폐기되고 그 타깃은 제거된다 | `timpani_rt`는 여전히 빌드되며, 모의 생산자도 이를 여전히 포함한다. 열린 PR #105는 이를 TT 어댑터(`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`)로 줄이고 L2 함수와 자체 SHM 헤더를 제거한다. SRS-008 FR-L-006이 요구하는 것은 여기까지다 | 병합됨 (PR #87); 열린 PR #105 |
+| §3.4 제목과 코드 블록 | `libttsched` v2 Event API: `ttsched_evt_open/post/wait/done`, `TTSCHED_EVT_*`, Event용 `ttsched_init()`; 승인 대기 중 | `timpani_evt.h`의 `timpani_evt_init/open/post/wait/done`과 `TIMPANI_EVT_*`이며 값은 같다. `libttsched`에는 Event API가 없고, `TIMPANI_TTSCHED_VERSION`은 TT용으로 2를 유지한다. PR #89부터 `timpani_evt_init()`은 `/timpani_ttsched`와 `/timpani_data`(기능 011과 009)도 읽기 전용으로 확인하고, `timpani_evt_wait()`는 같은 태스크가 기능 009의 Phase 0 Data 프로토콜에 바인딩되어 있을 때도 `TIMPANI_EVT_E_STATE`를 돌려주며, 공개 함수 `timpani_evt_refresh_protocol_probe()`가 하나 더 있다([DDR-008](DDR-008-event-driven-workload-support.md#d-25-별도-event-라이브러리-libtimpani_evt와-자체-shm-객체--p1-2026-12-07-프로젝트-리더-결정-d-03을-일부-대체) D-25의 상태 설명) | D-25; 병합됨 (PR #87, PR #89) |
+| §3.5와 §8.4 `radar_based_fcw`(FCW 샘플) | FCW 샘플은 `ttsched_evt_post`로 게시하고, 워커는 `ttsched_evt_wait`로 기다린다 | FCW 샘플은 `timpani_evt_post`로 게시하고, 워커는 `timpani_evt_wait`로 기다린다. 워커는 출력하지 않는다. `SpscRing`으로 레코드 하나를 보조 스레드 `fcw_log`에 넘긴다. 모의 생산자에서는 보조 스레드 `radar_tx`가 전송과 출력을 한다 | 병합됨 (PR #105); D-25 (이름); D-28 (보조 스레드) |
+| §3.5와 §8.4 (2) `timpani_rt` | `libtimpani_rt`는 폐기되고 그 타깃은 제거된다 | `timpani_rt`는 TT 어댑터(`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`)로 여전히 빌드되며, 모의 생산자도 이를 여전히 포함한다. L2 함수와 자체 SHM 헤더는 제거되었다. SRS-008 FR-L-006이 요구하는 것은 여기까지다 | 병합됨 (PR #105); 완전 제거는 미구현 |
 | §3.5와 §8.5 `evttask` 원천 | Unix datagram 원천(`AF_UNIX`, `SOCK_DGRAM`): 송신기와, datagram을 한 건씩 읽어 게시하는 수신 스레드. 옵션 `--role`, `--sock`, `--wcet-us`, `--overrun-us` | `evttask.c`에는 소켓 호출이 없다. 게시자 스레드가 주기마다 Event를 게시하고, `--name`으로 이름을 정한 워커 스레드가 각 Job을 실행한다. 옵션은 `--name`, `--period-us`, `--work-us`, `--slow-every`, `--slow-work-us`, `--burst`, `--burst-gap-us`이다 | 병합됨 (PR #87) |
 | §8.5 제목 | `evttask`는 신규이다 | `sample-apps/src/evttask.c`가 병합되었고 실행 파일로 빌드된다(`sample-apps/CMakeLists.txt`) | 병합됨 (PR #87) |
 | §3.6 L2 태스크의 MIT | $MIT_i$는 `min_inter_arrival_us`이며, 없으면 주기이다 | P1에서 MIT는 태스크 `period`이다. protobuf에는 MIT 필드가 없다 | D-29 |
 | §4.11, §6.3 프로토콜 7 | 데몬 시작 시 새 데몬이 `magic = 0`을 쓰고, 모든 슬롯을 닫고, 대기자를 깨우고, 카운터를 로그에 남긴 뒤 새 객체를 만든다 | 기존 `/timpani_evt` 객체를 unlink하고 새 객체를 만든다. 무효화, 닫기 쓸기, 깨움은 없다(`evt_shm_owner.cpp`) | 미구현 (P1) |
 | §6.2 SHM 객체 | `/timpani_ttsched` SHM v2, 헤더 `{magic (v2), version, n_tasks, generation, instance_id, reserved}`, 후보값 64 슬롯과 256 KiB | `/timpani_evt`, magic `TEVT`, version 1, 32 슬롯, 객체 크기 38,976 바이트, 헤더 `{magic, version, slot_count, slot_size, instance_id, pad}`(`timpani_evt_shm.h`) | D-25 |
 | §6.2 슬롯 필드 | `kind`(NONE, TT, EVT); `gen`의 상위 32비트는 `instance_id`에서, 하위 32비트는 바인딩 횟수 | `active`(0 또는 1), TT 종류 없음. `gen`은 상위 절반에 `instance_id`의 하위 32비트, 하위 절반에 `bind_gen`을 둔다 | D-25 |
-| §6.4 protobuf | `TaskInfo.min_inter_arrival_us`, `CbsConfig`의 MIT와 `cpu`, FaultInfo의 `timestamp_ns`, `flags`, `job_seq`, `job_gen` | 추가하지 않았다. MIT나 `cpu` 필드, `flags`, `job_seq`, `job_gen`은 없다. `schedinfo`의 필드 6은 비워 둔다. 병합됨: `FaultType` 값 `BUDGET_EXCEED`와 `MIT_VIOLATION`, 두 FaultInfo 메시지의 `count`. PR #104가 `timestamp_ns`를 설정한다(`fault_identity.h`) | D-29; 병합됨 (PR #87); 열린 PR #104 |
-| §6.5 플래그 표 | FaultInfo 플래그 다섯 개: `MIT_RELATED`, `THROTTLED`, `NOT_STARTED`, `LATE_COMPLETION`, `DETECTED_LATE` | 병합된 코드와 PR #104 어디에서도 플래그가 설정되지 않는다 | 미구현 (P2, D-26) |
+| §6.4 protobuf | `TaskInfo.min_inter_arrival_us`, `CbsConfig`의 MIT와 `cpu`, FaultInfo의 `timestamp_ns`, `flags`, `job_seq`, `job_gen` | 추가하지 않았다. MIT나 `cpu` 필드, `flags`, `job_seq`, `job_gen`은 없다. `schedinfo`의 필드 6은 비워 둔다. 병합됨: `FaultType` 값 `BUDGET_EXCEED`와 `MIT_VIOLATION`, 두 FaultInfo 메시지의 `count`. TIMPANI-N이 node_control FaultInfo에 이미 있는 `timestamp_ns`를 설정한다(`fault_identity.h`). schedinfo FaultInfo에는 `timestamp_ns`가 없다 | D-29; 병합됨 (PR #87; `timestamp_ns`는 PR #104) |
+| §6.5 플래그 표 | FaultInfo 플래그 다섯 개: `MIT_RELATED`, `THROTTLED`, `NOT_STARTED`, `LATE_COMPLETION`, `DETECTED_LATE` | 코드에서 플래그가 설정되지 않는다 | 미구현 (P2, D-26) |
 | §10 H-5, H-6, H-7 | 라이브러리 API, SHM 레이아웃, protobuf 추가에 승인이 필요하다 | 2026-12-07 프로젝트 리더 결정(D-25)이 라이브러리, API, 32 슬롯 레이아웃, 최소 protobuf 변경을 다룬다. D-29가 protobuf 범위를 다룬다. `flags`, `job_seq`, `job_gen`은 승인되지 않았다 | D-25; D-29 |
 
 ### 이름 대응
@@ -103,7 +103,7 @@ SPDX-License-Identifier: MIT
 | `timpani_replenish_kick` | `timpani_replenish_kick`(SEC syscall, `bpf/timpani.bpf.c`) |
 | Replenisher 재시도 1 ms | `Replenisher::REPLENISH_RETRY_NS`, `REPLENISH_FAST_RETRIES`(8) |
 | `TIMPANI_SCX_ENQ_LAST` | CMake 옵션, 기본값 OFF(`timpani-n/CMakeLists.txt`) |
-| `libtimpani_rt`(폐기) | `timpani_rt`(여전히 빌드됨, `examples/someip`. 열린 PR #105에서는 TT 어댑터만 남는다) |
+| `libtimpani_rt`(폐기) | `timpani_rt`(여전히 빌드됨, `examples/someip`. TT 어댑터만 남았다) |
 | `JobTraceCollector`, `job_trace_rb`, `trace_enabled`, Job 로그 | 없음 (P2) |
 | `DeadlineMonitor`, `Replenisher`, `TaskRegistry`, `TimerMaster` | 같은 이름 |
 
@@ -1186,3 +1186,4 @@ REQ-008 §11, SRS-008 §9, DDR-008 §3.3을 참조한다. HLD 수준 항목은 �
 | v5.3 | 2026-11-18 | 3e307da(2026-11-17) 변경을 반영했다. 승인·승인식은 수용 판정·수용식으로, post는 게시로 바꾸는 등 용어를 정식 문서와 맞췄다. 예산 전용 L2 class는 CBS 예산 관리와 Event/Job 관리의 책임 구분으로 바꾸었고 class나 플래그는 두지 않는다(D-21). wait 안에서 Job 시작을 확정하며 별도 공개 취득 API는 없다. P1 정책 경계와 워커 TID 불변조건을 추가했고(D-24), 타이머 깨움 대안 비교(F-10, OI-22)를 넣었다. 이 결정들은 Project Leader(작성자)의 결정이다. 2026-11-18 리뷰 정정: 예산 보충 실행 주체를 BPF로 명시하고 D-22 행, Mermaid 라벨, 게시 표현을 정리했다. 이전 이력 행의 용어도 새 용어로 바꿨다. REQ-008 v5.2, SRS-008 v4.2, DDR-008 v3.3, LLD-008 v5.2와 맞춘다. $L_{post}$ 상한(TIM-011)은 기준 게시자 구성에서 TIMPANI가 지키는 요구사항으로 두고, 배포가 그 구성을 만족하는 것을 가정 A-10으로 추가했다 (Project Leader(작성자) 결정). $L_{post}$의 시작점은 $t_{arr}$로 통일했다. |
 | v5.4 | 2026-11-26 | 용어 정리(Project Leader(작성자) 결정): post를 호출하는 쪽은 게시자, Event source에 게시될 입력을 만드는 쪽은 생산자로 구분했다. 포스터와, post 호출 스레드를 가리키던 생산자를 게시자로 바꿨다(기준 생산자 구성 → 기준 게시자 구성, 다중 생산자 → 다중 게시자). 레이더 생산자처럼 입력을 만드는 쪽을 가리키는 생산자는 그대로다. 설계 내용과 수치는 바뀌지 않았다. 이전 이력 행의 용어도 새 용어로 바꿨다. 정식 문서는 REQ-008 v5.3, SRS-008 v4.3, DDR-008 v3.4, HLD-008 v5.4, LLD-008 v5.3다 |
 | v5.6 | 2026-12-14 | 요약 뒤에 'P1 구현 결과' 절을 추가했다: 이 문서를 바꾸는 결정 D-25~D-29, 본문이 병합된 코드(PR #87) 및 열린 PR(#104, #105)과 다른 점, 이름 대응, 미구현 항목. 상태 줄과 인용 블록이 이 절을 가리킨다. 본문은 바꾸지 않았다. 정식 문서: REQ-008 v5.4, SRS-008 v4.4, DDR-008 v3.5, LLD-008 v5.4 |
+| v5.7 | 2026-12-17 | 'P1 구현 결과' 절을 develop_1.0에 병합된 코드에 맞췄다. PR #104와 PR #105가 병합되었으므로, 이들을 열린 PR로 적었던 행은 이제 코드가 어떻게 하는지를 적는다. PR #89의 라이브러리 변경을 §3.4 행에 추가했다. 본문은 바꾸지 않았다 |

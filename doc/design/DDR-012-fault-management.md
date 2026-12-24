@@ -7,14 +7,14 @@ SPDX-License-Identifier: Apache-2.0
 # DDR-012: Fault Management Architecture (Fault Monitor Integration v4)
 
 **Date:** 2026-07-13  
-**Last Updated:** 2026-12-15  
+**Last Updated:** 2026-12-17  
 **Status:** Approved / Implemented (except the §4.2 `dmiss_counting_enabled_` event-transition gate, which is not present in `timpani26`)  
 **Author:** Jaehyun Kim  
 **Related:** DDR-002 (Scheduling Architecture), DDR-003 (Interface / Protocol), DDR-006 (Communication Architecture), DDR-011 (Runtime Table Update), DDR-008 (Event-Driven Workload Support: D-10 fault sources, D-26 P1 scope, D-27 DMISS report unit, D-29 FaultType values and FaultInfo.count)
 
 > **Status scope supplement (2026-11-13):** The new §4.4 is a **proposal for review** from the Weekly 2026-11-12 follow-up. It is not covered by the Approved / Implemented notation above. The existing implementation status and the agreement on the new cause and recovery policy are distinguished.
 
-> **Note (2026-12-15, DDR-008 D-26, D-27):** Status scope supplement. The Approved / Implemented notation above does not cover the L2 (event-driven) fault path that DDR-008 P1 added (PR #87): DeadlineMonitor detects an L2 deadline miss, and the Event counting path (EvtFaultPoller) reports DMISS and MIT_VIOLATION. `fault_ringbuf` and FaultMonitor carry the TT deadline miss and the L2 BUDGET_EXCEED. DDR-008 D-27 changes the report rule of §4.3 to one DMISS report per workload across TT and L2; the shared gate is in open PR #104.
+> **Note (2026-12-17, DDR-008 D-26, D-27):** Status scope supplement. The Approved / Implemented notation above does not cover the L2 (event-driven) fault path that DDR-008 P1 added (PR #87): DeadlineMonitor detects an L2 deadline miss, and the Event counting path (EvtFaultPoller) reports DMISS and MIT_VIOLATION. `fault_ringbuf` and FaultMonitor carry the TT deadline miss and the L2 BUDGET_EXCEED. DDR-008 D-27 changes the report rule of §4.3 to one DMISS report per workload across TT and L2; the shared gate, `DmissReportGate`, is merged (PR #104).
 
 ---
 
@@ -152,7 +152,7 @@ $$
 
 Misses at or below threshold are treated as tolerated jitter and do not emit `FaultInfo`.
 
-> **Note (2026-12-15, DDR-008 D-27):** The condition is judged per task, a TT task or an L2 Event source, against the limit of that task (`max_dmiss`, carried as `current_limit`; with a `current_limit` of 0 there is no limit and no report). For an L2 source, `dmiss_count` is the growth of the slot counter `missed` since activation. The report is sent once per workload, for the task that crosses its limit first, TT or L2. Later misses of that workload are counted and written to the node log only. The gate opens again when a new table is applied (DDR-008 D-27). State: develop_1.0 reports TT once per workload and L2 once per source registration; the shared gate is in open PR #104. BUDGET_EXCEED and MIT_VIOLATION reports are not subject to this rule.
+> **Note (2026-12-17, DDR-008 D-27):** The condition is judged per task, a TT task or an L2 Event source, against the limit of that task (`max_dmiss`, carried as `current_limit`; with a `current_limit` of 0 there is no limit and no report). For an L2 source, `dmiss_count` is the growth of the slot counter `missed` since activation. The report is sent once per workload, for the task that crosses its limit first, TT or L2. Later misses of that workload are counted and written to the node log only. The gate opens again when a new table is applied (DDR-008 D-27). State: merged (PR #104). One gate, `DmissReportGate`, serves TT and L2, and each table apply opens it again (`FaultMonitor::clear_state()`). An L2 miss that the gate holds back is written to the node log; a TT miss that it holds back is counted without a log line. BUDGET_EXCEED and MIT_VIOLATION reports are not subject to this rule.
 
 ---
 
@@ -199,7 +199,7 @@ Detailed STOP sequence ownership remains in:
 | **Timpani-N** | `src/fault_monitor.h/.cpp` | Pre-pass threshold sync, event gate, threshold-breach decision (TT path); forwards BUDGET_EXCEED from `fault_ringbuf` |
 | **Timpani-N** | `src/deadline_monitor.h/.cpp` | Detects an L2 deadline miss (DDR-008 D-20) |
 | **Timpani-N** | `src/evt_fault_poller.h/.cpp`<br>`src/evt_runtime.h/.cpp` | Event counting path: DMISS against `current_limit`, MIT_VIOLATION per T_s window |
-| **Timpani-N** | `src/dmiss_report_gate.h` (open PR #104) | One DMISS report per workload across TT and L2 (DDR-008 D-27) |
+| **Timpani-N** | `src/dmiss_report_gate.h` (PR #104) | One DMISS report per workload across TT and L2 (DDR-008 D-27) |
 | **Timpani-N** | `src/main.cpp` | Gate on/off wiring around table application and timing callbacks |
 | **Timpani-O** | `src/recovery_service.h/.cpp` | Fault intake and policy-driven control path continuation |
 | **Timpani-O** | `src/fault_type_map.h` | Maps the node FaultType to the Pullpiri FaultType by meaning |

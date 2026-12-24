@@ -133,7 +133,7 @@ message TaskSpec {
 }
 ```
 
-> **참고 (2026-12-15, DDR-008 D-29):** 출시된 인터페이스(`schedinfo.proto` `TaskInfo`)에는 `min_inter_arrival_us`가 없다. `period`는 L1에서 TT 주기이다. L2에서는 CBS 주기 T_s이고, P1에서는 MIT이기도 하다. `period`가 없는 L2 task를 거부하는 검사는 열린 PR #104에 있다. 전용 MIT 필드는 protobuf 승인이 필요하다. 프로젝트 리더가 다르게 정하지 않는 한 P2이다.
+> **참고 (2026-12-17, DDR-008 D-29):** 출시된 인터페이스(`schedinfo.proto` `TaskInfo`)에는 `min_inter_arrival_us`가 없다. `period`는 L1에서 TT 주기이다. L2에서는 CBS 주기 T_s이고, P1에서는 MIT이기도 하다. PR #104부터 TIMPANI-O는 `period`가 없는 L2 task를 거부한다(`timpani-o/src/schedinfo_service.cpp`의 `ValidateL2Task`). 전용 MIT 필드는 protobuf 승인이 필요하다. 프로젝트 리더가 다르게 정하지 않는 한 P2이다.
 
 ---
 

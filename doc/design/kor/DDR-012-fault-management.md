@@ -7,14 +7,14 @@ SPDX-License-Identifier: Apache-2.0
 # DDR-012: Fault Management 아키텍처 (Fault Monitor Integration v4)
 
 **작성일:** 2026-07-13  
-**최종 수정:** 2026-12-15  
+**최종 수정:** 2026-12-17  
 **상태:** 승인 / 구현 완료 (Approved / Implemented) — 단, §4.2 `dmiss_counting_enabled_` 이벤트 전이 게이트는 `timpani26`에 없음  
 **작성자:** 김재현 (Jaehyun Kim)  
 **관련 문서:** DDR-002 (Scheduling Architecture), DDR-003 (Interface / Protocol), DDR-006 (Communication Architecture), DDR-011 (Runtime Table Update), DDR-008 (Event-Driven Workload Support: D-10 폴트 원천, D-26 P1 범위, D-27 DMISS 보고 단위, D-29 FaultType 값과 FaultInfo.count)
 
 > **상태 범위 보충(2026-11-13):** 신규 §4.4는 Weekly 2026-11-12 후속 **검토용 제안**이다. 위 승인/구현 완료 표기에 포함되지 않는다. 기존 구현 상태와 새 원인·복구 정책의 합의를 구분한다.
 
-> **참고 (2026-12-15, DDR-008 D-26, D-27):** 상태 범위 보충이다. 위 승인/구현 완료 표기는 DDR-008 P1이 추가한 L2(Event-Driven) fault 경로(PR #87)를 포함하지 않는다. DeadlineMonitor가 L2 Deadline miss를 감지하고, Event 계수 경로(EvtFaultPoller)가 DMISS와 MIT_VIOLATION을 보고한다. `fault_ringbuf`와 Fault Monitor는 TT Deadline miss와 L2 BUDGET_EXCEED를 전달한다. DDR-008 D-27은 §4.3의 보고 규칙을 TT와 L2를 합쳐 워크로드당 DMISS 보고 한 번으로 바꾼다. 공통 게이트는 열린 PR #104에 있다.
+> **참고 (2026-12-17, DDR-008 D-26, D-27):** 상태 범위 보충이다. 위 승인/구현 완료 표기는 DDR-008 P1이 추가한 L2(Event-Driven) fault 경로(PR #87)를 포함하지 않는다. DeadlineMonitor가 L2 Deadline miss를 감지하고, Event 계수 경로(EvtFaultPoller)가 DMISS와 MIT_VIOLATION을 보고한다. `fault_ringbuf`와 Fault Monitor는 TT Deadline miss와 L2 BUDGET_EXCEED를 전달한다. DDR-008 D-27은 §4.3의 보고 규칙을 TT와 L2를 합쳐 워크로드당 DMISS 보고 한 번으로 바꾼다. 공통 게이트 `DmissReportGate`는 병합되었다(PR #104).
 
 ---
 
@@ -151,7 +151,7 @@ $$
 
 즉, 임계값 이내 지터는 노이즈로 처리하고 초과 시에만 `FaultInfo`를 상위로 전달한다.
 
-> **참고 (2026-12-15, DDR-008 D-27):** 이 조건은 태스크(TT 태스크 또는 L2 Event source) 단위로 그 태스크의 한계(`max_dmiss`. `current_limit`으로 전달된다. `current_limit`이 0이면 한계가 없고 보고도 없다)에 대해 판정한다. L2 source의 `dmiss_count`는 활성화 이후 슬롯 카운터 `missed`의 증가분이다. 보고는 워크로드당 한 번 나가며, 한계를 먼저 넘는 태스크(TT 또는 L2)에 대해 보낸다. 그 워크로드의 이후 Deadline miss는 계수하고 노드 로그에만 남긴다. 새 테이블이 적용되면 게이트가 다시 열린다(DDR-008 D-27). 상태: develop_1.0은 TT를 워크로드당 한 번, L2를 source 등록당 한 번 보고한다. 공통 게이트는 열린 PR #104에 있다. BUDGET_EXCEED와 MIT_VIOLATION 보고에는 이 규칙이 적용되지 않는다.
+> **참고 (2026-12-17, DDR-008 D-27):** 이 조건은 태스크(TT 태스크 또는 L2 Event source) 단위로 그 태스크의 한계(`max_dmiss`. `current_limit`으로 전달된다. `current_limit`이 0이면 한계가 없고 보고도 없다)에 대해 판정한다. L2 source의 `dmiss_count`는 활성화 이후 슬롯 카운터 `missed`의 증가분이다. 보고는 워크로드당 한 번 나가며, 한계를 먼저 넘는 태스크(TT 또는 L2)에 대해 보낸다. 그 워크로드의 이후 Deadline miss는 계수하고 노드 로그에만 남긴다. 새 테이블이 적용되면 게이트가 다시 열린다(DDR-008 D-27). 상태: 병합됨(PR #104). 게이트 하나, `DmissReportGate`를 TT와 L2가 함께 쓰며, 테이블을 적용할 때마다 다시 열린다(`FaultMonitor::clear_state()`). 게이트가 막은 L2 Deadline miss는 노드 로그에 쓰고, 게이트가 막은 TT Deadline miss는 로그 줄 없이 계수만 한다. BUDGET_EXCEED와 MIT_VIOLATION 보고에는 이 규칙이 적용되지 않는다.
 
 ---
 
@@ -198,7 +198,7 @@ STOP 세부 시퀀스(테이블 갱신, BPF map 정리, 경계 동기화)는 아
 | **Timpani-N** | `src/fault_monitor.h/.cpp` | Pre-Pass limit 동기화, 이벤트 게이트, 임계값 초과 판정(TT 경로). `fault_ringbuf`의 BUDGET_EXCEED 전달 |
 | **Timpani-N** | `src/deadline_monitor.h/.cpp` | L2 Deadline miss 감지 (DDR-008 D-20) |
 | **Timpani-N** | `src/evt_fault_poller.h/.cpp`<br>`src/evt_runtime.h/.cpp` | Event 계수 경로: `current_limit` 대비 DMISS, T_s 윈도우당 MIT_VIOLATION |
-| **Timpani-N** | `src/dmiss_report_gate.h` (열린 PR #104) | TT와 L2를 합쳐 워크로드당 DMISS 보고 한 번 (DDR-008 D-27) |
+| **Timpani-N** | `src/dmiss_report_gate.h` (PR #104) | TT와 L2를 합쳐 워크로드당 DMISS 보고 한 번 (DDR-008 D-27) |
 | **Timpani-N** | `src/main.cpp` | 테이블 수신 시 fault 게이트 on/off 및 콜백 연결 |
 | **Timpani-O** | `src/recovery_service.h/.cpp` | Fault 수신 후 정책에 따른 제어 흐름 연결 |
 | **Timpani-O** | `src/fault_type_map.h` | 노드 FaultType을 같은 의미의 Pullpiri FaultType으로 매핑 |

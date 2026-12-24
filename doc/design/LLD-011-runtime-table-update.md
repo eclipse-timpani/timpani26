@@ -74,7 +74,7 @@ In this phase, the active workload tracking map, BPF configuration, and SHM are 
 
 **P0-T02 connection approval (2026-10-29):** N also applies these checks only under `--runtime-table-update-phase0`, and the default path is kept. Without changing `NodeClient` or the public API, the existing callback registers `full_table` as one attempt. The pre-checks and `NPrepared` assembly are performed by the internal module `phase0_prepare` in the existing main non-RT loop. This module reads the isolated CPU mask once at startup from cgroup v2. Candidates that pass are handed to the existing immediate-apply path until P0-T03..T06 are in place, so during this period the boundary transition and SHM publication contract in §6~§8 do not yet hold.
 
-**Note (2026-12-15, feature 008):** Under `--runtime-table-update-phase0` N does not start the L2 Event runtime of feature 008 (no `/timpani_evt` object, no DeadlineMonitor, no EvtFaultPoller), and the late binding scan of open PR #104 runs only on the default path. Feature 008 (L2, event-driven) therefore runs on the default path only; the SHM object handled by this document is `/timpani_ttsched`.
+**Note (2026-12-17, feature 008):** Under `--runtime-table-update-phase0` N does not start the L2 Event runtime of feature 008 (no `/timpani_evt` object, no DeadlineMonitor, no EvtFaultPoller), and the late binding scan (merged, PR #104) runs only on the default path. Feature 008 (L2, event-driven) therefore runs on the default path only; the SHM object handled by this document is `/timpani_ttsched`.
 
 ## 5. L-P0-03 — BPF Inactive-Bank Preparation and Reference Lifetime
 

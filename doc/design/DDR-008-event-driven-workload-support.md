@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT
 # DDR-008: Event-Driven Workload Support — Design Decision Record
 
 **Date:** 2026-11-11
-**Last modified:** 2026-12-14 (decisions D-25 to D-29 after the P1 implementation; state of D-01 to D-24)
-**Status:** Draft (P1 decisions D-25 to D-29 made by the Project Leader; P1 (basic operation, DDR-008 D-26) is implemented: merged in develop_1.0 by PR #87, with follow-up in open PR #104 and PR #105. The state of each requirement is in STATUS-008. Section 2.0 gives the state of D-01 to D-24.)
+**Last modified:** 2026-12-17 (state of D-01 to D-29 after the merge of PR #104 and PR #105; decisions unchanged)
+**Status:** Draft (P1 decisions D-25 to D-29 made by the Project Leader; P1 (basic operation, DDR-008 D-26) is merged in develop_1.0 by PR #87, PR #104 and PR #105. The state of each requirement and the open P1 items are in STATUS-008. Section 2.0 gives the state of D-01 to D-24.)
 **Version:** v3.5
 **Author:** Human + AI
 **Related requirements:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), SRS-000 `REQ-FUN-004/009/013/014`, `REQ-NFR-003/004`, `REQ-ED-001`
@@ -34,7 +34,7 @@ SPDX-License-Identifier: MIT
 - The admission test is a sufficient condition: a utilization part (P1) and a **FIFO blocking sum** (condition (3), P2 by D-26). It includes the delay `L_del_max` from arrival to the first dispatch and the tick overrun `δ_ovr`. One admission formula applies to all L2 tasks. CBS budget management and Event/Job management are complementary responsibilities of the same L2 worker. Without explicit Event connection, CBS budget management, CPU pinning, and execution-interval observation are still maintained, but they are not described as equivalent to per-Event deadline support (D-09, D-21).
 - Faults: DMISS comes from the DeadlineMonitor, worker termination, and cleanup paths; BUDGET_EXCEED comes from BPF; and MIT_VIOLATION comes from slot counting. Reporting is divided into a lossless counting path and a best-effort detail path (D-10). The detail path is P2 (D-26). Proto changes are limited to field additions, and every change is subject to explicit approval (D-11).
 - P1 limitation: A Job that blocks has its deadline monitored, but the admission test does not guarantee it. If the poster dies, one `accepted` count may be lost. While the daemon is down, there is no deadline detection. Detecting a worker that exits is a recorded P1 limit (D-26). The numbers are candidate values that require agreement and measurement.
-- Status: P1 is implemented: merged in develop_1.0 by PR #87, with follow-up in open PR #104 and PR #105. Numeric values are candidates until measured. The state of each requirement is in STATUS-008.
+- Status: P1 is merged in develop_1.0 by PR #87, PR #104 and PR #105. Numeric values are candidates until measured. The state of each requirement and the open P1 items are in STATUS-008.
 
 ---
 
@@ -66,36 +66,36 @@ The 2026-11-10 draft (commit `9209bc5`) defined a Job by kernel sleep boundaries
 
 ## 2. Decisions
 
-### 2.0 State of D-01 to D-24 after the P1 Implementation (2026-12-14)
+### 2.0 State of D-01 to D-24 after the P1 Implementation (2026-12-17)
 
-The state is read from the code of develop_1.0 (merged by PR #87) and from open PR #104 and PR #105 where noted. The decision bodies below are not changed. Names: `libtimpani_evt` and `timpani_evt_*` (D-25).
+The state is read from the code of develop_1.0 at `35e7e6e` (PR #87, PR #104 and PR #105 merged). The decision bodies below are not changed. Names: `libtimpani_evt` and `timpani_evt_*` (D-25).
 
 | Decision | State | Note |
 |:--|:--|:--|
-| D-01 | Holds | The model and the three layers hold. The Event API is in `libtimpani_evt`. `examples/someip/src/libtimpani_rt.cpp` is still in the tree. |
+| D-01 | Holds | The model and the three layers hold. The Event API is in `libtimpani_evt`. `examples/someip/src/libtimpani_rt.cpp` is now only a TT wrapper (PR #105). |
 | D-02 | P2 in part (D-26) | The activation and the state machine are built. The execution-interval record at quiescent is not built (P2). |
-| D-03 | Changed in part by D-25 | The API is `timpani_evt_*` in `libtimpani_evt`, with object `/timpani_evt` and 32 slots. `libttsched` is unchanged. |
+| D-03 | Changed in part by D-25 | The API is `timpani_evt_*` in `libtimpani_evt`, with object `/timpani_evt` and 32 slots. The 008 work does not change `libttsched`. |
 | D-04 | Holds | The activation window with `CBS_ACT_TOL_US` (50 us) and the promotion are built. Rules 2 and 6 were not re-checked. |
 | D-05 | Changed in part by D-29 | The arrival-based count, with no rejection, is built. The MIT is the task period. There is no BPF MIT check. |
 | D-06 | Built differently | Per-CPU L2 queues are built. `select_cpu` returns `prev_cpu` when the assigned CPU is not isolated. `PROMOTE_BUDGET` is 16. |
 | D-07 | Holds (kick flag value not checked in this review) | The Replenisher thread and `timpani_replenish_kick` (flag 0) are built. The on-target PoC (OI-9) was not re-checked. |
 | D-08 | Built differently | The per-CPU queues use plain insertion order. The activation-time (vtime) key is not used. |
-| D-09 | P2 in part (D-26) | develop_1.0 checks the per-CPU utilization bound; the minimum gap only warns. Open PR #104 adds the L2 parameter checks, the reject reasons and the limit of 16 per CPU. Condition (3) is P2. |
-| D-10 | P2 in part (D-26) | The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. Flags and miss detail are not built. The workload DMISS gate (D-27) is in open PR #104. |
+| D-09 | P2 in part (D-26) | The per-CPU utilization bound, the L2 parameter checks, the reject reasons in the TIMPANI-O log (not NODE_UNKNOWN) and the limit of 16 per CPU are built (PR #87, PR #104); the minimum gap only warns. Condition (3) is P2. |
+| D-10 | P2 in part (D-26) | The counting, BUDGET_EXCEED and MIT_VIOLATION paths and the workload DMISS gate (D-27) are built. Flags and miss detail are not built. |
 | D-11 | Changed in part by D-29 | Built: the FaultType values and `count`. Not added: the MIT field, the `timestamp_ns` of the schedinfo FaultInfo, flags, `job_gen`/`job_seq`, and the CbsConfig CPU and MIT fields. |
-| D-12 | Built differently | develop_1.0 scans once at startup, with no periodic rescan. Open PR #104 applies the stored table again from the 1 s main loop of TIMPANI-N when a missing task appears. |
+| D-12 | Built differently | A task name that the table apply does not find is looked up again in the 1 s main loop of TIMPANI-N. When it appears, the stored table is applied again (PR #104). |
 | D-13 | Holds | There is no watchdog or silence monitor. `WATCHDOG` is only a reserved value (P2). |
 | D-14 | Not re-checked | The DDR-005 text was not checked. |
 | D-15 | Holds | The Event library is C in `sample-apps`. `timpani_rust` has no Event code. |
 | D-16 | P2 in part (D-26) | The cumulative statistics in each slot are built and stay P1. The Job record and `job_trace_rb` are not built. |
 | D-17 | Holds; names changed (D-25); rules not re-checked | The `/timpani_evt` object has no slot `kind`; a slot is active or not (D-25). Rules (a) to (h) were not re-checked one by one. |
-| D-18 | Holds; names changed (D-25) | One Event per wait. `done` is required. `wait` returns E_STATE while a Job is open. |
+| D-18 | Holds; names changed (D-25) | One Event per wait. `done` is required. `wait` returns E_STATE while a Job is open; since PR #89 also when the task is bound to the 009 Data protocol (D-25 state). |
 | D-19 | Holds in part; names changed (D-25) | Queue depth 8, payload 64 B, 128 B record. The object has 32 slots and is 38,976 bytes. Not built (P1): the Restart rule. At daemon start the old `/timpani_evt` object is unlinked without `magic = 0`, closing sweep, wake-up or final counts (`evt_shm_owner.cpp`; STATUS-008 FR-N-029). |
 | D-20 | Built differently | A 1 ms scan at FIFO 97 with one CAS per Job. The miss-record queue and the THROTTLED fill are not built (P2). Reporting is by counter polling. |
 | D-21 | Holds | There is no classification field in either protocol or in the code. |
 | D-22 | Holds | CBS replenishment uses `T_s`. With no TT periods the table hyperperiod is 0 (OI-25 open). Of the verification named in D-22, AC-008-18 is P2 (REQ-008 section 5). |
 | D-23 | Holds | The code keeps detection and counting only, with no cause classification (P2 decision). |
-| D-24 | Not built (P1) | The isolated-CPU check exists. The allowed-set check and the explicit failure (AC-008-19) are not built. Open PR #104 does not add them. |
+| D-24 | Not built (P1) | The isolated-CPU check exists. The allowed-set check and the explicit failure (AC-008-19) are not built. |
 
 ### D-01. Common Event/Job Model and Three-Layer Structure (Transport-Neutral) — P1
 
@@ -173,7 +173,7 @@ The public calls are called post, Event wait (wait), and done (done) (REQ-008 §
 
 ### D-03. Explicit Event Connection: libttsched v2 API and SHM v2 Slots — P1 (proposed change to the public API and SHM, requires Project Leader approval)
 
-> **State (2026-12-14):** Changed in part by D-25: the API is `timpani_evt_*` in the separate library `libtimpani_evt`, with its own object `/timpani_evt` (32 slots). `libttsched` is unchanged. The semantics of the four calls stay as written here.
+> **State (2026-12-17):** Changed in part by D-25: the API is `timpani_evt_*` in the separate library `libtimpani_evt`, with its own object `/timpani_evt` (32 slots). The 008 work does not change `libttsched`. The semantics of the four calls stay as written here.
 
 **Decision**: Extend the existing `libttsched` (SHM object, task slots, futex) to v2. Apps make Event-level connections with `ttsched_evt_open`, `ttsched_evt_post`, `ttsched_evt_wait`, and `ttsched_evt_done`. The signatures below are **a proposal, subject to approval**. LLD-008 defines the detailed structures and error codes.
 
@@ -353,7 +353,7 @@ In P2, the key changes to the absolute deadline to switch to **EDF**, and the ad
 
 ### D-09. Admission Sufficient Condition (P1): Utilization + FIFO Blocking Sum — One Formula, All L2 Tasks
 
-> **State (2026-12-14):** P2 in part (D-26): condition (3) is P2. develop_1.0 checks only the per-CPU utilization bound; the minimum gap only warns. Open PR #104 adds the L2 parameter checks, the reject reasons and the limit of 16 L2 tasks per CPU. No decision in this document removes that limit.
+> **State (2026-12-17):** P2 in part (D-26): condition (3) is P2. The per-CPU utilization bound, the L2 parameter checks, the reject reasons in the TIMPANI-O log (not NODE_UNKNOWN) and the limit of 16 L2 tasks per CPU are built (PR #87, PR #104); the minimum gap only warns. No decision in this document removes that limit.
 
 **Decision**: TIMPANI-O verifies all of the following for CPU $k$.
 
@@ -405,7 +405,7 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-10. Fault Sources, Classification, and Reporting Paths — P1
 
-> **State (2026-12-14):** P2 in part (D-26): flags and the miss detail are not built. The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. The DMISS report rule changes under D-27 (once per workload; the gate is in open PR #104). The `timestamp_ns` of the schedinfo FaultInfo is not added in P1 (D-29); the fault time reaches TIMPANI-O only.
+> **State (2026-12-17):** P2 in part (D-26): flags and the miss detail are not built. The counting, BUDGET_EXCEED and MIT_VIOLATION paths are built. The DMISS report rule changes under D-27 (once per workload; the gate is merged, PR #104). The `timestamp_ns` of the schedinfo FaultInfo is not added in P1 (D-29); the fault time reaches TIMPANI-O only.
 
 **Decision**
 
@@ -482,7 +482,7 @@ Condition (3) is checked again not only for the newly added task, but for **all*
 
 ### D-12. Late Binding: Revival of TaskRegistry + Periodic Rescan — P1
 
-> **State (2026-12-14):** Built differently. develop_1.0 scans once at startup and has no periodic rescan. Open PR #104 adds late binding: the stored table is applied again from the 1 s main loop when a missing task appears, not by a 500 ms rescan.
+> **State (2026-12-17):** Built differently. A task name that the table apply does not find is looked up again in the 1 s main loop of TIMPANI-N, not by a 500 ms rescan. When it appears, the stored table is applied again (late binding, PR #104).
 
 **Decision**: Restore the abandoned `TaskRegistry` as the identification module. When a table is applied, it keeps the names of unresolved L2/TT tasks. It rescans `/proc/*/comm` and `/proc/*/task/*/comm` at a 500 ms period (configurable), and as soon as a task is found, it performs BPF registration, `SCHED_EXT` application, and SHM slot binding (`T_bind` ≤ 1 s). When the disappearance of a TID is detected (`/proc/<pid>/task/<tid>` absent, or the BPF `exit_task` callback), it cleans up the state and returns the task to the unresolved list. The `bind_gen` of the termination record prevents a late termination of a previous binding from releasing a new binding (D-17).
 
@@ -695,7 +695,7 @@ A timer expiry and the actual execution of detection are different. Because of s
 
 ### D-24. Application Abstraction and Execution Environment Assumptions — P1
 
-> **State (2026-12-14):** Not built (P1). The isolated-CPU check exists. The allowed-set check and the explicit failure (AC-008-19) are not built; open PR #104 does not add them.
+> **State (2026-12-17):** Not built (P1). The isolated-CPU check exists. The allowed-set check and the explicit failure (AC-008-19) are not built.
 
 - **P1:** The TIMPANI dependency can be hidden behind the app's input adapter or library wrapper. The core does not know SOME/IP semantics, and the worker uses the common Event/Job contract. However, at some layer, arrival, Event identification, and Job start/end must be stated explicitly. The same information is not inferred automatically from a kernel wake-up of an arbitrary app alone (D-01 to D-03, D-18).
 - **Follow-up investigation:** A fully transparent connection with no app change at all is not a P1 guarantee. Even if a wrapper or middleware hook is chosen, its observation accuracy, cost, and failure handling are to be verified separately.
@@ -728,7 +728,7 @@ A timer expiry and the actual execution of detection are different. Because of s
 |:--|:--|:--|:--|
 | (a) Extend libttsched to v2 (D-03) | One library and one object | ABI break for TT applications, layout version clash with the TT object, the name | Not adopted (Project Leader decision 2026-12-07) |
 
-**Consequences**: SRS-008 FR-L-001 and FR-L-005 are changed (v4.4). HLD-008 section 3.4 and 6.2 and LLD-008 section 5.6 and 6 describe the earlier structure; their "P1 as implemented" sections give the mapping. State: merged (PR #87).
+**Consequences**: SRS-008 FR-L-001 and FR-L-005 are changed (v4.4). HLD-008 section 3.4 and 6.2 and LLD-008 section 5.6 and 6 describe the earlier structure; their "P1 as implemented" sections give the mapping. State (2026-12-17): merged (PR #87). Later, PR #89 (data validation for DDR-009) changed the library. `timpani_evt_init()` now also opens `/timpani_ttsched` and `/timpani_data` read-only, to check whether the same task is bound to the Phase 0 009 Data protocol. The new public function `timpani_evt_refresh_protocol_probe()` opens them again. `timpani_evt_wait()` returns E_STATE also when the task is bound to that protocol. This is wider than the decision above, which names five calls and one object. Open: Project Leader decision.
 
 ### D-26. P1 Scope: Basic Event-Driven Operation — P1 and P2 (Project Leader decisions 2026-12-07 and 2026-12-09)
 
@@ -751,7 +751,7 @@ A timer expiry and the actual execution of detection are different. Because of s
 - MIT_VIOLATION and BUDGET_EXCEED reports are not gated.
 - This changes the threshold rule of D-10 (report per source and registration).
 
-**Consequences**: State: develop_1.0 reports TT per workload and L2 per source registration, each on its own. The common gate (`DmissReportGate`) is in open PR #104. Known leftover: an L2 source reports once per registration, so a retained source that was held back by the gate stays silent after a new table.
+**Consequences**: State (2026-12-17): merged (PR #104). The TT path and the L2 path ask one common gate (`DmissReportGate`). No target run shows the gate refusing a second report. An L2 miss that the gate holds back is written to the node log; a TT miss that it holds back is counted without a log line (`fault_monitor.cpp`, DDR-012 §4.3). Known leftover: an L2 source reports once per registration, so a retained source that was held back by the gate stays silent after a new table.
 
 ### D-28. No Network or Write Work in a Real-Time Job — P1 (Project Leader decision 2026-12-09)
 
@@ -759,14 +759,14 @@ A timer expiry and the actual execution of detection are different. Because of s
 - A TT job and an L2 Job only compute. Output (print, log write) and network send are done by a separate thread of the application that is not a real-time task; the job hands the data over through a lock-free ring. TIMPANI does not enforce this; it is a rule for applications and for the samples.
 - Reason: a write or send that blocks inside the job keeps the real-time thread in the kernel past its job end (seen as a TT task stalled behind a CBS task, issue #88).
 
-**Consequences**: State: open PR #105 applies this rule to the FCW sample (helper threads `radar_tx` and `fcw_log`, a single-producer single-consumer ring of 64 records; a full ring drops the record and counts it) and to `cbstask` and `sample_apps`.
+**Consequences**: State (2026-12-17): merged. PR #105 applies this rule to the FCW sample (helper threads `radar_tx` and `fcw_log`, a single-producer single-consumer ring of 64 records; a full ring drops the record and counts it) and to `cbstask` and `sample_apps`.
 
 ### D-29. P1 Protobuf Scope and MIT Input — P1 (Project Leader approval of the minimum change, 2026-12-07)
 
 **Decision**
 - The protobuf changes of P1 are the FaultType values `BUDGET_EXCEED` and `MIT_VIOLATION` and the field `FaultInfo.count` (node_control field 10, schedinfo field 7). Nothing else is added in P1.
 - Not added: `TaskInfo.min_inter_arrival_us`, a MIT or CPU field in `CbsConfig`, `flags`, `job_seq` and `job_gen` in FaultInfo, `timestamp_ns` in the schedinfo FaultInfo (field 6 is kept free).
-- Therefore, in P1: the MIT of an L2 source is the `period` of the task (so $T_s \le MIT$ holds by construction and the check that remains is $D \le MIT$); the CPU of a CBS entry is taken from the partition cpuset of the table; the time of a fault report is the existing `timestamp_ns` of the node_control FaultInfo (filled by open PR #104). With PR #104 this time reaches TIMPANI-O, which writes it to its log (`node_time_ns`); on develop_1.0 the field is not set and not logged. The report from TIMPANI-O to Pullpiri has no time field in P1.
+- Therefore, in P1: the MIT of an L2 source is the `period` of the task (so $T_s \le MIT$ holds by construction and the check that remains is $D \le MIT$); the CPU of a CBS entry is taken from the partition cpuset of the table; the time of a fault report is the existing `timestamp_ns` of the node_control FaultInfo (TIMPANI-N fills it when it sends the report, PR #104). This time reaches TIMPANI-O, which writes it to its log (`node_time_ns`). The report from TIMPANI-O to Pullpiri has no time field in P1.
 - Open: a dedicated MIT input field. It needs a protobuf approval; it is P2 unless the Project Leader decides otherwise.
 - Open: a time field in the schedinfo FaultInfo, so that the fault time reaches Pullpiri. It needs a protobuf approval; it is P2 unless the Project Leader decides otherwise.
 - This changes the MIT source of D-05 and the field list of D-11.
