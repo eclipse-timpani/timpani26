@@ -2,8 +2,12 @@
 # 각 노드의 하드웨어 사양 정의
 
 nodes:
-  mosqhan-Z790-AORUS-ELITE:
-    # Single-machine verification node (1차 검증용 — hostname as node_id)
+  local-node:
+    # Single-machine verification node (1차 검증용).
+    # The node id of timpani-n and of scripts/mock_pullpiri.py is the host
+    # name of the machine unless one is given (timpani-n: -n <node_id>).
+    # Replace this key with that host name, or start timpani-n with
+    # `-n local-node` and use the same node_id in the workload file.
     available_cpus: [28, 29, 30, 31]
     max_memory_mb: 16384
     architecture: "x86_64"
