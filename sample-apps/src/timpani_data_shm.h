@@ -88,12 +88,12 @@ TIMPANI_DATA_STATIC_ASSERT(__alignof__(struct timpani_data_slot) == 8,
                            "Pipeline slot ABI alignment");
 TIMPANI_DATA_STATIC_ASSERT(sizeof(struct timpani_data_slot) == 72,
                            "Pipeline slot ABI size");
-TIMPANI_DATA_STATIC_ASSERT(
-    offsetof(struct timpani_data_slot, ready_state) == 16,
-    "ready_state ABI offset");
-TIMPANI_DATA_STATIC_ASSERT(
-    offsetof(struct timpani_data_slot, dispatch_counter) == 28,
-    "dispatch_counter ABI offset");
+TIMPANI_DATA_STATIC_ASSERT(offsetof(struct timpani_data_slot, ready_state) ==
+                               16,
+                           "ready_state ABI offset");
+TIMPANI_DATA_STATIC_ASSERT(offsetof(struct timpani_data_slot,
+                                    dispatch_counter) == 28,
+                           "dispatch_counter ABI offset");
 TIMPANI_DATA_STATIC_ASSERT(offsetof(struct timpani_data_slot, out_edges) == 40,
                            "out_edges ABI offset");
 TIMPANI_DATA_STATIC_ASSERT(sizeof(struct timpani_data_shm) == 2368,

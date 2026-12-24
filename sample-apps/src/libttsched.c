@@ -834,7 +834,7 @@ static int data_pair_alive_held_guard(uint64_t expected_data_gen,
         !ttsched_shm_read_validate(g_shm, expected_tt_gen))
         return data_fail(ESTALE);
     if (data_header_alive_held_guard(expected_data_gen, expected_instance,
-                                    expected_tt_gen) != 0)
+                                     expected_tt_gen) != 0)
         return -1;
     return 0;
 }
@@ -853,7 +853,7 @@ static int data_pair_alive_held_guard_named(const char* name,
         !ttsched_shm_read_validate(g_shm, expected_tt_gen))
         return data_fail(ESTALE);
     if (data_header_alive_held_guard(expected_data_gen, expected_instance,
-                                    expected_tt_gen) != 0)
+                                     expected_tt_gen) != 0)
         return -1;
     return 0;
 }
