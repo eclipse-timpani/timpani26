@@ -1,0 +1,34 @@
+# MODEL scenario: as overrun_throttle, but the promotion comes late and a
+# second Event waits behind the throttled Job.
+# Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T).
+# The throttle at 2000 us follows a run that used up the budget (needs
+# TIMPANI_SCX_ENQ_LAST=1 when the task is alone; BUDGET_EXCEED emitted
+# once). Event 2 arrives at 4000 us (an MIT violation, accepted): Job 1 is
+# still in progress, so Job 2 stays queued (REQ-008 R2). The throttled task
+# is re-enqueued at 5000 us (no new episode, no new fault). Job 1's deadline
+# 5000 us passes while it is throttled (miss, THROTTLED); Job 2's deadline
+# 9000 us passes while it is still queued and the server is throttled (miss,
+# THROTTLED and NOT_STARTED). A promote attempt at 19000 us, before the
+# window end, refills nothing. The attempt at 20300 us refills 300 us after
+# the window end, and the new window starts at 20300 us, not at 20000 us.
+# Why a promotion can be late (the backup replenisher's next check or retry,
+# an active TT slot) is not modelled: the promote time is an input.
+# Job 1 is done at 21300 us (late); Job 2 starts at that done without an
+# activation (REQ-008 R3), is done at 22300 us (late) and uses the budget up
+# exactly, so the worker sleeps without a new throttle (DDR-008 D-04 rule 2).
+contract task=demo budget_us=2000 period_us=20000 deadline_us=5000
+0 post
+0 activate
+0 enqueue
+0 run_start
+2000 run_end
+2000 enqueue
+4000 post
+5000 enqueue
+19000 promote
+20300 promote
+20300 run_start
+21300 done
+22300 done
+22300 run_end
+22300 sleep

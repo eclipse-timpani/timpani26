@@ -1,0 +1,33 @@
+# MODEL scenario: an Event arrival inside the current window keeps the budget.
+# Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T = 20 ms).
+# Job 1 uses 1500 us and leaves 500 us. Event 2 arrives at 8000 us; its
+# activation is inside the window that ends at 20000 us: no refill
+# (CARRYOVER), Job 2 runs on the 500 us left and the worker sleeps when they
+# are used up (exact exhaustion, no throttle). Event 3 arrives at the window
+# end and its activation refills again.
+# Event 2 (8000 us after Event 1) and Event 3 (12000 us after Event 2) both
+# violate the MIT (derived_mit_violation on their post steps); the rules do
+# not change: activation 3 is still refilled because the window that
+# activation 1 opened has ended.
+contract task=demo budget_us=2000 period_us=20000 deadline_us=5000
+0 post
+0 activate
+0 enqueue
+0 run_start
+1500 done
+1500 run_end
+1500 sleep
+8000 post
+8000 activate
+8000 enqueue
+8000 run_start
+8500 done
+8500 run_end
+8500 sleep
+20000 post
+20000 activate
+20000 enqueue
+20000 run_start
+21000 done
+21000 run_end
+21000 sleep

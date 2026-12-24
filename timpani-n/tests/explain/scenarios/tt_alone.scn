@@ -1,0 +1,30 @@
+# MODEL scenario: a TT task on its own, five releases.
+# Example TT task (DDR-007 §5 brake): period 10 ms, wcet 2 ms (the slot),
+# deadline 5 ms, max_dmiss 1 (current_limit). The CBS server of the CPU is
+# declared but receives no Event, so its state never changes.
+# The Timer Master releases the TT task at every slot start (0, 10000, ...);
+# the release publishes the deadline release + 5000 us and wakes the task.
+# The TT task runs and returns to its wait call (tt_sleep), which signals
+# completion; BPF reports FAULT_DMISS iff that is later than the deadline.
+# Run 1 ends inside its slot. Run 2 ends at 13000 us, after its slot end
+# 12000 us but before its deadline 15000 us: no code checks the slot end.
+# Run 3 ends 500 us after its deadline: miss 1, within max_dmiss, logged.
+# Run 4 ends 1000 us late: miss 2 > max_dmiss, FaultMonitor reports the
+# workload. Run 5 ends 200 us late: miss 3, no second report.
+contract task=demo budget_us=2000 period_us=20000 deadline_us=5000
+tt task=brake period_us=10000 wcet_us=2000 deadline_us=5000 max_dmiss=1
+0 tt_release
+0 tt_run_start
+1500 tt_sleep
+10000 tt_release
+10000 tt_run_start
+13000 tt_sleep
+20000 tt_release
+20000 tt_run_start
+25500 tt_sleep
+30000 tt_release
+30000 tt_run_start
+36000 tt_sleep
+40000 tt_release
+40000 tt_run_start
+45200 tt_sleep

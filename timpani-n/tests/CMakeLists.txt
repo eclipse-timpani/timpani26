@@ -392,3 +392,6 @@ set_tests_properties(SpscRingTest PROPERTIES
     TIMEOUT 30
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# explain/: host scenario runner of the explain mode and its tests.
+add_subdirectory(explain)

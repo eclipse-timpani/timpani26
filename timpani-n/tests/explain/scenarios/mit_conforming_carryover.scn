@@ -1,0 +1,38 @@
+# MODEL scenario: the window has moved after an MIT violation (DDR-008 D-04,
+# "Behavior after a violation", the whole worked example).
+# Contract of the example: T_s = MIT = 18 ms, C = 2 ms; each Job uses the
+# full budget. The example states no D, only response times of 5 ms; this
+# scenario chooses D = 5 ms so that those response times equal D.
+# Jobs 1 and 2 are those of mit_violation: Event 2 violates the MIT, and the
+# promotion at 18000 us opens a window that ends at 36000 us. Event 3
+# arrives at 33000 us, 18000 us after Event 2: it keeps the MIT, but its
+# activation is inside that window. It keeps the empty budget (CARRYOVER),
+# is throttled at wake-up (BUDGET_EXCEED), promoted at the window end (the
+# promote time is an input), Job 3 runs 36000-38000 us and is done at
+# 38000 us, exactly at its deadline 33000 + 5000: no miss (REQ-008 §2.3
+# "t_end <= t_dl"). Its response time is 5000 us, 3000 us of it spent
+# throttled (the example's "arrival-based delay 3 ms").
+contract task=demo budget_us=2000 period_us=18000 deadline_us=5000 mit_us=18000
+0 post
+0 activate
+0 enqueue
+0 run_start
+2000 done
+2000 run_end
+2000 sleep
+15000 post
+15000 activate
+15000 enqueue
+18000 promote
+18000 run_start
+20000 done
+20000 run_end
+20000 sleep
+33000 post
+33000 activate
+33000 enqueue
+36000 promote
+36000 run_start
+38000 done
+38000 run_end
+38000 sleep

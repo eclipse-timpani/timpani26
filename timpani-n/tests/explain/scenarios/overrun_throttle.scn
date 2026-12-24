@@ -1,0 +1,23 @@
+# MODEL scenario: Job 1 needs 3000 us of CPU, more than its 2000 us budget.
+# Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T).
+# The run ends when the budget is used up (the slice is not modelled). The
+# still runnable task is throttled at enqueue; timpani.bpf.c emits
+# BUDGET_EXCEED there. The task is alone on its CPU, so this throttle needs
+# a build with TIMPANI_SCX_ENQ_LAST=1 (not verified on a target); in the
+# default build the task keeps running and overruns its budget.
+# The deadline 5000 us passes while the task is throttled: the tool marks
+# the miss at 5000 us. The task is promoted exactly at the window end (the
+# promote time is an input), runs 1000 us more and reports done at
+# 21000 us: a late completion, 16000 us after the deadline.
+contract task=demo budget_us=2000 period_us=20000 deadline_us=5000
+0 post
+0 activate
+0 enqueue
+0 run_start
+2000 run_end
+2000 enqueue
+20000 promote
+20000 run_start
+21000 done
+21000 run_end
+21000 sleep
