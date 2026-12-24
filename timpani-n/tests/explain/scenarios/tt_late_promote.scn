@@ -1,0 +1,42 @@
+# MODEL scenario: a promotion that is late because a TT task is active.
+# Contract: C = 2 ms, T = 13 ms (chosen so that the window ends inside a
+# TT run), D = 15 ms, MIT = 20 ms; example TT task (period 10 ms, wcet
+# 2 ms, deadline 5 ms). Job 1 needs 2500 us, more than C.
+# Job 1 runs from 8000 us (slice capped at the next TT start, 2000 us) and
+# is preempted by the release at 10000 us just as its budget is used up.
+# Still runnable, it goes through enqueue and is throttled there
+# (BUDGET_EXCEED). This throttle does not need TIMPANI_SCX_ENQ_LAST: the TT
+# task is on the CPU, so the CBS task is not the last runnable one.
+# Its window ends at 21000 us, during the TT run 20000-21500 us. The
+# backup replenisher checks the server at the window end: the header
+# sends no kick while a TT task is active, and user space sees a held-back
+# kick and retries 1 ms later. The promotion comes at the first dispatch
+# after the TT task sleeps, 500 us after the window end, and the new window
+# starts at 21500 us. The retry at 22000 us finds the server promoted.
+# Job 1 runs its last 500 us and is done at 22000 us, before its deadline
+# 23000 us. The check times are those the replenisher code schedules; the
+# model takes them, and the promote time, as inputs.
+contract task=demo budget_us=2000 period_us=13000 deadline_us=15000 mit_us=20000
+tt task=brake period_us=10000 wcet_us=2000 deadline_us=5000
+0 tt_release
+0 tt_run_start
+2000 tt_sleep
+8000 post
+8000 activate
+8000 enqueue
+8000 run_start
+10000 tt_release
+10000 run_end
+10000 enqueue
+10000 tt_run_start
+12000 tt_sleep
+20000 tt_release
+20000 tt_run_start
+21000 replenish_check
+21500 tt_sleep
+21500 promote
+21500 run_start
+22000 replenish_check
+22000 done
+22000 run_end
+22000 sleep

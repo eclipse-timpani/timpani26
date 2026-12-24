@@ -1,0 +1,28 @@
+# MODEL scenario: a TT run past its slot end makes a CBS Job miss.
+# Same contracts as tt_preempts_job. Job 1 starts at 9000 us and is
+# preempted by the release at 10000 us with 1000 us of budget left. The
+# TT run lasts until 14500 us: past its slot end 12000 us (nothing in the
+# code checks or enforces the slot end; the design plans it for P2) and
+# before its own deadline 15000 us (no TT miss). Job 1's deadline 14000 us
+# passes while the CBS task waits for the TT task (not throttled): a miss.
+# Job 1 resumes at 14500 us and is done late at 15500 us. The design keeps
+# this miss as a fact and does not blame the CBS task (DDR-008 D-23, P2);
+# its admission guarantee assumes TT stays in its declared range.
+contract task=demo budget_us=2000 period_us=20000 deadline_us=5000
+tt task=brake period_us=10000 wcet_us=2000 deadline_us=5000
+0 tt_release
+0 tt_run_start
+2000 tt_sleep
+9000 post
+9000 activate
+9000 enqueue
+9000 run_start
+10000 tt_release
+10000 run_end
+10000 enqueue
+10000 tt_run_start
+14500 tt_sleep
+14500 run_start
+15500 done
+15500 run_end
+15500 sleep

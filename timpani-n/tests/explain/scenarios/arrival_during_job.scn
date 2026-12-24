@@ -1,0 +1,65 @@
+# MODEL scenario: Events that arrive before the worker sleeps (REQ-008 R2
+# and R3; DDR-008 D-04 (P-a), boundary condition: the next Job starts
+# without a kernel activation).
+# Contract: C = 2 ms, T = 20 ms, D = MIT = 20 ms (D <= MIT holds; D is
+# raised from the usual 5 ms so that the arrivals can keep the MIT while the
+# worker is still on the CPU).
+#
+# Part 1, an Event arrives while a Job is being processed.
+# Event 1 arrives at 0 and wakes the worker; the window is [0, 20000). The
+# worker first runs at 18500 us (the wait stands for load the model does not
+# have, for example TT slots or other servers). Event 2 arrives at 20000 us,
+# exactly one MIT later, while Job 1 still runs: it stays queued. With
+# D <= MIT and the MIT kept, Event 2 arrives at or after Job 1's deadline,
+# so Job 1 misses unless it is done exactly at its deadline (REQ-008 §2.4:
+# R2 indicates an MIT violation or an overrun of the preceding Job). Here
+# the tool marks the miss at 20000 us, and done at 20300 us is late.
+# At that done the worker's wait call returns at once with Event 2: Job 2
+# starts without an activation, in the same execution interval, on the
+# 200 us left of a window that has already ended (an active server is not
+# refilled, rule 4). The slice ends at 20500 us with the budget used up; the
+# still runnable task is throttled (BUDGET_EXCEED; alone on its CPU this
+# needs TIMPANI_SCX_ENQ_LAST=1). The window has ended, so the promotion
+# refills at once (the promote time is an input; 500 us after the window
+# end). Job 2 runs 1600 us more and is done at 22100 us, well before its
+# deadline 40000 us.
+#
+# Part 2, the boundary of P-a itself: no Job misses.
+# Event 3 arrives at 60000 us; the activation refills, window
+# [60000, 80000). The worker first runs at 78300 us (load not modelled) and
+# Job 3 is done at 80000 us, exactly at its deadline (no miss). Event 4
+# arrives at 80000 us, exactly one MIT later, after that done but before
+# the worker sleeps: its wait call finds Event 4 and Job 4 starts at the
+# post, without an activation, on the 300 us left of the window. The slice
+# ends at 80300 us with the budget used up: throttled (BUDGET_EXCEED) and
+# promoted at once, 300 us after the window end. Job 4 is done at 81300 us,
+# on time. Every arrival kept the MIT and every Job met its deadline, yet
+# BUDGET_EXCEED was emitted: DDR-008 D-04 recommends a margin between D and
+# the MIT for this reason.
+contract task=demo budget_us=2000 period_us=20000 deadline_us=20000
+0 post
+0 activate
+0 enqueue
+18500 run_start
+20000 post
+20300 done
+20500 run_end
+20500 enqueue
+20500 promote
+20500 run_start
+22100 done
+22100 run_end
+22100 sleep
+60000 post
+60000 activate
+60000 enqueue
+78300 run_start
+80000 done
+80000 post
+80300 run_end
+80300 enqueue
+80300 promote
+80300 run_start
+81300 done
+81300 run_end
+81300 sleep

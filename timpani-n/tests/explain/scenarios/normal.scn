@@ -1,0 +1,25 @@
+# MODEL scenario: one Job per period, inside budget and deadline.
+# Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T).
+# Each Event wakes the sleeping worker (post, then activate). The Job
+# starts at the first run after the activation and ends at done; the worker
+# then stops and sleeps in its wait call. Job 1 runs 1500 us in one piece.
+# Job 2 is preempted once and runs 700 + 800 us. Each activation is at or
+# after the window end, so the budget is refilled.
+contract task=demo budget_us=2000 period_us=20000 deadline_us=5000
+0 post
+0 activate
+0 enqueue
+100 run_start
+1600 done
+1600 run_end
+1600 sleep
+20000 post
+20000 activate
+20000 enqueue
+20100 run_start
+20800 run_end
+20800 enqueue
+21000 run_start
+21800 done
+21800 run_end
+21800 sleep

@@ -1,0 +1,32 @@
+# MODEL scenario: job_fsm.h rule 4 with TT as the reason the server waits.
+# TT task: period 10 ms, wcet 4 ms, deadline 5 ms. CBS contract: C = 1.5 ms,
+# T = 4 ms (chosen so that the window ends inside the TT run), D = 6 ms,
+# MIT = 10 ms. Design admission term: B_tt(6000) = 4000, and
+# 1500 + 4000 + 100 <= 6000; utilization 0.375 + 0.4 + 0.02 <= 0.80.
+# Job 1 runs 9000-10000 us (slice capped at the next TT start) and is
+# preempted by the release at 10000 us with 500 us of budget left. Its
+# window ends at 13000 us while it waits for the TT task. Rule 4: an
+# active server that is not throttled is not refilled when its window end
+# passes. The backup replenisher's check at the window end sends no kick
+# and is not a held-back kick (the server is not throttled). The task
+# resumes at 14000 us on the 500 us left, its window end already in the
+# past, and Job 1 is done at 14500 us, before its deadline 15000 us.
+contract task=demo budget_us=1500 period_us=4000 deadline_us=6000 mit_us=10000
+tt task=brake period_us=10000 wcet_us=4000 deadline_us=5000
+0 tt_release
+0 tt_run_start
+4000 tt_sleep
+9000 post
+9000 activate
+9000 enqueue
+9000 run_start
+10000 tt_release
+10000 run_end
+10000 enqueue
+10000 tt_run_start
+13000 replenish_check
+14000 tt_sleep
+14000 run_start
+14500 done
+14500 run_end
+14500 sleep
