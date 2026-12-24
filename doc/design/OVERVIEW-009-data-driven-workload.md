@@ -9,8 +9,8 @@ SPDX-License-Identifier: MIT
 |:--|:--|
 | Purpose | Explain at a glance what problem Data-Driven Workload solves, how it works, and what Phase 0 supports |
 | Audience | Architecture, scheduler, application, and verification personnel |
-| Baseline | The `REQ`/`SRS`/`DDR`/`HLD`/`LLD-009` Phase 0 design and the related 008·011 documents, updated on 2026-12-09 to use a 009-specific shared-memory object |
-| Status | **Phase 0 Design Direction Retained** — the execution-layer and DAG principles continue to use the existing approval baseline. However, `OI-DD-02` changed from extending the 011 shared-memory object to using a 009-specific SHM, so that SHM design requires separate approval before implementation |
+| Baseline | The `REQ`/`SRS`/`DDR`/`HLD`/`LLD-009` Phase 0 design and related 008·011 documents, updated for the independent 009 shared-memory contract |
+| Status | **Phase 0 Design Review Candidate**. `OI-DD-02` and dependent 2026-12-21 decisions remain approval-pending in §7 and [SRS-009](SRS-009-data-driven-workload.md) §6; implementation and target evidence remain incomplete |
 
 > **One-Sentence Summary:** Once all required predecessor work completes, a successor Task becomes an **execution candidate**, while the Task's original **L1(TT) or L2(CBS) scheduler rules** determine actual CPU execution. `Data-Ready` coordinates data dependencies and execution ordering; it is not a payload transport or payload byte-integrity guarantee.
 
@@ -66,7 +66,7 @@ Rather than rebuilding TIMPANI (`001`, `004`, `007`, `008`, `011`) from scratch,
 | **2** | **Conflict / Override** | Critical / High | Runtime updates & state-storage location (`011`·`009`) | Rejects Pipeline-bearing runtime updates in Phase 0 and manages Pipeline state in a 009-specific SHM instead of appending it to 011 SHM |
 | **3** | **Conflict / Override** | High / High | L1 slot ordering & `DATA_FLOW` model (`004`, `007`) | Replaces pure Deadline-Monotonic (DM) order on L1→L1 edges with per-occurrence DAG predecessor-after placement; fixes `DATA_FLOW` as unused/rejected in Phase 0 |
 | **4** | **Conflict / Override** | High / Medium–High | L1 waiting, wakeups & permissions (`libttsched`, `Timer Master`) | An L1 successor still waits for its TT slot even when `Data-Ready` is present. A Producer that forwards completion needs 009-SHM write permission; only a terminal Consumer that never signals a successor may remain read-only |
-| **5** | **Supplement / Extension** | High / Medium | Shared memory & application API | Stores 008 Event state in `/timpani_evt`, 011 TT state in `/timpani_ttsched`, and 009 Pipeline readiness in a separate `/timpani_data` (working name), leaving the 011 API and layout unchanged |
+| **5** | **Supplement / Extension** | High / Medium | Shared memory & application API | Stores 008 Event state in `/timpani_evt`, 011 TT state in `/timpani_ttsched`, and 009 Pipeline readiness in the fixed `/timpani_data` object, leaving the 011 API and layout unchanged |
 | **6** | **Supplement / Extension** | Medium / Low–Medium | Offline planning (`Timpani-O`) | Adds DAG validation with failure rollback, separates common dependency metadata from TT/CBS configs, and computes positive hyperperiods for CBS-only chains |
 | **7** | **Supplement / Extension** | Medium / Low | Kernel scheduler (`scx_timpani`) & `008` Event boundary | Reuses kernel BPF TT/CBS paths with zero code changes; keeps `008` Event queues and `009` Data-Ready mutually exclusive per L2 Task in Phase 0 |
 
@@ -95,7 +95,7 @@ Keeping these prior rules unchanged would make mixed pipelines impossible or int
 These areas keep existing contracts intact and either extend them additively or reuse them directly.
 
 5. **[Rank 5] 009-Specific Data-Driven SHM and Pipeline APIs**
-   - **Existing → 009 Supplement:** The three state domains are kept separate: 008 Event state in `/timpani_evt`, 011 TT-slot state in `/timpani_ttsched`, and 009 predecessor completion and execution-sequence state in `/timpani_data` (working name). A 009 client validates the 011 and 009 mappings independently and proceeds only when both point to the same schedule generation.
+   - **Existing → 009 Supplement:** The three state domains are kept separate: 008 Event state in `/timpani_evt`, 011 TT-slot state in `/timpani_ttsched`, and 009 predecessor completion and execution-sequence state in fixed `/timpani_data`. A 009 client validates the 011 and 009 mappings independently and proceeds only when both point to the same schedule generation.
    - **Why 009 supplements it:** 009 can add the readiness state it needs without changing the 008 and 011 ABIs or application APIs. A fault in `/timpani_data` also has a narrower failure boundary, so ordinary TT work can remain on the existing 011 path.
 
 6. **[Rank 6] DAG Validation, Separated Common Metadata & CBS-Only Hyperperiod in `Timpani-O`**
@@ -214,6 +214,7 @@ Execution proceeds in four steps:
 - **Cycle Identity:** Each Source activation issues and consumes a unique cycle token (`job_token`) once, and `ALL` combines only completions from the same cycle. Duplicate, stale, and future signals are rejected without changing state.
 - **Separate control signals from data completion:** A Task woken by table publication, daemon shutdown, or generation change is not mistaken for a Task whose data is ready.
 - **Separate state ownership:** 008 Event, 011 TT, and 009 Data-Ready state stay in different SHM objects. A 009 fault or generation mismatch must not disturb ordinary 011 TT execution.
+- **Pair-atomic publication failure:** A Pipeline member is never client-visible before final role activation. If publication fails before the final marker, the Pipeline stays inactive, no earlier Pipeline pair is restored, and no Pipeline member executes through an 011-only path. Ordinary `kNone` TT retains its independent 011 path.
 - **Keep the real-time path simple:** Completion signaling and waiting use no dynamic allocation, blocking lock, gRPC/IPC, or file-system call.
 - **Preserve existing execution:** 009 adds only a readiness condition. Existing non-DAG TT/CBS behavior and ordinary 011 TT table updates keep their original paths.
 
@@ -238,13 +239,17 @@ Using the 4-Task sensor-fusion chain (`Camera + Lidar → Sensor Fusion → Coll
 
 *(Host unit tests and Linux `sched_ext` target tests are reported separately.)*
 
-### Design Approval Status (as of 2026-12-09)
+### Design Approval Status (as of 2026-12-21)
 
 | Decision Area | Status | Summary Direction |
 |:--|:--|:--|
-| **Declaration Interface (`OI-DD-01`)** | **Phase 0 Design Approved** | Preserves existing `008` field allocations while adding per-task execution-layer override and same-workload DAG predecessor declarations |
-| **Shared Memory & API (`OI-DD-02`)** | **Separate Reapproval Required** | Keeps 011 unchanged and uses a 009-specific `/timpani_data` (working name). A 009 Task runs only when both SHM objects refer to the same schedule generation. Sources and intermediate Producers may write completion; a terminal Consumer may remain read-only. PR #87's `DeadlineMonitor` is limited to 008 Event Jobs and does not monitor 009 chains |
-| **TT/CBS Execution Connection (`OI-DD-03`)** | **Phase 0 Design Approved** | Integrates with the `011` resident timer path for L1 slot gating and reuses BPF CBS gating for L2 while keeping `008` Event queues separate per Task in Phase 0 |
+| **Declaration Interface (`OI-DD-01`)** | **Approved (2026-12-02)** | Preserves existing `008` field allocations while adding per-task execution-layer override and same-workload DAG predecessor declarations |
+| **Shared Memory & API (`OI-DD-02`)** | **Approval pending** | Keeps 011 unchanged and proposes the independent `/timpani_data` ABI/permission/identity baseline. Approval requires an approver/date/scope/decision link; exact details are normative in SRS/LLD only after that record |
+| **TT/CBS Execution Connection (`OI-DD-03`)** | **Approved (2026-12-02)** | Integrates with the `011` resident timer path for L1 slot gating and reuses BPF CBS gating for L2 while keeping `008` Event queues separate per Task in Phase 0 |
+| **Pair-atomic Publication Failure** | **Proposed; approval pending** | Before the final marker, no Pipeline member executes through an 011-only path; the Pipeline remains inactive and is not restored. Ordinary 011 `kNone` TT retains its independent path |
+| **Public API Scope** | **Proposed; approval pending** | Four normative core operations plus the existing `ttsched_wait_data_until()`/`ttsched_data_metadata()` support exports; helper/owner functions are not new public APIs |
+| **Verification Method** | **Proposed; approval pending** | Tier 1-4 all require `PASSED`; risk acceptance records residual risk but does not complete Phase 0 or turn skipped/unverified work into a pass |
+| **Latency and Phase Boundary** | **Proposed; approval pending** | 5/10 µs are observational design targets, not standalone pass criteria; mixed-DAG E2E/update remain Phase 1 and `SKIP`/`DATA_TIMEOUT`/recovery remain Phase 2 |
 | **Follow-On Extensions (`OI-DD-04`–`08`)** | **Open (Phase 1/2)** | `Activation Window`, quantitative `E2E`, Pipeline runtime updates, `008` Event/Job integration, `SKIP`/`DATA_TIMEOUT`/recovery |
 
 ---

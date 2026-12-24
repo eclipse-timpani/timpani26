@@ -6,23 +6,22 @@ SPDX-License-Identifier: MIT
 # LLD-009: Data-Driven Workload — Phase 0 Low-Level Design
 
 **Date:** 2026-10-27
-**Last Updated:** 2026-12-09 (009 independent-SHM rebaseline)
-**Status:** Phase 0 Design Approved (2026-12-02) — Project Leader approved
-`OI-DD-01`/`03`, the 008 field-allocation baseline, and Phase 0 scope; implementation and
-target verification are not yet complete. The independent 009 SHM decision supersedes the prior 011 extension design and requires separate Project Leader approval before implementation.
+**Last Updated:** 2026-12-21 (proposed ABI v1 layout and contract consolidation)
+**Status:** Phase 0 Low-Level Design Review Candidate; `OI-DD-02` and dependent 2026-12-21 decisions remain approval-pending in [SRS-009](SRS-009-data-driven-workload.md) §6.
+Implementation and target verification are not yet complete.
 **Parent Baseline:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §6, §7.1, §8.2, [SRS-009](SRS-009-data-driven-workload.md), [HLD-009](HLD-009-data-driven-workload.md)
 **Design Decisions:** [DDR-009](DDR-009-data-driven-workload.md) `D-DD-P0-01`..`05`, [DDR-011](DDR-011-runtime-table-update.md) `D-P0-05`, `D-P0-06`
 
 ---
 
-## 1. Design Boundary, Pre-Approval Scope, and Existing Integration Points
+## 1. Design Boundary, Approval Scope, and Existing Integration Points
 
 This document details only the common DAG data structures, ready/dispatch separation, TT/CBS execution adapters, prechecks, and test integration points for Phase 0. Phase 1 Window/mixed-`E2E` support and the Phase 2 `SKIP`/recovery state machine are excluded.
 
 | Existing Integration Point | Phase 0 Detailed Design Intent | Approval / Compatibility Constraint |
 |:---|:---|:---|
-| `timpani-o/proto/*.proto` | An `optional` Task class override (`protoc >= 3.15`), structured `TaskReference` (`task_id` ↔ `TaskInfo.name`), and common DAG metadata for workload/task hash pairs (`ExecutionModel.DATA_FLOW = 2` is not used) | **`OI-DD-01` approved (2026-12-02; 008 `11/12/13` aligned)** |
-| `sample-apps/src/libttsched.h/c` | Preserve the 011 1296 B ABI/API; add independent 009 `/timpani_data` mapping/TLS, exact-size ABI, 011/009 pair-generation validation, Source CAS, late attach, read-only `wait_data`, `pipeline_commit_alive`, and VFS-free RT checks | **`OI-DD-02` requires separate reapproval; replaces the 2026-12-02 011 extension approval** |
+| `timpani-o/proto/*.proto` | An `optional` Task class override (`protoc >= 3.15`), structured `TaskReference` (`task_id` ↔ `TaskInfo.name`), and common DAG metadata for workload/task hash pairs (`ExecutionModel.DATA_FLOW = 2` is not used) | `OI-DD-01`; preserve field positions 11/12/13 |
+| `sample-apps/src/libttsched.h/c` | Preserve the 011 1296 B ABI/API; add independent 009 `/timpani_data` mapping/TLS, exact-size ABI, 011/009 pair-generation validation, Source CAS, late attach, read-only `wait_data`, `pipeline_commit_alive`, and VFS-free RT checks | `OI-DD-02`; independent object/namespace, 011 1296 B ABI unchanged |
 | `timpani-o/src/schedinfo_service.{h,cpp}` | Explicit-over-inherit resolution of `TaskInfo.temporal_class` in `ConvertToClassifiedTasks()`, safe rollback when `RegenerateAllSchedules()` fails, and Phase 0 rejection in `DDR-011` `phase0_runtime.cpp` whenever either the active or candidate table contains a Pipeline or L2 override (including active Pipeline removal/ordinary-TT replacement) | Preserve the existing API |
 | `timpani-o/src/global_scheduler.*` | DAG validation, the CBS-only `hyperperiod_us > 0` guarantee, L1→L1 ordering in `place_tt_slots()` through `(topo_rank, deadline_us, ...)` + `min_start`, and separate graph metadata generation | Preserve the existing API |
 | `timpani-n/src/main.cpp` | Local validation and registration of TT/CBS entries with common graph metadata, rejection of `ExecutionModel.DATA_FLOW` (`EINVAL`), routing Pipeline metadata into `phase0::NPrepared` / `TimerMaster::enable_phase0()`, and Phase 0 rejection of runtime updates whenever either the active or candidate table contains a Pipeline (including removal or ordinary-TT replacement) | No per-layer feasibility recalculation |
@@ -37,12 +36,14 @@ Apply the same ownership principle used by 008 `/timpani_evt`: 009 Pipeline stat
 not appended to DDR-011 `/timpani_ttsched`. Timpani-N owns a separate POSIX SHM
 object. The 011 `struct timpani_ttsched_shm` size, field offsets,
 `version = 2U`, `tasks[]`/`releases[]`, and publication protocol remain unchanged.
-The working 009 object name `/timpani_data` and library namespace are fixed at
-implementation approval; both must remain independent of every other feature's
-name, magic, and version.
+The 009 object name `/timpani_data`, library namespace, ABI version, and object
+ownership are proposed by the `OI-DD-02` technical baseline and remain approval-pending.
+They must remain independent of every other feature's name, magic, and version. The
+object is a same-node, native-endian C shared-memory object; it is not a portable
+serialized wire format and is not transferred across architectures or nodes.
 
 ```c
-#define TIMPANI_DATA_NAME        "/timpani_data" /* working name */
+#define TIMPANI_DATA_NAME        "/timpani_data" /* OI-DD-02 proposed name */
 #define TIMPANI_DATA_MAGIC       0x44415441U      /* "DATA" */
 #define TIMPANI_DATA_ABI_VERSION 1U
 #define TIMPANI_MAX_TASKS        32U
@@ -107,13 +108,59 @@ struct timpani_data_shm {
 
 _Static_assert(__atomic_always_lock_free(sizeof(uint64_t), 0),
                "64-bit ready_state must be lock-free");
+_Static_assert(_Alignof(struct timpani_data_header) == 8,
+               "009 header must retain 8-byte alignment");
+_Static_assert(sizeof(struct timpani_data_header) == 64,
+               "009 header ABI size is 64 bytes");
+_Static_assert(_Alignof(struct timpani_pipeline_slot) == 8,
+               "009 slot must retain 8-byte alignment");
 _Static_assert(sizeof(struct timpani_pipeline_slot) == 72,
-               "keep Pipeline slot size stable");
+               "009 slot ABI size is 72 bytes");
+_Static_assert(offsetof(struct timpani_pipeline_slot, ready_state) == 16,
+               "ready_state offset is part of ABI v1");
+_Static_assert(offsetof(struct timpani_pipeline_slot, dispatch_counter) == 28,
+               "dispatch_counter is a 4-byte aligned futex word");
+_Static_assert(offsetof(struct timpani_pipeline_slot, out_edges) == 40,
+               "out_edges offset is part of ABI v1");
+_Static_assert(sizeof(struct timpani_data_shm) == 2368,
+               "009 total ABI size is 2368 bytes");
 _Static_assert(sizeof(struct timpani_data_shm) ==
                    sizeof(struct timpani_data_header) +
                        TIMPANI_MAX_TASKS * sizeof(struct timpani_pipeline_slot),
                "009 ABI size must be self-consistent");
 ```
+
+### Proposed ABI v1 Layout
+
+`TIMPANI_DATA_ABI_VERSION = 1` uses the target's native-endian, naturally aligned C
+representation without `packed` attributes. Phase 0 writer and reader execute on the
+same node; this object is not a wire format. Any field insertion, removal, reorder,
+size, offset, alignment, enum-storage, futex-word, or total-size change requires a new
+ABI version and a corresponding approval record.
+
+| Structure / Field Group | Offset | Size | Alignment / Atomic Role |
+|:---|---:|---:|:---|
+| `timpani_data_header` | 0 | 64 B | 8 B |
+| `magic`, `abi_version`, `reserved0`, `abi_size`, `publication_guard` | 0 | 16 B | 4/2 B fields; `publication_guard` is atomic writer state |
+| `instance_id` | 16 | 8 B | 8 B, atomic load with stable-publication validation |
+| `publication_generation` | 24 | 8 B | 8 B, even/odd publication state |
+| `schedule_generation` | 32 | 8 B | 8 B, binding to stable 011 generation |
+| `origin_epoch_ns`, `hyperperiod_us` | 40 | 16 B | 8 B; diagnostics/Phase 1 metadata, not token source |
+| `n_pipeline_tasks`, `max_pipeline_tasks` | 56 | 8 B | 4 B capacity fields |
+| `pipeline[32]` | 64 | 2304 B | 8 B, 32 fixed-capacity 72 B slots |
+| `timpani_pipeline_slot` | `64 + 72 * i` | 72 B | 8 B |
+| `workload_id_hash`, `task_id_hash`, `ready_state` | 0 / 8 / 16 | 24 B | 8 B; `ready_state` is lock-free 64-bit CAS state |
+| `required_mask`, `dispatch_counter` | 24 / 28 | 8 B | 4 B; `dispatch_counter` is the sole futex word |
+| `num_out_edges`, `trigger_mode`, `execution_model`, `reserved` | 32 / 34 / 36 / 38 | 8 B | 2 B; model value is stored in a fixed `uint16_t` ABI field |
+| `out_edges[8]` | 40 | 32 B | 2 B members, each edge is 4 B |
+| `timpani_data_shm` | 0 | **2368 B** | 8 B; advertised `abi_size` must match exactly |
+
+A reader accepts ABI v1 only when `magic`, `abi_version`, and exact `abi_size` all
+match. `publication_generation` and `schedule_generation` are data-state validation,
+not ABI compatibility selectors. Initialization writes `ready_state = 0`,
+`dispatch_counter = 0`, and zero reserved/capacity-inconsistent values only under a
+nonvalid/odd publication generation; valid even publication exposes the complete
+layout at once.
 
 ### 2.1 011 ABI Invariance and Three-Object Separation
 
@@ -156,10 +203,31 @@ requires:
    registration.
 
 Any mismatch is stale and 009 wait/signal/release performs no work. Because two
-POSIX SHM objects cannot be atomically replaced in one transaction, fix one
-publication order: **011 stable publish → 009 valid publish → Timpani-N Pipeline-role
-enable**. During the intermediate states, ordinary TT may run under 011, while
-Pipeline Task TT release and every 009 API dispatch are disabled.
+POSIX SHM objects cannot be atomically replaced in one transaction, use one
+publication order: **011 stable publish → client-invisible 009 candidate validation
+→ Timpani-N Pipeline-role enable → final client-visible 009 activation marker**.
+The 009 candidate starts with invalid/odd publication state. After all 011/009
+owner checks and role enable succeed, the owner writes valid `magic`, then
+RELEASE-stores the even `publication_generation` as the client-visible activation
+linearization point. During all earlier states, ordinary TT may run under 011,
+while Pipeline Task TT release and every 009 client operation remain disabled.
+
+The Phase 0 pair-publication contract defines the normal validation-failure rule for this sequence:
+
+1. Before publication, quiesce the existing Pipeline role. The candidate is not
+   client-visible while its role is disabled or its final marker is absent.
+2. A Pipeline member is a Task registered in 009 `pipeline[]` with role `kSource` or
+   `kSuccessor`; an ordinary 011 `kNone` TT entry is outside this failure guarantee.
+   If 009 creation, population, owner-side ABI/pair validation, or role enable fails
+   before the final marker, discard the candidate and keep the Pipeline inactive.
+   No Pipeline member executes through an 011-only path; ordinary `kNone` TT retains
+   its independent 011 behavior.
+3. An earlier Pipeline runtime pair is not restored as active. A retained planner model
+   is diagnostic/retry state only and shall not be described as the active pair.
+4. A retry starts as a new publication attempt and receives a new 009 `instance_id`;
+   it never adopts a failed candidate's identity or enable state.
+5. Process-crash recovery and owner reclamation remain Phase 2 and are not implied by
+   this normal validation-failure sequence.
 
 Phase 0 rejects Pipeline-bearing runtime table updates. Therefore no live 009
 object handover is implemented; only startup, restart, and stop retirement are in
@@ -193,11 +261,13 @@ writer in the same group remains a separate capability/mediator concern.
   `magic/version/abi_size/instance_id` fails immediately with `ENOTSUP`,
   `EINVAL`, or `ESTALE` as appropriate.
 - A Task that can publish fan-out (Source or intermediate Producer) attaches to `/timpani_data` with `O_RDWR` and gains no write capability on `/timpani_evt` or `/timpani_ttsched`. A terminal Sink/Consumer may attach `O_RDONLY`; an intermediate Successor must use its writer mapping for `signal_ready()`.
-- The four Pipeline APIs preserve the L2 Source release, destructive claim,
-  signal, and Successor wait contract, while every RT revalidation checks the
-  011/009 generation pair. Object permission errors use `EACCES`, skew uses
-  `ENOTSUP`, stale/retired uses `ESTALE`, and ordinary inactive/unreceived state
-  uses `EAGAIN` or an explicitly approved existing errno.
+- The four core Pipeline operations preserve the L2 Source release, destructive
+  claim, signal, and Successor wait contract. The two existing sample/verification
+  exports, `ttsched_wait_data_until()` and `ttsched_data_metadata()`, remain public
+  but are not additional core operations. Every RT revalidation checks the 011/009
+  generation pair and the final activation marker. Object permission errors use
+  `EACCES`, skew uses `ENOTSUP`, stale/retired uses `ESTALE`, and ordinary
+  inactive/unreceived state uses `EAGAIN` or the operation-specific errno below.
 - Active-generation late attach is rejected with `ENOTSUP` in Phase 0. Only a
   client attached before first publication joins at cursor zero; multi-hop chain
   resynchronization remains unsupported.
@@ -207,6 +277,34 @@ writer in the same group remains a separate capability/mediator concern.
 - The existing TT `unmap_shm()` and the 009-specific unmap use each object's stored
   `map_size`. The 011 784/1296-byte compatibility tiers belong to the 011
   implementation and are never reinterpreted as a 009 layout.
+
+#### Public 009 Client Surface and Internal Owner Contracts
+
+The Phase 0 surface has four normative core client operations and two already-public
+sample/verification support exports. Pair validation, publication guarding, TT/CBS
+dispatch adaptation, and retirement remain owner/internal contracts and SHALL NOT be
+exposed merely because this LLD gives them helper names. The normative error and
+state-transition summary is owned by SRS-009 §3.2; the pseudocode in §3.2 below is
+implementation-detail elaboration of that contract.
+
+| Public Entry | Category | SRS Contract | LLD Elaboration | Public-API Rule |
+|:---|:---|:---|:---|:---|
+| `ttsched_release_source()` | Core operation | `REQ-DD-P0-F-004` | §3.2.3 Source Release and Destructive Claim | Existing 009 API; L2 Source only |
+| `ttsched_current_job_token()` | Core operation | `REQ-DD-P0-F-004`, `REQ-DD-P0-F-005` | §3.2.3 | Existing 009 API; destructive Source claim |
+| `ttsched_signal_ready()` | Core operation | `REQ-DD-P0-F-005` | §3.2.4 | Existing 009 API; no new helper export |
+| `ttsched_wait_data()` | Core operation | `REQ-DD-P0-F-006` | §3.2.5 | Existing 009 API; read-only wait/consume path |
+| `ttsched_wait_data_until()` | Preserved support export | `REQ-DD-P0-F-006` | §3.2.5 bounded wait variant | Existing sample-runner export; same consume barrier, deadline `EAGAIN` |
+| `ttsched_data_metadata()` | Preserved support export | `REQ-DD-P0-F-006` | §3.1/§3.2 pair/lifetime checks | Existing sample/verification export; no active metadata before final marker |
+
+| Internal / Owner Contract | Primary Owner | LLD Location |
+|:---|:---|:---|
+| stable 011/009 pair validation and liveness | `libttsched` / Timpani-N | §3.2.2, §4.3.1 |
+| `publication_guard`, commit entry/exit, writer drain | Timpani-N and 009 writer | §3.2.6, §4.2 |
+| L1/L2 dispatch adaptation | Timer Master / CBS owner | §4.3 |
+| publication, invalidation, retirement, unlink | Timpani-N | §2.3, §4.2 |
+
+Adding a public function or exposing one of the internal helpers requires a separate
+`CON-DD-05` decision; it is not implicit in this LLD.
 
 ### 3.2 Stable-Pair Checks and Pipeline API Algorithms
 
@@ -247,20 +345,32 @@ static inline int read_stable_tt_data_pair(
         return stale_errno(ESTALE);
 
     const volatile struct timpani_data_header* h = &data->header;
-    uint32_t data_guard = load_acquire(&h->publication_guard);
-    if ((data_guard & TIMPANI_PUB_WRITER_PENDING) != 0U)
-        return stale_errno(ESTALE);
-    if (load_acquire(&h->magic) != TIMPANI_DATA_MAGIC ||
-        load_acquire(&h->abi_version) != TIMPANI_DATA_ABI_VERSION ||
-        load_acquire(&h->abi_size) != sizeof(*data))
-        return stale_errno(ENOTSUP);
+    if (load_acquire(&h->magic) != TIMPANI_DATA_MAGIC)
+        return stale_errno(!g_data_instance_bound &&
+                                   g_data_attached_before_publish
+                               ? EAGAIN
+                               : ESTALE);
 
     uint64_t data_gen = load_acquire(&h->publication_generation);
-    uint64_t inst     = load_acquire(&h->instance_id);
-    uint64_t binding  = load_acquire(&h->schedule_generation);
-    if (inst == 0ULL || data_gen == 0ULL || (data_gen & 1ULL) != 0ULL ||
-        binding != tt_gen ||
-        (g_data_instance_id != 0ULL && inst != g_data_instance_id))
+    if (data_gen == 0ULL)
+        return stale_errno(g_data_attached_before_publish ? EAGAIN : ESTALE);
+    if ((data_gen & 1ULL) != 0ULL)
+        return stale_errno(EAGAIN); /* final even marker not yet published */
+
+    if (load_acquire(&h->abi_version) != TIMPANI_DATA_ABI_VERSION)
+        return stale_errno(ENOTSUP);
+    if (load_acquire(&h->abi_size) != sizeof(*data))
+        return stale_errno(EINVAL);
+    uint32_t data_guard = load_acquire(&h->publication_guard);
+    if ((data_guard & TIMPANI_PUB_WRITER_PENDING) != 0U)
+        return stale_errno(EAGAIN); /* publication/commit in progress */
+
+    uint64_t inst    = load_acquire(&h->instance_id);
+    uint64_t binding = load_acquire(&h->schedule_generation);
+    if (inst == 0ULL || binding != tt_gen ||
+        (g_data_instance_id != 0ULL && inst != g_data_instance_id) ||
+        load_acquire(&h->magic) != TIMPANI_DATA_MAGIC ||
+        load_acquire(&h->publication_generation) != data_gen)
         return stale_errno(ESTALE);
 
     *out_tt_gen   = tt_gen;
@@ -270,47 +380,77 @@ static inline int read_stable_tt_data_pair(
 }
 ```
 
-The pair check uses no RT VFS. 011 skew follows 011 error policy; 009 skew follows
-009 error policy. On mismatch it changes no SHM, cursor, or output.
+The pair check uses no RT VFS. Invalid `magic` is classified before publication or
+ABI interpretation: an unbound prepublication client may retry with `EAGAIN`, while a
+client already bound to an instance treats invalid `magic` as retired `ESTALE`. Only a
+nonzero even `publication_generation` is acquired as the final marker, after which
+ABI version/size and writer-pending state may be evaluated. An odd marker is `EAGAIN`;
+a writer-pending state on an otherwise visible marker is also `EAGAIN`, not a job
+wake. The final magic/generation comparison rejects replacement before the caller
+uses the snapshot. Any rejection before mutation changes no SHM, cursor, or output.
 
 #### 3.2.3 Source Release and Destructive Claim
 
 ```c
 int ttsched_release_source(const char* task_name, uint32_t k)
 {
-    if (g_data_init_errno) return set_errno(g_data_init_errno);
-    if (ttsched_pair_guard_enter(g_tt_shm, g_data_shm) < 0) return -1;
+    struct ttsched_snapshot opening;
+    struct ttsched_snapshot closing;
+    struct data_target_binding provisional = {0};
+    uint64_t data_gen, inst, closing_data_gen, closing_inst;
+    uint32_t idx, closing_slot;
 
-    int32_t idx = find_task_slot_in_011(g_tt_shm, task_name);
-    if (idx < 0 || pipeline[idx].execution_model != TIMPANI_EXEC_CBS) {
-        pair_guard_exit(); errno = EINVAL; return -1;
+    if (data_guard_enter_named(task_name, &opening, &idx, &data_gen, &inst,
+                               &provisional) < 0)
+        return -1;
+    if (pipeline[idx].execution_model != TIMPANI_EXEC_CBS) {
+        data_guard_exit(g_data_shm); errno = EINVAL; return -1;
     }
+
     uint64_t old = load_acquire(&pipeline[idx].ready_state);
     for (;;) {
         if (source_state(old) != FREE || source_token(old) != previous_token(k)) {
-            pair_guard_exit(); errno = source_error(old, k); return -1;
+            data_guard_exit(g_data_shm); errno = source_error(old, k); return -1;
         }
         uint64_t next = source_word(k, PUBLISHED, HAS_TOKEN);
-        if (cas_acq_rel(&pipeline[idx].ready_state, &old, next)) {
-            pair_guard_exit(); return 0;
+        if (!cas_acq_rel(&pipeline[idx].ready_state, &old, next)) continue;
+
+        if (data_read_stable_pair_named(task_name, &closing, &closing_slot,
+                                        &closing_data_gen, &closing_inst, NULL) < 0 ||
+            closing.idx != opening.idx ||
+            closing.generation != opening.generation ||
+            closing_slot != idx || closing_data_gen != data_gen ||
+            closing_inst != inst ||
+            !ttsched_shm_read_validate(g_tt_shm, opening.generation)) {
+            data_guard_exit(g_data_shm); errno = ESTALE; return -1;
         }
+        data_commit_named_target(&provisional);
+        data_guard_exit(g_data_shm);
+        return 0;
     }
 }
 
 int ttsched_current_job_token(uint32_t* token)
 {
+    struct ttsched_snapshot snap;
+    uint64_t data_gen, inst;
+    uint32_t idx;
+
     if (g_data_writable == 0) return set_errno(EACCES);
-    if (ttsched_pair_guard_enter(g_tt_shm, g_data_shm) < 0) return -1;
-    uint64_t old = load_acquire(&pipeline[g_task_idx].ready_state);
+    if (data_guard_enter(&snap, &idx, &data_gen, &inst) < 0) return -1;
+    uint64_t old = load_acquire(&pipeline[idx].ready_state);
     if (source_state(old) != PUBLISHED) {
-        pair_guard_exit(); errno = EAGAIN; return -1;
+        data_guard_exit(g_data_shm); errno = EAGAIN; return -1;
     }
     uint64_t claimed = source_word(source_token(old), CLAIMED, HAS_TOKEN);
-    if (!cas_acq_rel(&pipeline[g_task_idx].ready_state, &old, claimed)) {
-        pair_guard_exit(); errno = EAGAIN; return -1;
+    if (!cas_acq_rel(&pipeline[idx].ready_state, &old, claimed)) {
+        data_guard_exit(g_data_shm); errno = EAGAIN; return -1;
     }
-    pair_guard_exit();
+    if (data_pair_alive(data_gen, inst, snap.generation) < 0) {
+        data_guard_exit(g_data_shm); return -1;
+    }
     *token = source_token(claimed);
+    data_guard_exit(g_data_shm);
     return 0;
 }
 ```
@@ -351,6 +491,9 @@ int ttsched_wait_data(uint32_t* token)
         cur = load_acquire(
             &g_data_shm->pipeline[g_task_idx].dispatch_counter);
         if (counter_ahead(cur, g_last_dispatch_counter)) {
+            if (data_pair_alive(data_gen, inst, tt_gen) < 0)
+                return -1;
+
             uint32_t gap = (uint32_t)(cur - g_last_dispatch_counter);
             if (gap > 1U) { errno = EOVERFLOW; return -1; }
 
@@ -359,6 +502,8 @@ int ttsched_wait_data(uint32_t* token)
                 if (read_matching_tt_release(g_tt_shm, g_task_idx, k) < 0)
                     return -1;
 
+            if (data_pair_alive(data_gen, inst, tt_gen) < 0)
+                return -1;
             *token = k;
             g_last_dispatch_counter = k + 1U;
             g_has_consumed_token = 1;
@@ -371,8 +516,17 @@ int ttsched_wait_data(uint32_t* token)
 ```
 
 Wait uses only the 009 counter, never the 011 `tasks[].counter`. It reads an L1
-deadline from 011 `releases[idx]` only after pair validation. Active-generation late
-attach is `ENOTSUP`; cursor/output overflow is `EOVERFLOW`; 009 skew is
+deadline from 011 `releases[idx]` only after pair validation. The futex helper waits
+with the exact observed `dispatch_counter` as the expected value. A compare-time
+change or `EAGAIN` is not a job wake: the loop revalidates the 011/009 pair and reads
+the counter again. `EINTR`, a spurious wake, or a control wake with an unchanged
+counter also repeats the pair/counter check. Immediately after observing an advance,
+the same `(011 generation, 009 publication generation, instance, task slot)` pair shall
+be revalidated before backlog (`EOVERFLOW`) or an L1 release check; the same pair is
+checked again immediately before TLS cursor/output mutation. A retirement control
+kick may advance the counter, but it is not a job token: the immediate revalidation
+returns `ESTALE` before an overflow or release result. Active-generation late attach is
+`ENOTSUP`; a genuine live-pair backlog overflow is `EOVERFLOW`; 009 skew is
 `ENOTSUP/EINVAL`; pair mismatch is `ESTALE`.
 
 #### 3.2.6 Commit Guard and Publication
@@ -382,8 +536,10 @@ attach is `ENOTSUP`; cursor/output overflow is `EOVERFLOW`; 009 skew is
 - Source fan-out, writer commits, and Timer Master's L1 009 dispatch call
   `pipeline_commit_alive()` inside the guard.
 - Wait uses a read-only seqlock and does not write the guard.
-- Publication is 011 stable → 009 valid → Pipeline role enable; 009 retirement is
-  009 magic invalidation → 009 counter kick/wake → `/timpani_data` unlink.
+- Publication is 011 stable → client-invisible 009 validation → Pipeline role enable
+  → final valid/even marker; 009 retirement is 009 magic invalidation → 009 counter
+  kick/wake → `/timpani_data` unlink. Every public 009 entry observes the marker as
+  its activation barrier.
 - The 009 owner never kicks 011 `tasks[].counter`.
 
 ---
@@ -467,26 +623,35 @@ Before applying a table, perform **(a) validation of the O→N wire input** and 
    For the first Phase 0 activation, the non-RT Timpani-N path uses one fixed order.
 
    1. Prevalidate O→N table/DAG metadata, 011 TT/CBS entries, and 009 Pipeline slots.
-   2. Create an inactive 009 candidate with `O_CREAT|O_EXCL` and populate its header
-      and slots.
-   3. Publish the 011 schedule through the unchanged DDR-011 path into a stable even
+   2. If an existing 009 object/role is present, disable/quiesce the Pipeline role,
+      drain or safely abandon active commits, and invalidate/unlink that object. Phase 0
+      does not promise restoration of the old executable pair after this point.
+   3. Create an inactive 009 candidate with `O_CREAT|O_EXCL`; set `magic=0` and an
+      odd `publication_generation`, then populate its header and slots.
+   4. Publish the 011 schedule through the unchanged DDR-011 path into a stable even
       generation. Do not change its ABI or `tasks[]`/`releases[]`.
-   4. Record the active 011 generation as the 009 `schedule_generation`, transition
-      the 009 publication generation to a valid even value, and validate 009 magic.
-   5. Enable the Pipeline role inside Timpani-N only after 011/009 pair validation.
+   5. Record that stable 011 generation in 009 `schedule_generation`, validate the
+      owner-side candidate against the 011 snapshot, and enable the internal Pipeline
+      role only after validation succeeds.
+   6. Set valid 009 `magic` while generation is still odd, then RELEASE-store the valid
+      even `publication_generation` as the final client-visible activation marker.
 
-   A failure in steps 2–5 may invalidate/unlink the 009 candidate and report failure
-   without changing ordinary 011 TT behavior. A Pipeline Task cannot execute until
-   pair validation succeeds. Because Phase 0 rejects live table replacement, the
-   011 runtime handover and a 009 live object handover are not combined.
+   A failure before step 6 invalidates/unlinks the 009 candidate, disables the role,
+   reports activation failure, and leaves the Pipeline inactive. Any earlier Pipeline
+   runtime pair is not restored; retained planner data is diagnostic/retry state only.
+   No Pipeline member executes through an 011-only path. Ordinary `kNone` TT entries
+   remain governed by their independent 011 path. A retry creates a new
+   candidate/`instance_id`. Because Phase 0 rejects live table replacement, the 011
+   runtime handover and a 009 live object handover are not combined.
 
 6. **009 publication guard and initialization**:
    The only publication guard is `data_header.publication_guard` in the 009 object.
    It serializes writer commits and 009 publication with the normal 5 ms/H-quarter
-   drain and 50 ms shutdown limit. A new object records `magic=0` and an odd
-   publication generation, fills the header/slots, then publishes the valid even
-   generation and magic with RELEASE stores. `schedule_generation` must equal the
-   stable 011 generation.
+   drain and 50 ms shutdown limit. Candidate initialization keeps `magic=0` and an
+   odd generation until population and owner validation finish. `magic=DATA` is
+   written while generation remains odd; the final even generation RELEASE store is
+   the client activation barrier. `schedule_generation` must equal the stable 011
+   generation.
 
    The 009 owner never writes 011 `tasks[]`, `releases[]`, Task counters,
    `magic/generation/version`. Existing Timer Master publishes 011 wake/release
@@ -525,9 +690,11 @@ Timer Master and the application adapter use two object pointers by role.
 RT admission starts with
 `read_stable_tt_data_pair(tt_shm, data_shm, expected)`. 011 must expose valid `TIMP`
 magic, version 2, and a nonzero even generation; 009 must expose valid DATA magic,
-ABI/instance, an even publication generation, and
-`data_header.schedule_generation == tt generation`. Any mismatch performs no
-dispatch, wake, or signal and fails with `ESTALE` or `ENOTSUP`.
+ABI/instance, the final even `publication_generation` marker, and
+`data_header.schedule_generation == tt generation`. The final marker is published
+only after Pipeline-role enable, so matching 011/009 content is insufficient before
+that barrier. Any mismatch performs no dispatch, wake, or signal and fails with
+`ESTALE`, `ENOTSUP`, or `EAGAIN` according to the failure phase.
 `tm_pipeline_commit_enter()` and `pipeline_commit_enter()` use only the 009
 `publication_guard`; each validates the pair before entering and calls `pair_alive()`
 after entering. Neither writes 011 state.
@@ -569,7 +736,11 @@ existing CBS CPU/budget/Gap gates.
 
 #### 4.3.5 Publication Transition and Failure
 
-- Pair enable/disable is controlled by Timpani-N's internal Pipeline-role state.
+- Pair enable/disable is controlled by Timpani-N's internal Pipeline-role state;
+  the client-visible proof of successful enable is the final valid/even 009 marker.
+- All 009 client operations fail closed before that marker. Before-final-marker
+  publication failure leaves the role disabled and the Pipeline inactive; Phase 0
+  does not restore an earlier executable pair.
 - A non-Pipeline 011 runtime table update keeps the existing 011 handover protocol.
 - Phase 0 rejects a runtime update if either table contains an active/candidate
   Pipeline.
@@ -629,9 +800,9 @@ existing CBS CPU/budget/Gap gates.
 
 ---
 
-## 6. Protobuf Interface Specification (`OI-DD-01`, Approved 2026-12-02)
+## 6. Protobuf Interface Specification (`OI-DD-01`)
 
-> **Approval Status (2026-12-02):** Project Leader approved `OI-DD-01`
+> **Approval Record:** See [SRS-009](SRS-009-data-driven-workload.md) §6. The approved `OI-DD-01`
 > (`min_inter_arrival_us = 11`, `optional TemporalClass temporal_class = 12`
 > explicit `0 = L1` / absent = inherit, `predecessors = 13`, and
 > `HierarchicalScheduleTable.pipeline_tasks = 6`, requiring **`protoc >= 3.15`**)
@@ -719,7 +890,8 @@ Unit tests SHALL verify that the DAG is processed without inferring an execution
 | N-internal builder bijection (fault injection) | Immediately before publication, accept a normal N-internal builder output for a Successor with two predecessors represented by bits `0` and `1` and `required_mask=0b11`. In separate fault-injection unit tests, inject an out-of-range `n_tasks`, `dst == src`, two incoming edges both on bit `0`, mask `0b111` without a third edge, an edge bit outside the mask, and upper-16-bit contamination (`0x10003`); verify rejection and immutability of the committed execution candidate/active SHM. |
 | SHM ABI and initialization | Preserve the 011 1296 B exact layout/version-2 contract and 784 B fallback for ordinary clients. Map 009 `/timpani_data` independently at exact own `abi_size` and manage independent 009 TLS/error/map-size/unmap. A missing/skewed 009 has no impact on ordinary 011 TT and returns `ENOTSUP/ESTALE/EINVAL`; invalid 011 yields zero TT/009 dispatch. Verify zero object-crossed double-unmap, fd leak, TLS reset, or ACL leak. |
 | Exact Task-name identity | Given distinct slots named `task` and `task2`, `find_task_slot("task")` selects only `task`, and `find_task_slot("task3")` returns `-1` rather than binding the `task`/`task2` prefix. If a previously bound slot is replaced by another valid name, the `atomic_name_equals()` recheck returns `EINVAL`. A slot with no NUL in 16 bytes, an empty name, or nonzero bytes after the terminating NUL is malformed and cannot match a valid expected name. |
-| VFS-free pair replacement/shutdown detection | Verify zero `shm_open/fstat/close` calls on the 009 RT path. An 011 generation vs `/timpani_data.schedule_generation` mismatch makes release/signal/wait/TT Source perform zero work and return `ESTALE`. 009 retirement kicks/unlinks only 009 dispatch counters; 011 `tasks[].counter` remains unchanged. Test the 009-only intermediate replacement, old wake, changed-011/waiting-009 state, 009 reattach, and ordinary 011 no-regression. |
+| VFS-free pair replacement/shutdown detection | Verify zero `shm_open/fstat/close` calls on the 009 RT path. Invalid magic on an already-bound instance classifies as `ESTALE` before pending/ABI checks; an unpublished first attach with no bound instance classifies as `EAGAIN`. Pause after dispatch-counter observation and before the immediate `wait_data()` pair check, and again before the final check: retirement returns the pair/lifetime errno before backlog/L1-release classification with zero cursor/output/job-token mutation. 009 retirement kicks/unlinks only 009 counters and leaves 011 `tasks[].counter` unchanged. |
+| Pair-atomic publication failure (`BM-DD-P0-08`) | Use a mixed table with ordinary 011 `kNone` TT entries and 009 Pipeline members. Fault-inject candidate creation/population, 011-stable owner validation, role-enable, and final-marker failures; call every 009 public entry from a preattached marker-hidden client. Pipeline members never execute through an 011-only path and the Pipeline remains inactive; ordinary `kNone` TT is observed separately on its independent 011 path. No earlier Pipeline pair is restored; retry creates a new instance. Record role/marker state, generation/instance, errno, ordinary-TT observation, and Pipeline execution count. |
 | Permissions and read-only seqlock | A Source or intermediate Producer with outgoing edges uses `/timpani_data` `O_RDWR`: `ttsched_current_job_token()` succeeds once for Source and `ttsched_signal_ready()` commits downstream bits for Producer roles. A terminal Sink without outgoing edges may use `O_RDONLY` only for `wait_data()` and receives `EACCES` on writer APIs. Ordinary TT uses `ttsched_wait_next_period()`. Verify an intermediate Successor can wait on its reader capability and then signal on its writer mapping/capability, while 008/011 permissions remain absent. A Sink `O_RDWR` `signal_ready()` is a validated no-op only after identity/token checks. |
 | Common `job_token` acquisition | Stamp/claim the 009 L1/L2 Source token stream, independent of 008 Event `(gen,seq)`, only after 011/009 pair validation. Publish the 011 L1 release through `ttsched_shm_publish_release(tt_shm, ...)`; mutate only `/timpani_data` `ready_state` for the 009 Source claim. Verify errno and zero mutation for duplicate/regression/in-flight/late-attach/wrap. |
 | Fan-out preflight | On a Source with multiple edges, contaminate `n_tasks` and corrupt a later edge (`dst_idx`, `bit_idx`, upper bits/membership of `required_mask`, `trigger_mode`, `execution_model`, duplicate destination, `num_out_edges` overflow, or L1 Successor `pending >= 1` → `EOVERFLOW`), then call `signal_ready`. Require `-1` with exact `errno` (`EINVAL`/`EOVERFLOW`/`ESTALE`/`EALREADY`) and 0 changes across the complete fan-out before the first CAS. For a valid fan-out, the first CBS wake occurs only after all CAS operations finish. On a Source crash failpoint after the first CAS, Phase 0 records the chain run as failed/partial-state observation (cooperative-only; recovery is Phase 2). |
@@ -741,7 +913,8 @@ The boundary matrix in SRS-009 §5.1 traces backward to the test rows above as f
 | **BM-DD-P0-03** | `Fan-out preflight`, `Concurrency and drain/Lost Wakeup` | failpoint, destination-specific mask/sequence, wake count, partial-state/disposition |
 | **BM-DD-P0-04** | `payload visibility/retention` | payload token/generation/pattern, producer reuse event, consumer completion |
 | **BM-DD-P0-05** | `Permissions and read-only seqlock` | UID/GID/ACL, allowlist membership, API `errno` |
-| **BM-DD-P0-06** | `VFS-free replacement/shutdown detection`, `Concurrency and drain/Lost Wakeup`, `Wake contract` | normal drain `WRITER_PENDING` wake completion, `g→g+2` `ESTALE`, pause/resume point, old/new instance, late CAS/wake, old API result |
+| **BM-DD-P0-06** | `VFS-free replacement/shutdown detection`, `Concurrency and drain/Lost Wakeup`, `Wake contract` | bound/unbound attach state, marker/ABI/pending errno order, counter-advance failpoint, immediate/final revalidation result, cursor/output/job-token mutation, old/new instance |
 | **BM-DD-P0-07** | `Fan-out preflight`, `Concurrency and drain/Lost Wakeup` | fan-out=8, concurrent writers, latency distribution, wake order/count, timeout/`EAGAIN` |
+| **BM-DD-P0-08** | `Pair-atomic publication failure` | candidate/active Pipeline pair, planner/model state, Pipeline-role state, marker visibility, ordinary-`kNone` 011 observation, Pipeline-member execution count, generation/instance, `errno`, retry disposition |
 
 Record hardware verification as not performed when target execution is not performed.

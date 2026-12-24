@@ -6,8 +6,9 @@ SPDX-License-Identifier: MIT
 # HLD-009: Data-Driven Workload — Phase 0 상위 레벨 아키텍처 설계
 
 **작성일:** 2026-10-27
-**최종 수정:** 2026-12-09 (009 별도-SHM 재기준)
-**상태:** Phase 0 설계 승인 (2026-12-02) — Project Leader가 `OI-DD-01`/`03`, 008 field-allocation 기준과 Phase 0 범위를 승인함; 독립 009 SHM 설계는 기존 011 extension 결정을 대체하므로 별도 PL 재승인이 필요하다.  현재 구현이 설계를 충족한다는 선언이 아니다.
+**최종 수정:** 2026-12-21 (failure flow 및 contract 정합)
+**상태:** Phase 0 상위 설계 검토 candidate; `OI-DD-02`와 2026-12-21 dependent decision은 [SRS-009](SRS-009-data-driven-workload.md) §6에서 승인 대기다.
+현재 구현이 설계를 충족한다는 선언은 아니다.
 **상위 기준:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §7.1, §8.2, [SRS-009](SRS-009-data-driven-workload.md)
 **결정/상세:** [DDR-009](DDR-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [DDR-011](DDR-011-runtime-table-update.md)
 
@@ -90,12 +91,46 @@ Timpani-N은 서로 다른 두 mapping을 사용한다.
 - 009 `/timpani_data`: 009 header + `pipeline[]`, independent ABI version/size,
   `instance_id`, `publication_generation`, binding `schedule_generation`을 가진다.
 
-publication은 **011 stable → 009 valid → Pipeline role enable** 순서다. 009 client의
-첫 RT call은 011 stable generation, 009 stable publication, 009
-`schedule_generation == 011 generation`, Task key, execution model을 함께 확인한다.
-불일치 시 009 wait/signal/release는 `ESTALE`이고 실행 `0`회다. 009 object가 없거나
-skew여도 ordinary non-Pipeline TT는 011 path를 유지한다. 011이 invalid이면 TT와
-009 Pipeline 모두 실행하지 않는다.
+publication은 **011 stable → client-invisible 009 candidate validation → Pipeline role
+enable → client-visible final 009 activation marker** 순서다. 모든 009 public entry의
+첫 RT call은 final marker, 011 stable generation, 009 stable publication,
+`schedule_generation == 011 generation`, Task key, execution model을 하나의 pair로
+확인한다. marker/mismatch 오류는 009 wait/signal/release를 실행 `0`으로 차단한다.
+009 missing/skew는 ordinary non-Pipeline TT에 영향 없고 011 invalid는 TT와 009 모두 차단한다.
+
+Pair-atomic failure boundary는 initial publication/restart에 적용한다. publication 전
+기존 Pipeline role을 quiesce한다. **Pipeline member**는 009 `pipeline[]`에
+`kSource`/`kSuccessor`로 등록된 Task이며 ordinary 011 `kNone` TT entry는 009 failure
+scope 밖이다. 009 생성, owner-side validation, role enable 또는 final marker publication이
+실패하면 Pipeline은 inactive이며 이전 Pipeline runtime pair를 restore하지 않는다.
+Pipeline member는 011-only path로 enable/execute하지 않고 ordinary `kNone` TT entry는
+독립 011 path를 유지한다. planner model 보존은 retry/진단 상태일 뿐이며 retry는 새
+009 instance다. `BM-DD-P0-08`을 참조한다.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant N as Timpani-N (비RT)
+    participant TSHM as 011 /timpani_ttsched
+    participant DSHM as 009 /timpani_data
+    participant R as Pipeline role state
+
+    N->>R: 기존 Pipeline role quiesce 및 disable
+    N->>DSHM: old object invalidate/unlink 후 magic=0·odd generation candidate 생성/채움
+    N->>TSHM: stable 011 generation으로 candidate 게시
+    N->>DSHM: ABI, generation binding, task graph 검증
+    alt owner-side validation과 role enable 성공
+        N->>R: 내부 Pipeline role enable
+        N->>DSHM: final valid/even activation marker RELEASE publish
+        DSHM-->>N: client-visible active pair
+    else final marker 전 실패
+        N->>DSHM: 실패 candidate invalidate/discard
+        N->>R: Pipeline role disabled 유지
+        Note over N,R: Pipeline inactive; 이전 Pipeline pair restore 없음
+        Note over N,TSHM: Pipeline member 011-only path 차단
+        Note over N,TSHM: ordinary kNone TT는 독립 011 path 유지
+    end
+```
 
 기존 `ttsched_init()`은 011 mapping contract를 유지하고, 009 API는 별도 mapping/TLS
 state를 lazy-open한다. 009 mapping은 exact own `abi_size`만 검증하며 011 784/1296 B
@@ -125,6 +160,16 @@ stateDiagram-v2
     DISPATCHING --> RUNNING: L1 TT slot / L2 ALL commit에서 D++ 후 wake
     RUNNING --> WAITING_DATA: token k 처리 후 같은 token 전달
 ```
+
+4개 mixed-mode 조합은 동일 009 ready state를 사용하며 기존 layer-specific dispatch
+adapter에서만 차이가 난다.
+
+| 의존성 | 009 Ready 조건 | Dispatch 허가 | 허가 없을 때 결과 |
+|:---|:---|:---|:---|
+| TT → TT | predecessor token이 `ALL` 도달 | valid 011/009 final marker **및** Successor 예정 TT readiness check | release/wake 없음; check 후 ready는 다음 허용 slot까지 pending |
+| TT → CBS | TT predecessor 완료 후 token `k`의 `ALL` commit | 009 dispatch wake 후 기존 CBS CPU/budget/Gap gate | runnable/throttled 또는 replenishment 대기; 009가 CBS를 우회하지 않음 |
+| CBS → TT | CBS predecessor 완료 후 `ALL` commit | Successor 예정 TT check + valid 011/009 final marker | check 경계 전후 TT release/wake 없음; late ready는 pending |
+| CBS → CBS | CBS predecessor가 `ALL` commit | Successor의 기존 CBS CPU/budget/Gap gate | 009 ready identity를 유지한 채 CBS budget/replenishment 대기 |
 
 - 009 `/timpani_data`의 `ready_state` CAS와 predecessor bit/sequence 갱신은 009
   publication guard 안에서 수행한다. 008 Event queue와 state/counter를 공유하지
@@ -214,8 +259,8 @@ sequenceDiagram
 | `timpani-o/src/schedinfo_service.{h,cpp}` | `TaskInfo.temporal_class` 명시 우선·상속 해석 및 후보 검증 실패 시 기존 워크로드 모델 안전 롤백 필요 |
 | `timpani-o/src/global_scheduler.{h,cpp}` | DAG 검증·공통 메타 생성, CBS-only `hyperperiod_us > 0` 보장, `place_tt_slots()`의 `(topo_rank, deadline_us, ...)` + `min_start` L1→L1 순서 보장 필요 |
 | `timpani-n/src/main.cpp` | TT/CBS entry별 등록, `ExecutionModel.DATA_FLOW` 거절, `phase0::NPrepared`·`TimerMaster` `enable_phase0()`로 Pipeline 메타 전달(Phase 0에서 활성 테이블 또는 후보 테이블 중 어느 한쪽이라도 Pipeline을 포함하는 런타임 갱신—제거·일반 TT 교체 포함—거절) 필요 |
-| `timpani-n/src/timer_master.{h,cpp}` | DDR-011 상주 RT thread에서 011 slot/release를 유지하고 011/009 pair guard로 L1 Source `ready_state`와 Successor pending gate를 연다. L1 release는 011 object, ready/dispatch는 009 object에 분리되며 pair publication은 011 stable → 009 valid → enable이다. |
-| `sample-apps/src/libttsched.{h,c}` | 011 1296 B ABI와 offset-12 `version = 2U`를 불변으로 유지하면서 009 `/timpani_data` 독립 mapping/TLS·exact `abi_size`·011/009 generation pair validation, Source CAS, late attach, read-only `wait_data`, `pipeline_commit_alive`를 추가 *(009 별도-SHM 설계 재승인 필요)* |
+| `timpani-n/src/timer_master.{h,cpp}` | DDR-011 상주 RT thread에서 011 slot/release를 유지하고 011/009 pair guard로 L1 Source `ready_state`와 Successor pending gate를 연다. release는 011, ready/dispatch는 009에 분리하며 publication은 011 stable → owner-valid candidate → role enable → final marker다. |
+| `sample-apps/src/libttsched.{h,c}` | 011 1296 B ABI와 offset-12 `version = 2U`를 유지하면서 009 `/timpani_data` 독립 mapping/TLS·exact `abi_size`·final-marker pair validation, Source CAS, late attach, 4 core operation, 2개 보존 지원 export, `pipeline_commit_alive`를 제공한다 *(2026-12-21 decision scope는 승인 대기)* |
 | `timpani-n/src/bpf/timpani.bpf.c` | 기존 `SCHED_TYPE_TT`/`CBS` dispatch 규칙을 변경 없이 재사용 (Data-Ready 인식 및 별도 Data-Driven DSQ 없음) |
 
 위 표는 설계의 출발점이며 실제 코드 변경이나 승인 완료를 뜻하지 않는다.

@@ -6,21 +6,22 @@ SPDX-License-Identifier: MIT
 # LLD-009: Data-Driven Workload — Phase 0 상세 설계
 
 **작성일:** 2026-10-27
-**최종 수정:** 2026-12-09 (009 별도-SHM 재기준)
-**상태:** Phase 0 설계 승인 (2026-12-02) — Project Leader가 `OI-DD-01`/`03`, 008 field-allocation 기준과 Phase 0 범위를 승인함; 독립 009 SHM 설계는 기존 011 extension 결정을 대체하므로 별도 PL 재승인이 필요하다.  구현 및 타깃 검증은 미완료.
+**최종 수정:** 2026-12-21 (제안 ABI v1 layout 및 contract 정리)
+**상태:** Phase 0 상세 설계 검토 candidate; `OI-DD-02`와 2026-12-21 dependent decision은 [SRS-009](SRS-009-data-driven-workload.md) §6에서 승인 대기다.
+구현 및 타깃 검증은 미완료다.
 **상위 기준:** [REQ-009](REQ-009-data-driven-workload.md) §1.5, §6, §7.1, §8.2, [SRS-009](SRS-009-data-driven-workload.md), [HLD-009](HLD-009-data-driven-workload.md)
 **설계 결정:** [DDR-009](DDR-009-data-driven-workload.md) `D-DD-P0-01`..`05`, [DDR-011](DDR-011-runtime-table-update.md) `D-P0-05`, `D-P0-06`
 
 ---
 
-## 1. 설계 경계, 사전 승인 대상 및 기존 접점
+## 1. 설계 경계, 승인 범위 및 기존 접점
 
 본 문서는 Phase 0의 공통 DAG 자료구조, ready/dispatch 분리, TT/CBS 실행 어댑터, 사전 확인과 시험 접점만 상세화한다. Phase 1의 Window/혼합 `E2E` 및 Phase 2의 `SKIP`/복구 상태 기계는 포함하지 않는다.
 
 | 기존 접점 | Phase 0 상세 설계 의도 | 승인·호환 제약 |
 |:---|:---|:---|
-| `timpani-o/proto/*.proto` | `optional` Task class override(`protoc >= 3.15`), 구조화 `TaskReference`(`task_id` ↔ `TaskInfo.name`), workload/task hash 쌍 공통 DAG metadata(`ExecutionModel.DATA_FLOW = 2` 미사용) | **`OI-DD-01` 승인 완료 (2026-12-02; 008 `11/12/13` 정합)** |
-| `sample-apps/src/libttsched.h/c` | 011 1296 B ABI와 API는 유지하고, 009 `/timpani_data` 독립 mapping/TLS, exact-size ABI, 011/009 pair generation validation, Source CAS, late attach, read-only `wait_data`, `pipeline_commit_alive`, VFS-free RT check를 추가 | **`OI-DD-02` 별도 재승인 필요; 2026-12-02의 011 extension 승인을 대체** |
+| `timpani-o/proto/*.proto` | `optional` Task class override(`protoc >= 3.15`), 구조화 `TaskReference`(`task_id` ↔ `TaskInfo.name`), workload/task hash 쌍 공통 DAG metadata(`ExecutionModel.DATA_FLOW = 2` 미사용) | `OI-DD-01`; field 11/12/13 위치 유지 |
+| `sample-apps/src/libttsched.h/c` | 011 1296 B ABI와 API는 유지하고, 009 `/timpani_data` 독립 mapping/TLS, exact-size ABI, 011/009 pair generation validation, Source CAS, late attach, read-only `wait_data`, `pipeline_commit_alive`, VFS-free RT check를 추가 | `OI-DD-02`; independent object/namespace, 011 1296 B ABI 불변 |
 | `timpani-o/src/schedinfo_service.{h,cpp}` | `ConvertToClassifiedTasks()`의 `TaskInfo.temporal_class` explicit-over-inherit 해석, `RegenerateAllSchedules()` 실패 시 기존 워크로드 모델 안전 롤백, `DDR-011` `phase0_runtime.cpp`의 Phase 0 양방향 Pipeline/L2 override 갱신 거절(활성 또는 후보 중 어느 한쪽이라도 Pipeline 포함 시 거절, 활성 Pipeline 제거·일반 TT 교체 포함) | 기존 API 보존 |
 | `timpani-o/src/global_scheduler.*` | DAG 검증, CBS-only `hyperperiod_us > 0` 보장, `place_tt_slots()`의 `(topo_rank, deadline_us, ...)` + `min_start` L1→L1 순서 보장 및 graph meta 분리 생성 | 기존 API 보존 |
 | `timpani-n/src/main.cpp` | TT/CBS entry와 공통 graph meta 로컬 확인·등록, `ExecutionModel.DATA_FLOW` 거절(`EINVAL`), `phase0::NPrepared`·`TimerMaster::enable_phase0()`로 Pipeline 메타 전달 및 Phase 0 양방향 Pipeline 런타임 갱신 거절(활성 또는 후보 중 어느 한쪽이라도 Pipeline 포함 시 거절, 제거·일반 TT 교체 포함) | 계층별 가능성 재계산 없음 |
@@ -34,12 +35,14 @@ SPDX-License-Identifier: MIT
 008 `/timpani_evt`와 같은 소유권 원칙을 적용한다. 009 Pipeline state는 DDR-011의
 `/timpani_ttsched`를 확장하지 않고, Timpani-N이 소유하는 별도 POSIX SHM object에 둔다.
 011 `struct timpani_ttsched_shm`의 크기, field offset, `version = 2U`,
-`tasks[]`/`releases[]`, publication protocol은 변경하지 않는다. 009 작업명
-`/timpani_data`와 library namespace는 구현 승인 시 확정하되, 다른 feature의
-object 이름·magic·version과 독립이어야 한다.
+`tasks[]`/`releases[]`, publication protocol은 변경하지 않는다. 009 object 이름
+`/timpani_data`, library namespace, ABI version, object ownership은 `OI-DD-02` 기술
+baseline에서 제안하며 승인 대기다. 다른 feature의 object 이름·magic·version과 독립이다.
+이 object는 동일 노드 native-endian C shared-memory object이며 node/architecture를
+넘는 portable wire format이 아니다.
 
 ```c
-#define TIMPANI_DATA_NAME        "/timpani_data" /* 구현 승인 전 작업명 */
+#define TIMPANI_DATA_NAME        "/timpani_data" /* OI-DD-02 제안 이름 */
 #define TIMPANI_DATA_MAGIC       0x44415441U     /* "DATA" */
 #define TIMPANI_DATA_ABI_VERSION 1U
 #define TIMPANI_MAX_TASKS        32U
@@ -104,13 +107,54 @@ struct timpani_data_shm {
 
 _Static_assert(__atomic_always_lock_free(sizeof(uint64_t), 0),
                "64-bit ready_state must be lock-free");
+_Static_assert(_Alignof(struct timpani_data_header) == 8,
+               "009 header must retain 8-byte alignment");
+_Static_assert(sizeof(struct timpani_data_header) == 64,
+               "009 header ABI size is 64 bytes");
+_Static_assert(_Alignof(struct timpani_pipeline_slot) == 8,
+               "009 slot must retain 8-byte alignment");
 _Static_assert(sizeof(struct timpani_pipeline_slot) == 72,
-               "keep Pipeline slot size stable");
+               "009 slot ABI size is 72 bytes");
+_Static_assert(offsetof(struct timpani_pipeline_slot, ready_state) == 16,
+               "ready_state offset is part of ABI v1");
+_Static_assert(offsetof(struct timpani_pipeline_slot, dispatch_counter) == 28,
+               "dispatch_counter is a 4-byte aligned futex word");
+_Static_assert(offsetof(struct timpani_pipeline_slot, out_edges) == 40,
+               "out_edges offset is part of ABI v1");
+_Static_assert(sizeof(struct timpani_data_shm) == 2368,
+               "009 total ABI size is 2368 bytes");
 _Static_assert(sizeof(struct timpani_data_shm) ==
                    sizeof(struct timpani_data_header) +
                        TIMPANI_MAX_TASKS * sizeof(struct timpani_pipeline_slot),
                "009 ABI size must be self-consistent");
 ```
+
+### 제안 ABI v1 레이아웃
+
+`TIMPANI_DATA_ABI_VERSION = 1`은 target native-endian, `packed` attribute 없는 naturally-aligned C 표현이다. Phase 0 writer와 reader는 같은 노드에서 실행하므로 이 layout은 wire format이 아니다. field 삽입·삭제·재정렬, 크기·offset·alignment, enum 저장 표현, futex word, total size 변경은 ABI version 증가와 별도 PL 승인을 요구한다.
+
+| 구조 / field 그룹 | Offset | Size | Alignment / Atomic 역할 |
+|:---|---:|---:|:---|
+| `timpani_data_header` | 0 | 64 B | 8 B |
+| `magic`, `abi_version`, `reserved0`, `abi_size`, `publication_guard` | 0 | 16 B | 4/2 B field; `publication_guard`는 atomic writer state |
+| `instance_id` | 16 | 8 B | 8 B, stable-publication 검사용 atomic load |
+| `publication_generation` | 24 | 8 B | 8 B, 짝/홀 publication state |
+| `schedule_generation` | 32 | 8 B | 8 B, stable 011 generation binding |
+| `origin_epoch_ns`, `hyperperiod_us` | 40 | 16 B | 8 B; 진단/Phase 1 metadata, token source 아님 |
+| `n_pipeline_tasks`, `max_pipeline_tasks` | 56 | 8 B | 4 B capacity field |
+| `pipeline[32]` | 64 | 2304 B | 8 B, 72 B slot 32개 |
+| `timpani_pipeline_slot` | `64 + 72 * i` | 72 B | 8 B |
+| `workload_id_hash`, `task_id_hash`, `ready_state` | 0 / 8 / 16 | 24 B | 8 B; `ready_state`는 lock-free 64-bit CAS state |
+| `required_mask`, `dispatch_counter` | 24 / 28 | 8 B | 4 B; `dispatch_counter`는 유일한 futex word |
+| `num_out_edges`, `trigger_mode`, `execution_model`, `reserved` | 32 / 34 / 36 / 38 | 8 B | 2 B; model value는 fixed `uint16_t` ABI field |
+| `out_edges[8]` | 40 | 32 B | 2 B member, edge당 4 B |
+| `timpani_data_shm` | 0 | **2368 B** | 8 B; advertised `abi_size` exact match |
+
+reader는 `magic`, `abi_version`, exact `abi_size`가 모두 같을 때만 ABI v1을 수용한다.
+`publication_generation`과 `schedule_generation`은 data-state validation이지 ABI
+compatibility selector가 아니다. 초기화 시 `ready_state = 0`, `dispatch_counter = 0`와
+reserved/capacity-inconsistent zero 값은 nonvalid/odd publication generation에서만
+설정하고, valid even publication은 완성된 layout을 한 번에 노출한다.
 
 ### 2.1 011 ABI 불변과 3-object 분리
 
@@ -151,9 +195,28 @@ _Static_assert(sizeof(struct timpani_data_shm) ==
 
 불일치가 하나라도 있으면 stale로 판정하고 009 wait/signal/release를 실행하지 않는다.
 두 object는 단일 POSIX SHM transaction으로 원자 교체할 수 없으므로 publication
-order를 고정한다: **011 stable publish → 009 valid publish → Timpani-N Pipeline role
-enable**. 중간 상태에서는 non-Pipeline TT는 011 규칙대로 실행할 수 있으나 Pipeline
-Task의 TT release와 009 API dispatch는 금지한다.
+order를 **011 stable publish → client-invisible 009 candidate validation → Timpani-N
+Pipeline role enable → client-visible final 009 activation marker**로 고정한다.
+009 candidate는 invalid/odd publication state로 시작하고, owner check와 role enable이
+모두 성공한 뒤 valid `magic`을 쓰고 even `publication_generation`을 final RELEASE store로
+게시한다. 이 even publication이 client-visible activation linearization point다. 그 전
+모든 중간 상태에서는 Pipeline TT release와 009 client operation을 금지한다.
+
+Pair-publication contract는 이 sequence에 다음 정상 검증 실패 규칙을 적용한다.
+
+1. publication 시작 전에 기존 Pipeline role을 quiesce한다. role이 disabled이거나 final
+   marker가 없는 candidate는 client-visible 상태가 아니다.
+2. **Pipeline member**는 009 `pipeline[]`에 `kSource` 또는 `kSuccessor`로 등록된 Task이며
+   ordinary 011 `kNone` TT entry는 이 failure guarantee 밖이다. final marker 전 009 생성·
+   채움·owner-side ABI/pair 검증·role enable이 실패하면 candidate를 폐기하고 Pipeline은
+   inactive다. Pipeline member의 011-only execution은 `0`이며 ordinary `kNone` TT는
+   독립 011 path를 유지한다.
+3. 이전 Pipeline runtime pair를 active로 restore하지 않는다. planner model 보존은
+   retry/진단 상태일 뿐 active pair로 표현하지 않는다.
+4. retry는 새 publication attempt이며 새 009 `instance_id`를 사용하고 실패 candidate의
+   identity/enable state를 adopt하지 않는다.
+5. process-crash recovery와 owner reclaim은 Phase 2이며 이 정상 validation-failure
+   sequence에 포함하지 않는다.
 
 Phase 0는 Pipeline-bearing runtime table update를 거절한다. 따라서 009 object live
 handover는 구현하지 않고, startup/restart/stop retirement만 요구한다. daemon 종료·
@@ -185,10 +248,12 @@ isolation은 별도 capability/mediator 과제다.
   009 header `magic/version/abi_size/instance_id`가 일치하지 않으면 `ENOTSUP`,
   `EINVAL` 또는 `ESTALE`로 즉시 실패한다.
 - fan-out을 발행할 수 있는 Task(Source 또는 중간 Producer)는 `/timpani_data`에 `O_RDWR`로 attach하되 `/timpani_evt` 또는 `/timpani_ttsched` write capability를 얻지 않는다. 후행 신호가 없는 terminal Sink는 `O_RDONLY`; 중간 Successor는 `signal_ready()`를 위해 writer mapping을 사용한다.
-- 4개 Pipeline API는 `L2 source release -> destructive claim -> signal ->
-  successor wait` 계약을 유지하되, 모든 RT 재검증에서 011/009 pair generation을
-  함께 검사한다. object별 권한 오류는 `EACCES`, skew는 `ENOTSUP`, stale/retired는
-  `ESTALE`, 정상 미활성·미수신은 `EAGAIN` 또는 승인된 기존 errno를 사용한다.
+- 4개 core Pipeline operation은 `L2 source release -> destructive claim -> signal ->
+  successor wait` 계약을 유지한다. 현재 공개된 sample/verification 지원 export
+  `ttsched_wait_data_until()`과 `ttsched_data_metadata()`는 core operation이 아니라
+  기존 symbol로 보존한다. 모든 RT 재검증은 011/009 pair generation과 final activation
+  marker를 확인한다. object별 권한 오류는 `EACCES`, skew는 `ENOTSUP`, stale/retired는
+  `ESTALE`, 정상 미활성·미수신은 `EAGAIN` 또는 operation별 errno를 사용한다.
 - active-generation late attach는 009 Phase 0에서 `ENOTSUP`으로 거절한다. 최초 게시
   전에 attach한 client만 cursor 0으로 합류하며 multi-hop chain resync는 미지원이다.
 - `ttsched_wait_data()`는 read-only path로 남고 `publication_guard`에 쓰지 않는다.
@@ -196,6 +261,33 @@ isolation은 별도 capability/mediator 과제다.
 - 기존 TT client의 `unmap_shm()`와 009 client의 별도 unmap은 각 object의 stored
   `map_size`를 사용한다. 011 784/1296 byte tier 호환은 011 implementation에만
   속하며, 009 layout에 reinterpret하지 않는다.
+
+#### 공개 009 Client API와 내부 Owner 계약의 경계
+
+Phase 0 client surface에는 4개 규범 core operation과 이미 공개된 2개 sample/verification
+지원 export가 있다. pair validation, publication guard, TT/CBS dispatch adaptation,
+retirement은 owner/internal 계약이며 helper 이름을 가진다고 public API가 되지는 않는다.
+규범 error와 상태 전이는 SRS-009 §3.2가 소유하고 아래 §3.2 pseudocode는 구현 상세를
+보강한다.
+
+| Public Entry | 분류 | SRS 계약 | LLD 상세 | Public API 규칙 |
+|:---|:---|:---|:---|:---|
+| `ttsched_release_source()` | Core operation | `REQ-DD-P0-F-004` | §3.2.3 Source Release와 Destructive Claim | 기존 009 API; L2 Source 전용 |
+| `ttsched_current_job_token()` | Core operation | `REQ-DD-P0-F-004`, `REQ-DD-P0-F-005` | §3.2.3 | 기존 009 API; destructive Source claim |
+| `ttsched_signal_ready()` | Core operation | `REQ-DD-P0-F-005` | §3.2.4 | 기존 009 API; 새 helper export 없음 |
+| `ttsched_wait_data()` | Core operation | `REQ-DD-P0-F-006` | §3.2.5 | 기존 009 API; read-only wait/consume path |
+| `ttsched_wait_data_until()` | 보존 지원 export | `REQ-DD-P0-F-006` | §3.2.5 bounded wait variant | 기존 sample-runner export; 같은 consume barrier, deadline `EAGAIN` |
+| `ttsched_data_metadata()` | 보존 지원 export | `REQ-DD-P0-F-006` | §3.1/§3.2 pair/lifetime 검사 | 기존 sample/verification export; final marker 전 active metadata 없음 |
+
+| Internal / Owner 계약 | 주 소유자 | LLD 위치 |
+|:---|:---|:---|
+| stable 011/009 pair validation과 liveness | `libttsched` / Timpani-N | §3.2.2, §4.3.1 |
+| `publication_guard`, commit entry/exit, writer drain | Timpani-N / 009 writer | §3.2.6, §4.2 |
+| L1/L2 dispatch adaptation | Timer Master / CBS owner | §4.3 |
+| publication, invalidation, retirement, unlink | Timpani-N | §2.3, §4.2 |
+
+새 public function을 추가하거나 internal helper를 외부에 노출하는 것은 별도
+`CON-DD-05` 결정이며 본 LLD에서 자동 승인하지 않는다.
 
 ### 3.2 안정 pair 확인과 Pipeline API 알고리즘
 
@@ -236,20 +328,32 @@ static inline int read_stable_tt_data_pair(
         return stale_errno(ESTALE);
 
     const volatile struct timpani_data_header* h = &data->header;
-    uint32_t data_guard = load_acquire(&h->publication_guard);
-    if ((data_guard & TIMPANI_PUB_WRITER_PENDING) != 0U)
-        return stale_errno(ESTALE);
-    if (load_acquire(&h->magic) != TIMPANI_DATA_MAGIC ||
-        load_acquire(&h->abi_version) != TIMPANI_DATA_ABI_VERSION ||
-        load_acquire(&h->abi_size) != sizeof(*data))
-        return stale_errno(ENOTSUP);
+    if (load_acquire(&h->magic) != TIMPANI_DATA_MAGIC)
+        return stale_errno(!g_data_instance_bound &&
+                                   g_data_attached_before_publish
+                               ? EAGAIN
+                               : ESTALE);
 
     uint64_t data_gen = load_acquire(&h->publication_generation);
-    uint64_t inst     = load_acquire(&h->instance_id);
-    uint64_t binding  = load_acquire(&h->schedule_generation);
-    if (inst == 0ULL || data_gen == 0ULL || (data_gen & 1ULL) != 0ULL ||
-        binding != tt_gen ||
-        (g_data_instance_id != 0ULL && inst != g_data_instance_id))
+    if (data_gen == 0ULL)
+        return stale_errno(g_data_attached_before_publish ? EAGAIN : ESTALE);
+    if ((data_gen & 1ULL) != 0ULL)
+        return stale_errno(EAGAIN); /* final even marker 미게시 */
+
+    if (load_acquire(&h->abi_version) != TIMPANI_DATA_ABI_VERSION)
+        return stale_errno(ENOTSUP);
+    if (load_acquire(&h->abi_size) != sizeof(*data))
+        return stale_errno(EINVAL);
+    uint32_t data_guard = load_acquire(&h->publication_guard);
+    if ((data_guard & TIMPANI_PUB_WRITER_PENDING) != 0U)
+        return stale_errno(EAGAIN); /* publication/commit 진행 중 */
+
+    uint64_t inst    = load_acquire(&h->instance_id);
+    uint64_t binding = load_acquire(&h->schedule_generation);
+    if (inst == 0ULL || binding != tt_gen ||
+        (g_data_instance_id != 0ULL && inst != g_data_instance_id) ||
+        load_acquire(&h->magic) != TIMPANI_DATA_MAGIC ||
+        load_acquire(&h->publication_generation) != data_gen)
         return stale_errno(ESTALE);
 
     *out_tt_gen   = tt_gen;
@@ -259,47 +363,76 @@ static inline int read_stable_tt_data_pair(
 }
 ```
 
-pair check는 RT VFS를 사용하지 않는다. 011 skew는 011 error policy, 009 skew는 009
-error policy로 구분하며, mismatch 시 SHM/cursor/output을 변경하지 않는다.
+pair check는 RT VFS를 사용하지 않는다. invalid `magic`은 ABI 해석 전에 publication
+상태로 분류한다. instance에 아직 bind되지 않은 최초 publication 전 attach는 `EAGAIN`,
+이미 bind된 client의 invalid magic은 retired `ESTALE`이다. nonzero even
+`publication_generation`을 final marker로 acquire한 뒤 ABI version/size와
+writer-pending을 평가한다. odd marker는 `EAGAIN`, visible marker 상태의 writer-pending도
+job wake가 아니라 `EAGAIN`이다. 최종 magic/generation 재확인 실패는 replacement/retire다.
+mutation 전 거절은 SHM/cursor/output을 바꾸지 않는다.
 
 #### 3.2.3 Source release와 destructive claim
 
 ```c
 int ttsched_release_source(const char* task_name, uint32_t k)
 {
-    if (g_data_init_errno) return set_errno(g_data_init_errno);
-    if (ttsched_pair_guard_enter(g_tt_shm, g_data_shm) < 0) return -1;
+    struct ttsched_snapshot opening;
+    struct ttsched_snapshot closing;
+    struct data_target_binding provisional = {0};
+    uint64_t data_gen, inst, closing_data_gen, closing_inst;
+    uint32_t idx, closing_slot;
 
-    int32_t idx = find_task_slot_in_011(g_tt_shm, task_name);
-    if (idx < 0 || pipeline[idx].execution_model != TIMPANI_EXEC_CBS) {
-        pair_guard_exit(); errno = EINVAL; return -1;
+    if (data_guard_enter_named(task_name, &opening, &idx, &data_gen, &inst,
+                               &provisional) < 0)
+        return -1;
+    if (pipeline[idx].execution_model != TIMPANI_EXEC_CBS) {
+        data_guard_exit(g_data_shm); errno = EINVAL; return -1;
     }
+
     uint64_t old = load_acquire(&pipeline[idx].ready_state);
     for (;;) {
         if (source_state(old) != FREE || source_token(old) != previous_token(k)) {
-            pair_guard_exit(); errno = source_error(old, k); return -1;
+            data_guard_exit(g_data_shm); errno = source_error(old, k); return -1;
         }
         uint64_t next = source_word(k, PUBLISHED, HAS_TOKEN);
-        if (cas_acq_rel(&pipeline[idx].ready_state, &old, next)) {
-            pair_guard_exit(); return 0;
+        if (!cas_acq_rel(&pipeline[idx].ready_state, &old, next)) continue;
+
+        if (data_read_stable_pair_named(task_name, &closing, &closing_slot,
+                                        &closing_data_gen, &closing_inst, NULL) < 0 ||
+            closing.idx != opening.idx ||
+            closing.generation != opening.generation ||
+            closing_slot != idx || closing_data_gen != data_gen ||
+            closing_inst != inst ||
+            !ttsched_shm_read_validate(g_tt_shm, opening.generation)) {
+            data_guard_exit(g_data_shm); errno = ESTALE; return -1;
         }
+        data_commit_named_target(&provisional);
+        data_guard_exit(g_data_shm);
+        return 0;
     }
 }
 
 int ttsched_current_job_token(uint32_t* token)
 {
+    struct ttsched_snapshot snap;
+    uint64_t data_gen, inst;
+    uint32_t idx;
+
     if (g_data_writable == 0) return set_errno(EACCES);
-    if (ttsched_pair_guard_enter(g_tt_shm, g_data_shm) < 0) return -1;
-    uint64_t old = load_acquire(&pipeline[g_task_idx].ready_state);
+    if (data_guard_enter(&snap, &idx, &data_gen, &inst) < 0) return -1;
+    uint64_t old = load_acquire(&pipeline[idx].ready_state);
     if (source_state(old) != PUBLISHED) { /* repeated/not published */
-        pair_guard_exit(); errno = EAGAIN; return -1;
+        data_guard_exit(g_data_shm); errno = EAGAIN; return -1;
     }
     uint64_t claimed = source_word(source_token(old), CLAIMED, HAS_TOKEN);
-    if (!cas_acq_rel(&pipeline[g_task_idx].ready_state, &old, claimed)) {
-        pair_guard_exit(); errno = EAGAIN; return -1;
+    if (!cas_acq_rel(&pipeline[idx].ready_state, &old, claimed)) {
+        data_guard_exit(g_data_shm); errno = EAGAIN; return -1;
     }
-    pair_guard_exit();
+    if (data_pair_alive(data_gen, inst, snap.generation) < 0) {
+        data_guard_exit(g_data_shm); return -1;
+    }
     *token = source_token(claimed);
+    data_guard_exit(g_data_shm);
     return 0;
 }
 ```
@@ -338,6 +471,9 @@ int ttsched_wait_data(uint32_t* token)
         cur = load_acquire(
             &g_data_shm->pipeline[g_task_idx].dispatch_counter);
         if (counter_ahead(cur, g_last_dispatch_counter)) {
+            if (data_pair_alive(data_gen, inst, tt_gen) < 0)
+                return -1;
+
             uint32_t gap = (uint32_t)(cur - g_last_dispatch_counter);
             if (gap > 1U) { errno = EOVERFLOW; return -1; }
 
@@ -346,6 +482,8 @@ int ttsched_wait_data(uint32_t* token)
                 if (read_matching_tt_release(g_tt_shm, g_task_idx, k) < 0)
                     return -1;
 
+            if (data_pair_alive(data_gen, inst, tt_gen) < 0)
+                return -1;
             *token = k;
             g_last_dispatch_counter = k + 1U;
             g_has_consumed_token = 1;
@@ -358,9 +496,16 @@ int ttsched_wait_data(uint32_t* token)
 ```
 
 wait는 009 counter만 사용하고 011 `tasks[].counter`를 해석하지 않는다. L1 deadline은
-011 mapping의 `releases[idx]`에서 pair validation 이후 읽는다. active generation
-late attach는 `ENOTSUP`, cursor/output overflow는 `EOVERFLOW`, object skew는
-`ENOTSUP/EINVAL`, pair mismatch는 `ESTALE`이다.
+011 mapping의 `releases[idx]`에서 pair validation 이후 읽는다. futex helper는 실제로
+관측한 `dispatch_counter` 값을 expected value로 대기한다. compare 시점 변경이나
+`EAGAIN`은 job wake가 아니며 011/009 pair와 counter를 다시 읽는다. `EINTR`, spurious
+wake, counter 불변 control wake도 pair/counter 검사를 반복한다. counter advance 관찰 직후
+같은 `(011 generation, 009 publication generation, instance, task slot)` pair를 backlog
+`EOVERFLOW` 또는 L1 release 검사보다 먼저 재검증하고, TLS cursor/output 변경 직전에 같은
+pair를 다시 확인한다. retirement control kick도 counter를 advance할 수 있지만 job token이
+아니므로 immediate revalidation은 overflow/release 결과보다 앞서 `ESTALE`을 반환한다.
+active generation late attach는 `ENOTSUP`, 살아 있는 pair의 backlog overflow는 `EOVERFLOW`,
+object skew는 `ENOTSUP/EINVAL`, pair mismatch는 `ESTALE`이다.
 
 #### 3.2.6 commit guard와 publication
 
@@ -369,8 +514,10 @@ late attach는 `ENOTSUP`, cursor/output overflow는 `EOVERFLOW`, object skew는
 - Source fan-out, writer commit, Timer Master의 L1 009 dispatch는 guard 안에서
   `pipeline_commit_alive()`를 재검증한다.
 - wait는 guard에 쓰지 않는 read-only seqlock다.
-- publication은 011 stable → 009 valid → Pipeline role enable 순서이며, 009
-  retire는 009 magic invalidate → 009 counter kick/wake → `/timpani_data` unlink 순서다.
+- publication은 011 stable → client-invisible 009 validation → Pipeline role enable
+  → final valid/even marker 순서이며, 009 retire는 009 magic invalidate → 009 counter
+  kick/wake → `/timpani_data` unlink 순서다. 모든 public 009 entry는 final marker를
+  activation barrier로 관찰한다.
 - 011 `tasks[].counter` kick은 009 owner가 수행하지 않는다.
 
 ---
@@ -454,24 +601,32 @@ late attach는 `ENOTSUP`, cursor/output overflow는 `EOVERFLOW`, object skew는
    Phase 0 첫 activation은 Timpani-N 비RT 경로가 다음 하나의 순서로 수행한다.
 
    1. O→N table/DAG metadata와 011 TT/CBS entry, 009 Pipeline slot을 사전 검증한다.
-   2. 비활성 009 candidate object를 `O_CREAT|O_EXCL`로 생성해 header/slot을 모두 기록한다.
-   3. 011 schedule은 DDR-011 원 절차에 따라 **stable even generation**으로 publish한다.
-      011 ABI와 `tasks[]`/`releases[]`를 변경하지 않는다.
-   4. 009 `schedule_generation`을 활성 011 generation으로 기록하고 009
-      `publication_generation`을 valid even으로 전환한 뒤 009 magic을 유효화한다.
-   5. Timpani-N 내부 011/009 pair validation 성공 후 Pipeline role만 enable한다.
+   2. 기존 009 object/role이 있으면 Pipeline role을 disable/quiesce하고 active commit을
+      drain 또는 safely abandon한 뒤 object를 invalidate/unlink한다. 이 시점 이후 old
+      executable pair restore는 Phase 0에서 약속하지 않는다.
+   3. 비활성 009 candidate를 `O_CREAT|O_EXCL`로 만들고 `magic=0`·odd generation에서
+      header/slot을 채운다.
+   4. 011 schedule을 기존 DDR-011 절차로 stable even generation에 publish한다. ABI와
+      `tasks[]`/`releases[]`는 바꾸지 않는다.
+   5. 009 `schedule_generation`에 stable 011 generation을 기록하고 owner-side pair를
+      검증한 뒤 Timpani-N 내부 Pipeline role을 enable한다.
+   6. generation이 odd인 동안 valid 009 `magic`을 쓰고, final even
+      `publication_generation`을 RELEASE-store해 client-visible activation marker로 만든다.
 
-   2~5 사이 어떤 실패가 발생하면 011 일반 TT에 영향을 주지 않고 009 candidate를
-   invalidate/unlink하거나 실패를 보고한다. Pipeline Task는 pair validation이 완료될
-   때까지 실행을 허용하지 않는다. Phase 0 live table replacement는 거절하므로 011
-   runtime handover와 009 object handover를 동시에 구현하지 않는다.
+   step 6 이전 실패는 009 candidate invalidate/unlink, role disabled, activation failure를
+   보고하고 Pipeline을 inactive로 둔다. 이전 Pipeline runtime pair는 restore하지 않으며
+   planner model 보존은 retry/diagnostic 상태일 뿐이다. Pipeline member의 011-only 실행은
+   `0`회이고 ordinary 011 `kNone` TT entry는 독립 011 path를 유지한다. retry는 새
+   candidate/`instance_id`를 만든다. Phase 0 live table replacement 거절에 따라 011
+   runtime handover와 009 live handover는 함께 구현하지 않는다.
 
 6. **009 publication guard와 초기화**:
    009 object에는 `data_header.publication_guard`만 존재한다. writer commit과 009
    publication을 직렬화하며 normal drain `5 ms`/H quarter, shutdown `50 ms` 상한을
-   유지한다. 신규 object에서는 `magic=0`과 odd `publication_generation`을 먼저 기록하고
-   header/slot을 채운 뒤 valid even generation과 magic을 RELEASE-store로 publish한다.
-   `schedule_generation`은 반드시 011 stable generation과 같은 값을 가진다.
+   유지한다. candidate 초기화는 population·owner validation 동안 `magic=0`과 odd
+   generation을 유지한다. `magic=DATA`는 odd generation에서 설정하고 final even generation
+   RELEASE store를 client activation barrier로 사용한다. `schedule_generation`은 011
+   stable generation과 같아야 한다.
 
    011 `tasks[]`, `releases[]`, `task counter`, 011 `magic/generation/version`에는
    009 owner가 쓰지 않는다. 011 wake/release deadline은 existing Timer Master가
@@ -509,10 +664,12 @@ Timer Master와 application adapter는 두 object pointer를 역할별로 사용
 #### 4.3.1 Pair validation과 guard
 
 RT admission의 첫 단계는 `read_stable_tt_data_pair(tt_shm, data_shm, expected)`다.
-011은 `TIMP`/version 2/nonzero even generation, 009는 DATA magic/ABI/instance/even
-publication generation을 확인하고 `data_header.schedule_generation == tt generation`
-이어야 한다. 하나라도 mismatch이면 dispatch/wake/signal `0`회, `ESTALE` 또는 `ENOTSUP`로
-실패한다. `tm_pipeline_commit_enter()`와 `pipeline_commit_enter()`는 각각 011 state를
+011은 `TIMP`/version 2/nonzero even generation, 009는 DATA magic/ABI/instance/final even
+`publication_generation` marker를 확인하고 `data_header.schedule_generation == tt generation`
+이어야 한다. final marker는 Pipeline role enable 후에만 게시되므로 011/009 content가
+일치해도 barrier 전에는 활성화되지 않는다. 하나라도 mismatch이면 dispatch/wake/signal
+`0`회이며 failure phase에 따라 `ESTALE`, `ENOTSUP`, `EAGAIN`으로 실패한다.
+`tm_pipeline_commit_enter()`와 `pipeline_commit_enter()`는 각각 011 state를
 변경하지 않고 009 `publication_guard`를 사용하며, guard 확보 전 pair validation과
 획득 후 `pair_alive()` 재검증을 수행한다.
 
@@ -553,7 +710,11 @@ BPF CBS gate가 기존 CPU/budget/Gap을 그대로 집행한다.
 
 #### 4.3.5 Publication transition과 failure
 
-- Pair enable/disable은 Timpani-N 내부 Pipeline-role state로 제어한다.
+- Pair enable/disable은 Timpani-N 내부 Pipeline-role state로 제어하며, enable 성공의
+  client-visible 증거는 final valid/even 009 marker다.
+- 모든 009 client operation은 marker 전 fail-closed한다. final marker 전 publication
+  failure는 role disabled와 Pipeline inactive를 남기고 Phase 0에서 이전 executable
+  pair를 restore하지 않는다.
 - 011-only runtime table update는 `011` handover protocol을 그대로 사용한다.
 - 활성 Pipeline이 한쪽 table에라도 있으면 Phase 0 runtime update를 거절한다.
 - daemon stop/retire는 §4.2의 순서로 009 guard drain→009 invalidation/kick/unlink를
@@ -610,10 +771,10 @@ BPF CBS gate가 기존 CPU/budget/Gap을 그대로 집행한다.
 
 ---
 
-## 6. Protobuf 인터페이스 명세 (`OI-DD-01`, 2026-12-02 승인 완료)
+## 6. Protobuf 인터페이스 명세 (`OI-DD-01`)
 
-> **승인 상태 (2026-12-02):** Project Leader가 `CON-DD-05`에 따라
-> `OI-DD-01`(`min_inter_arrival_us = 11`, `optional TemporalClass
+> **승인 기록:** [SRS-009](SRS-009-data-driven-workload.md) §6. `OI-DD-01`은
+> `min_inter_arrival_us = 11`, `optional TemporalClass
 > temporal_class = 12` 명시 `0 = L1` / 부재 시 상속, `predecessors = 13`,
 > `HierarchicalScheduleTable.pipeline_tasks = 6`, **`protoc >= 3.15`**)을
 > Phase 0 설계로 승인함(`DDR-001`/`004`/`007` 및 `LLD-008` 보충 정합). 실제
@@ -697,7 +858,8 @@ TT/CBS entry 자체에는 dependency를 중복하지 않는다. O→N DAG metada
 | N 내부 빌더 bijection (fault-injection) | 게시 직전 N 내부 빌더 출력에 대해 선행 2개 Successor의 bit `0`, `1` 및 `required_mask=0b11` 정상 후보는 승인한다. 별도 fault-injection 단위 시험으로 `n_tasks` 범위, `dst == src`, 두 incoming edge가 모두 bit `0`, 세 번째 edge 없이 mask `0b111`, mask 밖 edge bit, 상위 16비트 오염(`0x10003`)을 주입해 거절 및 committed candidate/active SHM 불변을 확인한다 |
 | SHM ABI 및 초기화 | 011 `void ttsched_init()`은 기존 1296 B exact layout/version 2와 784 B fallback contract를 유지한다. 009는 `/timpani_data`를 별도 exact `abi_size` mapping하며 009 TLS/error/map-size/unmap을 independent 관리한다. 009 missing/skew는 011 ordinary TT API에 영향 없이 `ENOTSUP/ESTALE/EINVAL`, 011 invalid는 TT/009 dispatch `0`. 011/009 object별 double-unmap, fd close, TLS reset, ACL leak을 `0`으로 확인한다. |
 | Task 이름 정확 일치 | `task`와 `task2`라는 서로 다른 슬롯이 있을 때 `find_task_slot("task")`는 `task`만 선택하고, `find_task_slot("task3")`는 `task`/`task2` prefix에 묶이지 않고 `-1`을 반환한다. 기존에 묶인 슬롯 이름이 다른 유효 이름으로 바뀌면 `atomic_name_equals()` 재검증은 `EINVAL`을 반환한다. 16바이트 안에 NUL이 없거나 빈 이름이거나 종료 NUL 뒤에 0이 아닌 바이트가 있는 슬롯은 malformed로 간주해 유효 expected name과 일치하지 않는다 |
-| 무-VFS pair 교체/종료 감지 | 009 RT 경로의 `shm_open/fstat/close`는 `0`회다. `/timpani_ttsched` stable generation과 `/timpani_data.schedule_generation` mismatch에서 release/signal/wait/TT Source 경로가 실행 `0`·`ESTALE`을 확인한다. 009 retire interleaving은 009 dispatch counter만 kick/unlink하며 011 `tasks[].counter` 불변을 확인한다. 009 object만 교체된 중간 상태, old wake, 011 generation change 후 new 009 publication 대기, 009-specific reattach, ordinary 011 TT no-regression을 시험한다. |
+| 무-VFS pair 교체/종료 감지 | 009 RT 경로의 `shm_open/fstat/close`는 `0`회다. 이미 bind된 instance의 invalid magic은 pending/ABI 해석 전 `ESTALE`, 최초 unbound prepublication은 `EAGAIN`인지 확인한다. dispatch counter advance 관찰 직후 immediate pair check 전과 immediate/final check 사이 retire/replace를 주입해 backlog/L1 release보다 앞서 pair/lifetime errno, cursor/output/job token mutation `0`을 확인한다. 011 `tasks[].counter`는 불변이다. |
+| Pair-atomic publication failure (`BM-DD-P0-08`) | ordinary 011 `kNone` TT entry와 009 Pipeline member mixed table에서 candidate 생성/채움, 011-stable owner validation, role enable, final marker failpoint를 주입하고 marker-hidden preattached client에서 모든 009 public entry를 호출한다. Pipeline member 011-only execution `0`, Pipeline inactive, 이전 Pipeline pair restore `0`; ordinary `kNone` TT는 독립 011 path로 별도 관측한다. retry는 새 instance를 사용하며 role/marker/generation/errno/ordinary-TT/Pipeline-member execution을 기록한다. |
 | 권한 및 읽기 전용 seqlock | outgoing edge를 가진 Source 또는 중간 Producer는 `/timpani_data` `O_RDWR`를 사용한다. Source는 token claim, 중간 Producer는 downstream bit commit을 할 수 있다. outgoing edge가 없는 terminal Sink만 `wait_data()`용 `O_RDONLY`를 사용하고 writer API에서는 `EACCES`를 받는다. 일반 TT는 `ttsched_wait_next_period()`를 유지한다. 중간 Successor가 reader capability로 wait 후 writer capability로 signal할 수 있고 008/011 permission은 없음을 manifest/test에서 확인한다. Sink `O_RDWR` `signal_ready()`는 identity/token 검증 후 no-op이다. |
 | 공통 `job_token` 취득 | 008 Event `(gen,seq)`와 독립된 009 L1/L2 Source token stream을 011/009 pair validation 후에만 stamp·claim한다. 011 L1 release는 `ttsched_shm_publish_release(tt_shm, ...)`, 009 Source claim은 `/timpani_data` `ready_state` CAS만 변경한다. duplicate/regression/in-flight/late attach/wrap 시 동일 errno와 mutation `0`를 확인한다. |
 | fan-out 사전검증 | 다중 edge Source에서 `n_tasks` 경계 오염 및 뒤쪽 edge 손상(`dst_idx`, `bit_idx`, `required_mask` 상위비트/소속, `trigger_mode`, `execution_model`, 중복 destination, `num_out_edges` overflow, L1 Successor `pending >= 1` → `EOVERFLOW`)시켜 `signal_ready`를 호출한다. 정확한 `errno`(`EINVAL`/`EOVERFLOW`/`ESTALE`/`EALREADY`)와 첫 CAS 전 전체 fan-out 변경 `0`건이어야 한다. 유효 fan-out은 모든 CAS 완료 후 첫 CBS wake 발생. 첫 CAS 이후 Source 종료 failpoint는 cooperative-only 전제 이탈/chain run 실패로 관측 기록(복구 Phase 2) |
@@ -719,7 +881,8 @@ SRS-009 §5.1의 boundary matrix는 위 시험 행을 다음과 같이 역추적
 | **BM-DD-P0-03** | `fan-out 사전검증`, `동시성 및 drain/Lost Wakeup` | failpoint, destination별 mask/sequence, wake count, partial-state/disposition |
 | **BM-DD-P0-04** | `payload visibility/retention` | payload token/generation/pattern, producer reuse event, consumer completion |
 | **BM-DD-P0-05** | `권한 및 읽기 전용 seqlock` | UID/GID/ACL, allowlist membership, API `errno` |
-| **BM-DD-P0-06** | `무-VFS 교체/종료 감지`, `동시성 및 drain/Lost Wakeup`, `wake 계약` | normal drain `WRITER_PENDING` wake completion, `g→g+2` `ESTALE`, pause/resume point, old/new instance, late CAS/wake, old API result |
+| **BM-DD-P0-06** | `무-VFS 교체/종료 감지`, `동시성 및 drain/Lost Wakeup`, `wake 계약` | bind/unbound attach state, marker/ABI/pending errno order, counter-advance failpoint, immediate/final revalidation result, cursor/output/job-token mutation, old/new instance |
 | **BM-DD-P0-07** | `fan-out 사전검증`, `동시성 및 drain/Lost Wakeup` | fan-out=8, concurrent writers, latency distribution, wake order/count, timeout/`EAGAIN` |
+| **BM-DD-P0-08** | `Pair-atomic publication failure` | candidate/active Pipeline pair, planner/model state, Pipeline-role state, marker visibility, ordinary-`kNone` 011 observation, Pipeline-member execution count, generation/instance, `errno`, retry disposition |
 
 타깃 미실행 시 하드웨어 검증은 미수행으로 기록한다.
