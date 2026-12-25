@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 
 # STATUS-008: Event-Driven Workload Support — P1 구현 및 검증 상태
 
-**날짜:** 2026-12-14 (Last Updated: 2026-12-17)
-**상태:** 수시 갱신 기록, v1.2
+**날짜:** 2026-12-14 (Last Updated: 2026-12-25)
+**상태:** 수시 갱신 기록, v1.3
 **작성:** Human + AI
 **상위 문서:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md)
 
@@ -20,8 +20,8 @@ SPDX-License-Identifier: MIT
 ## 요약
 
 - SRS-008 Phase별 개수: P1 57, `P1*` 34, P2 27, 철회 4 (122 ID).
-- 122개 ID의 State: 병합됨 69, 일부 28, 미구현 15, 미확인 6, n/a (철회) 4. 각 일부 행의 비고(Note)에 빠진 부분이 적혀 있다.
-- 열린 P1 격차 (상세는 4절): CPU affinity 검사가 없다; TIMPANI-N 시작 시 이전 Event 객체를 닫지 않는다 (FR-N-029, AC-008-15); 예산을 넘은 단독 CBS 태스크는 wake-up당 최대 한 번 throttle된다 (#84, AC-008-03); NODE_UNKNOWN 거부 사유가 없다 (FR-O-004); 최소 gap이 너무 짧은 CPU는 경고만 받는다 (FR-O-014). 수용 판정 공식, Pullpiri로 가는 보고의 고장 시각 (DDR-008 D-29), Job 기록, `DETECTED_LATE`와 `LATE_COMPLETION` 플래그, trace 기록은 P2이므로 (SRS-008 1.6절; Job 기록과 `LATE_COMPLETION`은 REQ-008 5.1절) P1 격차로 적지 않는다. 4절에는 PR #89의 `libtimpani_evt` 변경에 관한 미결 사항도 하나 있다.
+- 122개 ID의 State: 병합됨 69, 일부 27, 미구현 14, 미확인 6, PR #122 1, PR #125 1, n/a (철회) 4. 각 일부 행의 비고(Note)에 빠진 부분이 적혀 있다.
+- 열린 P1 격차 (상세는 4절): CPU affinity 검사가 없다 (FR-N-033; PR #122에서 구현, 열림); TIMPANI-N 시작 시 이전 Event 객체를 닫지 않는다 (FR-N-029, AC-008-15); 예산을 넘은 단독 CBS 태스크는 wake-up당 최대 한 번 throttle된다 (#84, AC-008-03); NODE_UNKNOWN 거부 사유가 없다 (FR-O-004; PR #125에서 구현, 열림); 최소 gap이 너무 짧은 CPU는 경고만 받는다 (FR-O-014). 수용 판정 공식, Pullpiri로 가는 보고의 고장 시각 (DDR-008 D-29), Job 기록, `DETECTED_LATE`와 `LATE_COMPLETION` 플래그, trace 기록은 P2이므로 (SRS-008 1.6절; Job 기록과 `LATE_COMPLETION`은 REQ-008 5.1절) P1 격차로 적지 않는다. 4절에는 PR #89의 `libtimpani_evt` 변경에 관한 미결 사항도 하나 있다.
 - 알려진 문제: #84 (예산을 넘은 단독 CBS 태스크는 wake-up당 최대 한 번 throttle된다), #86 (TT runnable 계수 누수), #88 (CBS 태스크 뒤에서 멈춘 TT Job, T-2에서 관측).
 
 ---
@@ -31,7 +31,7 @@ SPDX-License-Identifier: MIT
 | 열 | 값 |
 |:--|:--|
 | Phase | P1; `P1*` (기본 부분은 P1, 나머지는 P2; 경계는 SRS-008 1.6절); P2; 철회. |
-| State | 병합됨 (develop_1.0에, PR #87, PR #104 또는 PR #105로); 일부 (비고에 빠진 부분이 적혀 있음); 미구현; 미확인 (이 검토에서 확인하지 않음); n/a (철회). `P1*` 행의 State는 P1 부분에 관한 것이다. |
+| State | 병합됨 (develop_1.0에, PR #87, PR #104 또는 PR #105로); PR #122, PR #125 (그 열린 PR에만 있음); 일부 (비고에 빠진 부분이 적혀 있음); 미구현; 미확인 (이 검토에서 확인하지 않음); n/a (철회). `P1*` 행의 State는 P1 부분에 관한 것이다. |
 | 위치 | 저장소 루트 기준 파일 경로, 줄 번호 없음. |
 | 타깃 | 타깃에서 행을 보여 주는 실행 (아래 실행 참조). "-"는 어떤 실행도 보여 주지 않는다는 뜻이다. |
 
@@ -66,13 +66,13 @@ SPDX-License-Identifier: MIT
 | FR-O-001 | P1 | 병합됨 | timpani-o/proto/schedinfo.proto, timpani-o/src/schedinfo_service.cpp | T-3 | TaskInfo에 MIT 필드가 없다; 태스크 주기가 MIT다 (DDR-008 D-29). 전용 MIT 필드는 P2이다. |
 | FR-O-002 | P2 | 미구현 | - | - | 모든 태스크가 하나의 시간 수준을 공유한다. |
 | FR-O-003 | P1 | 병합됨 | timpani-o/src/schedinfo_service.cpp, timpani-o/tests/test_schedinfo_service.cpp | T-3 | L2 파라미터 검사(이름 길이, MIT로 쓰는 주기, runtime, deadline, `max_dmiss`, 요청 안과 노드 안에서 이름 유일)가 구현되었다 (PR #104). |
-| FR-O-004 | P1* | 일부 | timpani-o/src/global_scheduler.h, timpani-o/src/schedinfo_service.cpp | T-3 | 거부마다 사유 코드(PARAM_INVALID, UTIL_EXCEEDED, NO_CPU, NON_HARMONIC)를 담은 로그 한 줄을 쓴다; T-3은 잘못된 입력 5개가 사유와 함께 거부됨을 보인다. 미구현 (P1): NODE_UNKNOWN; 노드 설정에 CPU가 없는 노드는 기본 CPU 2와 3을 받는다. 응답 안의 코드와 DEADLINE_INFEASIBLE은 P2이다. |
-| FR-O-005 | P1 | 병합됨 | timpani-o/src/schedinfo_service.cpp | T-3 | 거부된 요청은 저장된 워크로드를 되돌려 놓고, 테이블은 성공할 때만 바뀐다 (PR #104); T-3은 거부된 요청 뒤에도 저장된 워크로드가 유지됨을 보인다. |
+| FR-O-004 | P1* | PR #125 | timpani-o/src/global_scheduler.h, timpani-o/src/schedinfo_service.cpp | T-3 | 거부마다 사유 코드(PARAM_INVALID, UTIL_EXCEEDED, NO_CPU, NON_HARMONIC)를 담은 로그 한 줄을 쓴다; T-3은 잘못된 입력 5개가 사유와 함께 거부됨을 보인다. develop_1.0에는 NODE_UNKNOWN이 없고 노드 설정에 없는 노드는 기본 CPU를 받는다; PR #125는 그런 노드를 NODE_UNKNOWN으로, CPU가 없는 노드 키를 NO_CPU로 거부한다. 응답 안의 코드와 DEADLINE_INFEASIBLE은 P2이다. |
+| FR-O-005 | P1 | 병합됨 | timpani-o/src/schedinfo_service.cpp | T-3 | 거부된 요청은 저장된 워크로드를 되돌려 놓고, 테이블은 성공할 때만 바뀐다 (PR #104); T-3은 거부된 요청 뒤에도 저장된 워크로드가 유지됨을 보인다. 열린 PR #125: 재생성이 실패한 제거도 저장된 워크로드를 유지한다. |
 | FR-O-010 | P1 | 병합됨 | timpani-o/src/schedinfo_service.cpp, timpani-o/src/global_scheduler.cpp | T-4, T-5 | runtime은 CBS 예산에 대응한다; deadline은 기본값으로 주기다. |
 | FR-O-011 | P1 | 병합됨 | timpani-o/src/global_scheduler.cpp, timpani-o/src/global_scheduler.h | - | CPU별 이용률 검사는 코드에 있다; 어떤 타깃 실행도 이를 가리키지 않는다. |
 | FR-O-012 | P2 | 미구현 | - | - | 윈도우 최댓값이나 B_tt 함수가 없다. |
 | FR-O-013 | P1* | 병합됨 | timpani-o/src/schedinfo_service.cpp | T-3 | D <= MIT 검사가 구현되었다 (PR #104). 수용 판정 공식과 DEADLINE_INFEASIBLE (P2)은 미구현이다. |
-| FR-O-014 | P1 | 일부 | timpani-o/src/global_scheduler.cpp, timpani-o/src/global_scheduler.h | - | CPU별 검사와 CPU당 L2 태스크 16개 상한을 포함한 worst-fit 배치 (PR #104). 미구현: 최소 gap이 `CBS_MIN_EXEC_US`보다 짧은 CPU는 경고만 받고 후보에서 빠지지 않는다. |
+| FR-O-014 | P1 | 일부 | timpani-o/src/global_scheduler.cpp, timpani-o/src/global_scheduler.h | - | CPU별 검사와 CPU당 L2 태스크 16개 상한을 포함한 worst-fit 배치 (PR #104). 미구현: 최소 gap이 `CBS_MIN_EXEC_US`보다 짧은 CPU는 경고만 받고 후보에서 빠지지 않는다. 배치 뒤 거부 방식은 시도 후 뺐다: TT 워크로드 제거가 실패할 수 있다 (4절 미결 사항). |
 | FR-O-015 | P1 | 일부 | timpani-o/src/global_scheduler.cpp, timpani-o/src/phase0_runtime.cpp | - | 하이퍼주기는 TT 주기에서만 얻는다; 테이블 값은 타깃에서 읽지 않았다. |
 | FR-O-016 | P1* | 병합됨 | timpani-o/src/global_scheduler.cpp, timpani-o/proto/node_control.proto | - | L2 항목은 예산, 주기, 마감, `current_limit`와 함께 `CbsConfig`로 게시된다. 별도의 EVENT_DRIVEN layer와 MIT 필드, CPU 필드 (P2)는 미구현이다; 모든 layer가 TIME_TRIGGERED이다. 테이블 값은 타깃에서 읽지 않았다. |
 | FR-O-017 | P2 | 미구현 | - | - | L2만 바뀐 변경이 새 generation을 시작하는지 추적하지 않았다. |
@@ -94,12 +94,12 @@ SPDX-License-Identifier: MIT
 | FR-N-025 | P2 | 미확인 | - | - | 확인하지 않았다. |
 | FR-N-007 | P1 | 병합됨 | timpani-n/src/task_registry.h, timpani-n/test/test_task_registry.cpp | - | 태스크 식별은 /proc comm과 TID에서 얻는다; 단위 시험만 있다. |
 | FR-N-029 | P1* | 일부 | timpani-n/src/evt_shm_owner.cpp, sample-apps/src/timpani_evt_shm_proto.h | T-1 | 활성화, 제거 시와 STOP 시의 닫기, generation 검사는 구현되었다. 미구현 (P1): 이전 객체의 시작 시 처리; 데몬 시작 시 기존 `/timpani_evt` 객체는 무효화, 닫기 sweep, wake-up 없이 unlink된다 (HLD-008과 LLD-008의 다른 점 표). DETECTED_LATE (P2)는 미구현이다. |
-| FR-N-033 | P1 | 미구현 | - | - | 두 트리 어디에도 CPU affinity 검사가 없다. |
+| FR-N-033 | P1 | PR #122 | timpani-n/src/l2_cpu_check.h (PR #122), timpani-n/src/main.cpp | - | develop_1.0에는 CPU affinity 검사가 없다. PR #122는 L2 태스크를 바인딩하기 전에 허용 CPU 집합을 검사하고 태스크와 원인마다 오류 한 줄을 쓴다; 호스트 시험만 했고 Linux에서는 실행하지 않았다. |
 | FR-N-010 | P1 | 병합됨 | timpani-n/src/replenisher.h, timpani-n/src/replenish_kicker.cpp | - | Replenisher는 SCHED_FIFO 우선순위 98로 실행된다; 어떤 타깃 실행도 이를 가리키지 않는다. |
 | FR-N-011 | P1 | 일부 | timpani-n/src/replenisher.h, timpani-n/src/timer_master.cpp | - | replenisher 우선순위 98, timer master 99; heap 금지와 I/O 금지 규칙은 확인하지 않았다. |
 | FR-N-027 | P1* | 병합됨 | timpani-n/src/deadline_monitor.h, timpani-n/src/deadline_monitor.cpp | T-1, T-5 | 스캔 스레드가 놓침을 감지하고 각각을 한 번씩 계수한다; 놓침 기록 경로 (P2)는 확인하지 않았다. |
 | FR-N-028 | P1 | 일부 | sample-apps/src/timpani_evt_shm_proto.h, timpani-n/src/deadline_monitor.cpp | T-1 | MISSED의 compare-and-swap과 worker 종료 경로는 `timpani_evt_shm_proto.h`에 있다; 네 갈래 검사는 추적하지 않았고, LATE_COMPLETION (P2)은 미구현이다. |
-| FR-N-012 | P1* | 병합됨 | timpani-n/src/evt_fault_poller.cpp, timpani-n/src/dmiss_report_gate.h, timpani-n/tests/test_dmiss_report_gate.cpp | T-1, T-5 | TT 경로와 L2 경로가 워크로드별 게이트 하나를 함께 쓴다 (PR #104). T-5에서 장치당 DMISS 보고 1건; 두 번째 보고의 거부는 타깃에서 나타나지 않는다. 플래그는 P2이다. |
+| FR-N-012 | P1* | 병합됨 | timpani-n/src/evt_fault_poller.cpp, timpani-n/src/dmiss_report_gate.h, timpani-n/tests/test_dmiss_report_gate.cpp | T-1, T-5 | TT 경로와 L2 경로가 워크로드별 게이트 하나를 함께 쓴다 (PR #104). T-5에서 장치당 DMISS 보고 1건; 두 번째 보고의 거부는 타깃에서 나타나지 않는다. 열린 PR #121: 게이트에 막힌 TT 미스에 로그 한 줄을 쓰고, 보내지 못한 DMISS 보고는 claim을 돌려준다. 플래그는 P2이다. |
 | FR-N-013 | P1 | 병합됨 | timpani-n/src/bpf/timpani.bpf.c, timpani-n/test/test_fault_monitor.cpp | T-5 | BUDGET_EXCEED는 throttle 에피소드당 한 번 발생한다; 전달은 T-5에서 보인다. |
 | FR-N-014 | P1 | 병합됨 | timpani-n/src/evt_fault_poller.cpp, sample-apps/src/timpani_evt_shm.h | T-1 | MIT 위반은 윈도우마다 계수되고 보고된다. |
 | FR-N-031 | P1* | 병합됨 | timpani-n/src/evt_fault_poller.cpp, timpani-n/src/evt_fault_poller.h | T-1, T-3, T-5 | 계수 경로와 현재 등록 규칙은 구현되었다. 상세 경로, 그 drop 카운트, 플래그 (P2)는 미구현이다. 고장 식별은 FR-N-015이다. |
@@ -237,25 +237,26 @@ SPDX-License-Identifier: MIT
 | AC-008-16 | P1* | 보이지 않음. (c)는 CBS-004의 마감 조건에 기대는데, 그 조건은 P2이다 (DDR-008 D-26); P1 수용 판정은 CPU별 이용률 상한, 파라미터 조건, CPU당 L2 태스크 16개 상한만 검사한다. 격리는 측정하지 않았다. | 보이지 않음 |
 | AC-008-17 | P1* | 일부: TT 없이 단독인 event-driven 태스크가 테이블 CPU에 배치, 등록되고 실행된다 (T-4); 그 실행의 Event 카운터 (첫 Event의 수락과 종료)는 인용하지 않았다. (a)의 Job 기록과 (b)~(d)의 상한은 P2이다. | T-4 |
 | AC-008-18 | P2 | 보이지 않음. | 보이지 않음 |
-| AC-008-19 | P1* | 미구현: 코드에 cpuset이나 affinity 오류 경로가 없다. | 보이지 않음 |
+| AC-008-19 | P1* | develop_1.0에서 미구현: 코드에 cpuset이나 affinity 오류 경로가 없다. PR #122 (열림)가 검사와 오류 줄을 구현한다; 타깃에서 실행하지 않았다. | 보이지 않음 |
 
 ---
 
 ## 4. P1 미결 항목
 
-첫 목록은 P1 부분이 병합되지 않은 P1 또는 `P1*` 행이다. 008 PR은 모두 병합되었으므로 열린 PR을 기다리는 행은 없다.
+첫 목록은 P1 부분이 병합되지 않은 P1 또는 `P1*` 행이다. 두 행이 열린 PR을 기다린다: FR-N-033 (PR #122)과 FR-O-004 (PR #125).
 
 ### develop_1.0에서 미구현 또는 일부 구현
 
-- 수명 주기와 감지: FR-N-005와 TMG-013 (제거 시 CBS 상태 초기화 미추적; 실행 중 추가와 제거는 타깃에서 보이지 않음); FR-N-028 (네 갈래 MISSED 검사를 끝에서 끝까지 추적하지 않음); FR-N-029 (이전 Event 객체의 시작 시 처리가 미구현이다: 기존 객체는 무효화, 닫기 sweep, wake-up 없이 unlink된다; 이는 AC-008-15의 재시작 경우이다); FR-N-033 (CPU affinity 검사 미구현); FR-N-032 (독립성 미추적).
+- 수명 주기와 감지: FR-N-005와 TMG-013 (제거 시 CBS 상태 초기화 미추적; 실행 중 추가와 제거는 타깃에서 보이지 않음); FR-N-028 (네 갈래 MISSED 검사를 끝에서 끝까지 추적하지 않음); FR-N-029 (이전 Event 객체의 시작 시 처리가 미구현이다: 기존 객체는 무효화, 닫기 sweep, wake-up 없이 unlink된다; 이는 AC-008-15의 재시작 경우이다); FR-N-033 (CPU affinity 검사: PR #122, 열림); FR-N-032 (독립성 미추적).
 - 카운터: IF-V-003 (시간 원천 미확인).
 - BPF 스케줄링: FR-B-010 (전역 큐 대체); FR-B-013과 TMG-004 (단독 CBS 태스크, issue #84); FR-B-023 (drop 카운터 미판독).
 - 기타: FR-L-004 (wait 경로와 done 경로 미확인); FR-O-015 (테이블 값 타깃 미판독); FR-N-011 (우선순위와 heap 금지 규칙); FR-L-003 (연결된 이름만 쓰는지 미추적); IF-L-002 (케이스 대응 미확인); NFR-001, NFR-002, NFR-005 (미확인), NFR-006, NFR-007.
-- 수용 판정 (TIMPANI-O): FR-O-004 (NODE_UNKNOWN 거부 사유 없음); FR-O-014 (최소 gap이 너무 짧은 CPU는 경고만 받고 후보에서 빠지지 않음).
+- 수용 판정 (TIMPANI-O): FR-O-004 (NODE_UNKNOWN 거부 사유 없음: PR #125, 열림); FR-O-014 (최소 gap이 너무 짧은 CPU는 경고만 받고 후보에서 빠지지 않음).
 
 ### 미결 사항
 
 - PR #89 (DDR-009 데이터 검증, 2026-12-16 병합)가 `libtimpani_evt`를 바꿨다. `timpani_evt_init()`은 이제 같은 태스크가 Phase 0의 009 Data 프로토콜에 바인딩되어 있는지 확인하려고 `/timpani_ttsched`와 `/timpani_data`도 읽기 전용으로 연다. 새 공개 함수 `timpani_evt_refresh_protocol_probe()`는 이들을 다시 연다. `timpani_evt_wait()`는 태스크가 그 프로토콜에 바인딩되어 있을 때도 E_STATE를 반환한다. 이는 DDR-008 D-25(호출 다섯 개, 객체 `/timpani_evt`만)보다 넓으며 FR-L-001, FR-L-005, IF-L-003에 걸친다. 이 변경을 다룬 타깃 실행은 없다. 미결: 프로젝트 리더 결정.
+- 최소 gap (FR-O-014): SRS-008은 이 행을 P1로 적고, LLD-008 3.3절은 gap 거부를 P2로 적는다 (DDR-008 D-26, 사유 DEADLINE_INFEASIBLE). 배치 뒤 거부 방식은 TT 워크로드 제거를 거부할 수 있다. 남은 슬롯이 `CBS_MIN_EXEC_US`보다 짧은 gap을 남길 수 있기 때문이며, 그때 TIMPANI-O는 워크로드를 유지하는데 노드는 멈춘다. 이 규칙에는 FR-O-014의 후보 제외 형태가 필요하다. 미결: Phase에 대한 프로젝트 리더 결정.
 
 ### 알려진 문제
 
@@ -272,3 +273,4 @@ SPDX-License-Identifier: MIT
 | v1 | 2026-12-14 | 첫 판. 코드 읽기와 타깃 실행 T-1~T-5로 얻은 각 SRS-008 ID의 State; 인수 기준 상태; 열린 P1 항목. |
 | v1.1 | 2026-12-15 | PR #106 검토. 고장 시각은 TIMPANI-O까지만 도달한다 (FR-N-015, IF-PO-005; DDR-008 D-29). Job 기록은 P2이다 (AC-008-01, AC-008-13, AC-008-14, AC-008-17). 이전 Event 객체의 시작 시 처리는 열린 P1 항목이다 (FR-N-029, AC-008-15). `P1*` 행의 State는 그 P1 부분을 따른다 (FR-O-013, FR-O-016, FR-N-030, FR-N-031, IF-PO-005, TMG-004, TMG-013, TMG-015). |
 | v1.2 | 2026-12-17 | 기준선을 develop_1.0 `35e7e6e`로 옮김 (PR #104와 PR #105는 2026-12-16 병합). 코드로 다시 판정한 행: FR-O-003, FR-O-005, FR-O-013, FR-N-003, FR-N-012, FR-N-015, FR-L-006, IF-ON-004, TMG-007은 병합됨; FR-O-004 (NODE_UNKNOWN)와 FR-O-014 (최소 gap)는 일부로 남는다. AC-008-04, AC-008-08, AC-008-10, AC-008-16 갱신. PR #89의 `libtimpani_evt` 변경에 관한 미결 사항 (4절). |
+| v1.3 | 2026-12-25 | 긴급 병합 뒤의 후속 PR. FR-N-033과 AC-008-19는 PR #122 (허용 CPU 검사)를 가리킨다; FR-O-004는 PR #125 (NODE_UNKNOWN)를 가리킨다; FR-N-012는 PR #121 (DMISS 게이트 수정)를 적는다. FR-O-014: 최소 gap 거부는 시도 후 뺐고, 그 Phase는 미결 사항이다. 개수: 일부 27, 미구현 14, 두 행은 열린 PR에 있다. |

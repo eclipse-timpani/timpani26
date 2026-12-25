@@ -287,10 +287,10 @@ This table defines the case IDs; other documents link here.
 
 - Model scenario: a file of the explain mode, `timpani-n/tests/explain/scenarios/<name>.scn`, that
   shows the expected order of steps of a similar case ([section 8.3](#83-level-3-compare-with-the-model)).
-  The explain mode is not yet in `develop_1.0`.
+  The explain mode is not yet in `develop_1.0` (PR #119).
 - Automatic check: series and case of the target verification tools (`r_series.py`, `r_case.py`)
   and the checks of `r_summary*.py` that judge the case; the workloads and node files are in
-  `r_data/`. These tools (`scripts/target-verify/`) are not yet in `develop_1.0`. Their README
+  `r_data/`. These tools (`scripts/target-verify/`) are not yet in `develop_1.0` (PR #123). Their README
   gives the commands.
 - IDs: the acceptance criteria of REQ-008 section 5 (P1 part in section 5.1) and the SRS-008
   requirements that the case shows.
@@ -385,7 +385,7 @@ model (in which order the steps should come).
 Read the logs of section 7 and the slot counters. TIMPANI-N removes `/timpani_evt` at stop, so
 read the slot while it runs (after the application has stopped posting, the counters stand
 still). The reader `evt_slot.py` and the run summary `evt_stats.py` are in the verification tools
-(`scripts/target-verify/`, not yet in `develop_1.0`). From a checkout that has them:
+(`scripts/target-verify/`, not yet in `develop_1.0`, PR #123). From a checkout that has them:
 
 ```bash
 cd scripts/target-verify
@@ -425,7 +425,7 @@ verdict on a separate run without them.
 
 ### 8.3 Level 3: compare with the model
 
-The explain mode (`timpani-n/tests/explain/README.md`, not yet in `develop_1.0`) prints the
+The explain mode (`timpani-n/tests/explain/README.md`, not yet in `develop_1.0`, PR #119) prints the
 expected steps of a scenario, one line per step with the rule that decided it, and draws them.
 From a checkout that has it (the build needs GoogleTest):
 
