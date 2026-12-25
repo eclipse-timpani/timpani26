@@ -191,12 +191,14 @@ TEST_F(SchedInfoServiceTest, GetSchedInfoMapThreadSafety) {
 
     // Access schedule info map from multiple threads
     std::vector<std::thread> threads;
-    std::vector<bool> results(5, false);
+    // One byte per thread: std::vector<bool> packs its flags into shared
+    // words, so writes to different elements from several threads race.
+    std::vector<char> results(5, 0);
 
     for (int i = 0; i < 5; ++i) {
         threads.emplace_back([this, &results, i]() {
             auto sched_tables = service_impl_->GetScheduleTables();
-            results[i] = true; // Thread completed successfully
+            results[i] = 1; // Thread completed successfully
         });
     }
 
@@ -205,7 +207,7 @@ TEST_F(SchedInfoServiceTest, GetSchedInfoMapThreadSafety) {
     }
 
     // All threads should have completed successfully
-    for (bool result : results) {
+    for (char result : results) {
         EXPECT_TRUE(result);
     }
 }
