@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+# Bundle R workloads, TT workload only, for R6-T: the values of scripts/mock_pullpiri.yaml (ac9ba39) plus node_id (design B, D-4).
+
+workloads:
+  - workload_id: fcw_producer_tt
+    temporal_class: TEMPORAL_PERIODIC
+    tasks:
+      - name: tt_task
+        priority: 20
+        policy: FIFO
+        cpu_affinity: 0x1
+        period: 20000
+        runtime: 2000
+        deadline: 20000
+        release_time: 0
+        max_dmiss: 2
+        node_id: t26s2
