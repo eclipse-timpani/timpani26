@@ -13,13 +13,16 @@ read only by the fakes, never by production code.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import shutil
 import signal
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import (Callable, Iterable, Iterator, List, Optional, Sequence,
+                    Tuple)
 
 FIELDS_AFTER_COMM = 50          # stat fields 3..52
 FIELD_PROCESSOR = 39
@@ -135,13 +138,23 @@ def find_tid(comm: str) -> Optional[Tuple[int, int]]:
     return None
 
 
+@contextlib.contextmanager
+def stat_lock(shared_dir: Path) -> Iterator[None]:
+    """One writer at a time for the stat files of the fake /proc: the fake
+    timpani-n sets a policy while the fake kernel (world.py) changes the
+    CPUs of the same thread, and each rewrites the whole file."""
+    with open(shared_dir / "stat.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def set_policy(pid: int, tid: int, policy: int) -> None:
     task = proc() / str(pid) / "task" / str(tid)
-    text = (task / "stat").read_text()
-    head, _, rest = text.rpartition(")")
-    fields = rest.split()
-    fields[FIELD_POLICY - FIRST_FIELD] = str(policy)
-    atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
+    with stat_lock(shared()):
+        head, _, rest = (task / "stat").read_text().rpartition(")")
+        fields = rest.split()
+        fields[FIELD_POLICY - FIRST_FIELD] = str(policy)
+        atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
 
 
 def wait_file(path: Path, timeout_s: float) -> bool:

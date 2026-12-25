@@ -28,6 +28,7 @@ r_summary.run_checks to the checks of every run:
   CPU the runner expects for cbs_task in every snapshot
   (cbs_task_expected_cpus_S0..S3), so the run shows cbs_task on the CPU
   of the table (verdict 3.4).
+- The allowed-CPU check of timpani-n: r_summary_l2.py.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from r_summary_b import BUDGET_CASES, is_b_case
 from r_summary_core import (PASS, RECORD, Check, Run, check_keys, equals,
                             value)
 from r_summary_e import is_e_case
+from r_summary_l2 import L2_RECORDS, l2_checks
 
 TREE_NEW = "new"
 TREE_UNKNOWN = "unknown"
@@ -171,7 +173,7 @@ def adjust(run: Run, checks: Sequence[Check]) -> Tuple[Check, ...]:
         adjusted += late_checks(run)
     if run.case in TABLE_CPU_CASES:
         adjusted.append(check_cbs_cpu_is_table_cpu(run))
-    return tuple(adjusted)
+    return tuple(adjusted + l2_checks(run))
 
 
 # ---------------------------------------------------------------- records
@@ -186,4 +188,4 @@ P1_RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Key, ...]], ...] = (
     (lambda c: c in BUDGET_CASES or is_e_case(c), IDENTITY_RECORDS),
     (lambda c: c in LATE_CASES, LATE_RECORDS),
     (lambda c: c in TABLE_CPU_CASES, (N_CBS_CPU,)),
-)
+) + L2_RECORDS

@@ -20,6 +20,9 @@ A series S run has three more steps (r_case_trace.py): trace_off first,
 trace_save (save the trace, remove the instances) after the final state
 and stall (stall keys, trace excerpt) after the statistics.
 
+E-cpuset (consumer_outside) has the step cpuset before the placement: the
+DMISS lines of tt_task around the binding, from the complete n.log.
+
 Each step runs on its own; a failing step is recorded and the next runs.
 """
 
@@ -32,6 +35,7 @@ from pathlib import Path
 from typing import (Callable, FrozenSet, List, Mapping, Optional, Sequence,
                     Tuple)
 
+import r_case_cpuset
 import r_case_trace
 from r_case_ctx import RunContext
 from r_case_evt import is_evt_case, stop_evt_app
@@ -362,6 +366,9 @@ def run_stop_path(ctx: RunContext) -> None:
     first: Steps = (
         (("evt_app", lambda: stop_evt_app(ctx, app_ladder(ctx.limits))),)
         if is_evt_case(ctx) else ())
+    cpuset: Steps = (
+        (("cpuset", lambda: r_case_cpuset.note_tt_dmiss(ctx)),)
+        if ctx.case.consumer_outside else ())
     trace_first: Steps = ()
     trace_save: Steps = ()
     stall: Steps = ()
@@ -375,7 +382,7 @@ def run_stop_path(ctx: RunContext) -> None:
         ("env_after", lambda: env_after(ctx)),
         ("cgroup", lambda: remove_cgroup(ctx)),
         ("scan", lambda: final_scan(ctx)), ("shm", lambda: clean_shm(ctx)),
-        ("final_state", lambda: final_state(ctx))) + trace_save + (
+        ("final_state", lambda: final_state(ctx))) + trace_save + cpuset + (
         ("placement", lambda: write_placement(ctx)),
         ("statistics", lambda: statistics(ctx))) + stall + (
         ("scx", lambda: scx_keys(ctx, stop_started)),

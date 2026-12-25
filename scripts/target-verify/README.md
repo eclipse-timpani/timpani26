@@ -7,11 +7,13 @@ SPDX-License-Identifier: MIT
 
 Tools and rules for verifying TIMPANI on a target machine (x86 RT Linux, Raspberry Pi 5).
 
-**State (2026-12-25).** The baseline is `develop_1.0` at `a912c6b`: the runner pins that commit
-as the source under test (section 9.3). The host unit tests of the tools (`scripts/tests`) pass
-on macOS. The last target run was on source `6d81e41` (2026-12-14, three devices, all pass).
-Not yet run on a target against `develop_1.0`. Section 14 lists what differs between the two
-sources and what the commit names in this file mean.
+**State (2026-12-25).** The baseline is `develop_1.0` at `a912c6b`. This branch of the tools pins
+one commit on top of it as the source under test, `2b75c7e`, the head of PR #122 (the allowed-CPU
+check before an L2 task is bound), for the target order of that pull request (sections 9.3 and
+15). The host unit tests of the tools (`scripts/tests`) pass on macOS. The last target run was on
+source `6d81e41` (2026-12-14, three devices, all pass). Not yet run on a target against
+`develop_1.0` or `2b75c7e`. Section 14 lists what differs between the sources and what the commit
+names in this file mean.
 
 The person who writes a verification request usually cannot see the target, and the person who
 runs it did not write the code. Each side then fills gaps with its own reading, and the results
@@ -256,6 +258,8 @@ and no other file of this directory.
 | `replenisher_started` | `1` if the backup replenisher started. It starts only after the kick program ran once on this kernel |
 | `replenisher_probe_failed`, `replenisher_start_failed`, `replenisher_not_running`, `replenisher_fifo_not_applied` | Count of the matching failure line |
 | `tt_tasks_registered`, `cbs_tasks_registered` | Registration lines. A table that is applied twice counts twice |
+| `l2_not_bound_lines` | Lines `[main] L2 task not bound: ` over the whole log: timpani-n found the thread of an L2 task, but the thread may not run on the CPU of the table, so the task was not bound. One line per task and cause. 0 for a source without the check |
+| `late_binding_found_lines` | Lines `[main] Late binding: found ` over the whole log: how often timpani-n applied the stored table again |
 | `cbs_task <name> cpu= budget_us= period_us=` | One line per CBS task, without repeats |
 | `cbs_budget_us_last`, `cbs_period_us_last` | Budget and period of the last CBS registration line. `n/a` without one |
 | `replenisher_watches_last` | CBS servers that the replenisher watches after the last table |
@@ -627,14 +631,16 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at a912c6b72e14983538724498ab4e53609b4ac2d1
-                    (develop_1.0)
+  src/              sources: a git clone (.git is a directory), detached at 2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b
+                    (head of PR #122: git fetch origin pull/122/head)
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
   build/ex/         examples/someip: radar_based_fcw/fcw_consumer, radar_based_fcw/mock_radar_producer, libtimpani_rt.so
   tools/            a second clone of this repository, detached at the tools commit that the request names
-                    (develop_1.0 or later); the runner runs from tools/scripts/target-verify
+                    (the pin of the tools must be the commit of src/, so for 2b75c7e a commit of this branch:
+                    the tools of develop_1.0 pin another source and refuse src/ with source_commit);
+                    the runner runs from tools/scripts/target-verify
   out/r/            the run directories; it must exist before the series starts
   r.lock, series.lock   lock files, made by the runner
 $HOME/verify-53-v3/patched/scripts/.venv/bin/python3   Python that imports grpc (1.80 or later), yaml and google.protobuf
@@ -717,7 +723,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_a912c6b_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_2b75c7e_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -808,7 +814,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_a912c6b_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_2b75c7e_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -945,7 +951,8 @@ process of TIMPANI was used, so the first run on a target is `B-smoke`.
 consumer each case starts `build/sa/evttask --name cbs_task ...` (sample-apps), whose worker thread
 `cbs_task` runs one Job per Event that its thread `evt_poster` posts. The TT producer runs as in
 `B-lone-on`. Build `n-on-norm`, layout `L-C`, one run per case, window 30 s. (The P1 case
-`E-l2only`, run alone, uses layout L-1: section 13.3.)
+`E-l2only`, run alone, uses layout L-1: section 13.3. The case `E-cpuset`, also run alone, is in
+section 15.)
 
 | Case | evttask options after `--name cbs_task --drain-ms 5000` | What it shows |
 |:--|:--|:--|
@@ -1017,7 +1024,7 @@ Source trees (`r_config.SOURCE_TREES`, option `--tree`, default `pr`):
 
 | Tree | Commit | Source | Builds |
 |:--|:--|:--|:--|
-| `pr` | `a912c6b72e14983538724498ab4e53609b4ac2d1` (develop_1.0, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
+| `pr` | `2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b` (head of PR #122, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
 | `dev` | `2487a6009725f7a22ecfbb4412e76690c7b2727c` (develop_1.0 before PR #87) | `$HOME/t26s2/src-dev` | `$HOME/t26s2/build-dev` (`o`, `n-off-norm`) |
 
 Both trees take the example programs from `$HOME/t26s2/build/ex`. That was right for the run of
@@ -1035,12 +1042,12 @@ setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-v
   --device <d> --series S --tree dev > $HOME/t26s2/out/series_<d>_S_2487a60.log 2>&1 < /dev/null &
 # after series_done exit=0 of the first one:
 setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
-  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_a912c6b.log 2>&1 < /dev/null &
+  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_2b75c7e.log 2>&1 < /dev/null &
 ```
 
 `r_series.py` calls `r_case.py ... --case B-share --rep <k> --series S --tree <t>` and at the end
 `r_summary.py --device <d> --series S --tree <t>`. Run names carry the short commit of the tree:
-`<d>_a912c6b_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
+`<d>_2b75c7e_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
 `B-share_1` run of series B, so series S needs an `out/r` without a series B run. To repeat a
 series, move `out/r` and `out/trace` aside together: the pre-check refuses a run whose saved
 trace is still in `out/trace` (`trace_file_exists`).
@@ -1250,7 +1257,7 @@ The first run of the P1 order (source `e15c350`, tools `f1ecfe7`) showed four er
 of these tools (verdict sections 3.1 to 3.4). The source under test was the same
 (`r_config.CODE_COMMIT` stayed `e15c350` for that re-run; the run of 2026-12-14 used `6d81e41`,
 which is `e15c350` plus the commit `50cbfd7`, one DMISS report per workload; the pin is now
-`a912c6b`, section 14). The series B, E and S and the other cases do not
+`2b75c7e`, section 14). The series B, E and S and the other cases do not
 change, except for the key `cbs_task_expected_cpus_S0` to `_S3` that every run with `cbs_task`
 now writes into `result.txt` (no other case judges it).
 
@@ -1385,6 +1392,12 @@ What only a target run on `develop_1.0` can show:
   and not in the wait of a running task, so `tt_task` and `cbs_task` should still show no `openat`
   and no `close` in the 10 s; no device has confirmed it.
 
+The pinned source `2b75c7e` is one commit on top of `a912c6b`: `timpani-n/src/main.cpp`, the new
+header `timpani-n/src/l2_cpu_check.h` and one more unit test program of timpani-n
+(`test_l2_cpu_check`, so 19 in `tests/`). timpani-o, the proto files, the BPF programs, the
+libraries and the sample programs are the same. What the table above says about `a912c6b` holds
+for it too. What the new commit means for the cases is in section 15.
+
 ### 14.2 Commit names
 
 Line references in the comments of the tools (`file:line at <commit>`) give the line numbers of
@@ -1392,7 +1405,8 @@ the commit they name.
 
 | Name | What it is | In `develop_1.0` |
 |:--|:--|:--|
-| `a912c6b` | The baseline and the pinned source | yes |
+| `a912c6b` | The baseline | yes |
+| `2b75c7e` | `a912c6b` plus the allowed-CPU check, head of PR #122. The pinned source | not yet |
 | `ac9ba39` | timpani-n with the backup replenisher (PR #85). Line references of the runner | yes |
 | `1678138` | The Event core on top of `ac9ba39`. Line references of the series E tools | no. Its changes came with PR #87, where some line numbers differ |
 | `581bb2e` | Head of PR #87. The `pr` tree of the series S run | yes |
@@ -1405,3 +1419,102 @@ the commit they name.
 `runner.md`, `NOTES`, "design" with a letter, `D-<n>`, `C-<n>` and `OPEN-<n>` in the comments
 name the design notes of the tools. They are not files of this repository. "Verdict" names a
 verdict comment on issue #53.
+
+## 15. Case `E-cpuset`: allowed-CPU check before an L2 task is bound
+
+The pinned source `2b75c7e` binds an L2 task only when its thread may run on the CPU of the table
+(SRS-008 FR-N-033, AC-008-19). If not, timpani-n writes one error line per task and cause,
+leaves the thread as it is, and binds it by the late binding scan (1 s) once the thread may run
+there. `E-cpuset` shows both halves. It is `E-norm` with one difference: evttask starts outside
+the isolated cpuset, and the runner moves it in later. Build `n-on-norm`, layout L-C,
+`wl_both.yaml`, window 30 s. Build as in section 10. It is not in the run order of a series:
+
+```bash
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <d> --case E-cpuset --rep 1
+python3 $HOME/t26s2/tools/scripts/target-verify/r_summary.py --device <d> --series E
+```
+
+### 15.1 Steps
+
+A missed step gives `result=setup_failed` with the step name as `reason`; the stop path always
+runs.
+
+| Step | What |
+|:--|:--|
+| `consumer`, `producer`, `placement_move` | evttask starts as a plain child: not in `rt-isolated/t26r`, no affinity call, so it has the CPUs of the runner (a pre-check refuses a runner that may use an isolated CPU). Producer and `tt_task` as in `E-norm` |
+| `scx`, `n`, `mock` | As in `E-norm` |
+| `blocked` (20 s) | Waits for one `TableApplied ... success=1` at timpani-o for each table timpani-n has received (timpani-o can push a table with the TT workload alone first) and, at timpani-n, `[main] Table applied with unresolved task(s): cbs_task` and `[main] L2 task not bound: task=cbs_task cpu=<CBS CPU> allowed=<list> reason=CPU_NOT_ALLOWED`. A CBS registration line ends the step at once |
+| `blocked_hold` | Holds 5 s (`Limits.cpuset_hold_s`, five scans), then reads the facts below. A wrong fact, or a `success=0` at timpani-o, fails the step and is named in `setup_failed_detail` |
+| `cpuset_move` | Writes the pid of evttask to `cgroup.procs` of the run cgroup, then pins `cbs_task` to the CBS CPU first and the other two threads to the TT CPU |
+| `placement_S0` | Snapshot S0 with the rules of every case |
+| `cpuset_binding` (10 s) | Waits for `Late binding: found` with `cbs_task`, the CBS registration line and `Late binding done: unresolved=-`, in this order. The done line is T0 |
+
+Then S1, the window, S2, S3 and the stop path of series E.
+
+### 15.2 Keys and checks
+
+Keys of `result.txt`, facts at the end of the hold: `cpuset_cbs_cpu` (the CBS CPU of the layout),
+`cpuset_unresolved`, `cpuset_not_bound_lines`, `cpuset_not_bound_cpu`,
+`cpuset_not_bound_allowed`, `cpuset_not_bound_reason`, `cpuset_found_lines`,
+`cpuset_cbs_registered_lines`, `cpuset_evt_activated_lines` (lines `[main] Activated L2 Event
+source cbs_task`), `cpuset_cbs_policy`, `cpuset_cbs_allowed` (read with `sched_getaffinity`, the
+call of timpani-n), `cpuset_tt_registered_lines`, `cpuset_tt_policy`.
+After the move: `cpuset_move_start_unix`, `cpuset_move_end_unix`,
+`cpuset_found_before_move_lines`, `cpuset_found_unix`, `cpuset_registered_unix`,
+`cpuset_done_unix`, `cpuset_done_after_move_s` (from the last pin; it can be below 0, see below).
+
+| Check | Cases | Passes when |
+|:--|:--|:--|
+| `check_l2_blocked` | `E-cpuset` | One "not bound" line with the CBS CPU and `CPU_NOT_ALLOWED`; only `cbs_task` unresolved; no `Late binding: found` line; no CBS registration line; no activation line of its Event source; `cbs_task` not SCHED_EXT (policy 7); its CPU list equals the one in the line and does not have the CBS CPU; `tt_task` registered and SCHED_EXT |
+| `check_l2_bound_after_move` | `E-cpuset` | No found line before the move; found, registered and done in this order after the move began; done at most 3 s after the last pin |
+| `check_l2_not_bound` | every B and E case | N `l2_not_bound_lines` is 0 in `E-norm` and `B-late-t` and 1 in `E-cpuset`; `record` in the others. In `B-late` (L-C) `cbs_task` is on the TT CPU until the runner pins it, so the line can appear there |
+| `check_late_found_count` | every B and E case | N `late_binding_found_lines` is 0 in `E-norm`, 1 in `E-cpuset`, 1 or 2 in `B-late-t` (one scan can find both applications, or two scans one each); `record` in the others. More lines mean that timpani-n goes on applying the table after the binding |
+
+The cgroup move alone already allows `cbs_task` on every isolated CPU, so a scan between the
+move and the last pin binds it a moment earlier. That is a good run.
+
+Records: `cpuset_cbs_allowed_proc` (the same list from `/proc`; it can have more CPUs, because it
+also names CPUs that are not online), and the DMISS lines of `tt_task` in the 3 s before and
+after the found line, `cpuset_tt_dmiss_3s_before` and `cpuset_tt_dmiss_3s_after`. The late
+binding applies the whole table again, so the TT slots are written again too; these two numbers
+record what that does to `tt_task`. They are not judged. After a `Threshold exceeded` line a
+workload prints no more DMISS lines until the next apply.
+
+### 15.3 The checks of `E-norm` in this case
+
+All of them are applied unchanged. Where the late binding could have broken one:
+
+| Rule | Why it holds |
+|:--|:--|
+| Posts before the binding | They are rejected `E_INACTIVE` and are no arrivals. `E-norm` has them too, only fewer. `check_evt_post_sum` counts them by reason; no check of `E-norm` limits them |
+| `check_evt_posts_min` | Counts from the first `Activated` line, which comes with the binding |
+| `check_evt_posts_max` | Counts from the start of evttask; the poster keeps its period also outside the cpuset |
+| `check_evt_binding`, `check_evt_source_state` | The source was never active before, so this is bind generation 1, and nothing is deactivated |
+| `check_registered_tids` | The TT registration line comes twice with the same thread id; distinct ids are counted |
+| `check_tt_dmiss_window` | The window starts 10 s after T0, and the second `Received table` line resets the threshold count |
+| `check_n_replenisher` | Reads the last `watches` line, 1 after the second apply |
+| `check_placement`, migrations, foreign threads | S0 is taken after the move, and the deltas are S1 to S3, both after the binding |
+| `check_late_binding` and the `late_*` keys | Only for `B-late` and `B-late-t`; this case has its own keys |
+
+One limit is the same as in `E-norm`. An unbound worker looks at its source every 10 ms
+(`EVT_BACKOFF_NS` in `sample-apps/src/libtimpani_evt.c`), which is longer than D = 5 ms, and
+posts are accepted from the activation on. So the first Event after the binding can be taken too
+late, and `check_evt_no_dmiss` then fails with correct code. Expect this in about 6 % of the runs
+of `E-norm` and of `E-cpuset`: with 0.5 ms of work the Job is late when the worker still sleeps
+more than 4.5 ms, which with uniform phases and a period of 25 ms is 5.5² / (2 × 10 × 25). That
+is a calculation, not a measurement. The check stays as it is. Read a failure this way:
+
+- `evt_cnt_missed=1` and the record `evt_first_dmiss_after_active_s` below 0.2 (the time from the
+  activation of the source to the first line `[EvtFaultPoller] L2 dmiss: task=cbs_task dmiss=1`;
+  the poller looks every 100 ms): the start effect above, not an error of the allowed-CPU check.
+- Anything else, that is more misses or a later one: a finding.
+
+To repeat the case, first move its run directory out of `out/r` (the runner takes rep 1 only and
+refuses an existing directory), keep it, and report both runs.
+
+### 15.4 What only a device run shows
+
+- That a thread started by the runner really has no isolated CPU, and that a write to
+  `cgroup.procs` gives all three threads the isolated CPUs.
+- That the found line comes within 3 s of the move, and what the second apply does to `tt_task`.
+- That the first Events after the binding cause no DMISS or MIT violation.

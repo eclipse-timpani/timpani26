@@ -131,13 +131,13 @@ def test_paths_for_puts_everything_under_home_t26s2():
 
 
 def test_run_name_matches_readme_format():
-    assert r_config.run_name("b1", "R1-a", 1) == "b1_a912c6b_R1-a_1"
+    assert r_config.run_name("b1", "R1-a", 1) == "b1_2b75c7e_R1-a_1"
 
 
-def test_code_commit_is_the_develop_pin():
-    # develop_1.0 at the merge of PR #112; the short form is its prefix.
-    assert r_config.CODE_COMMIT == "a912c6b72e14983538724498ab4e53609b4ac2d1"
-    assert r_config.CODE_COMMIT7 == "a912c6b"
+def test_code_commit_is_the_pin_of_pr_122():
+    # The head of PR #122 (allowed-CPU check); the short form is its prefix.
+    assert r_config.CODE_COMMIT == "2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b"
+    assert r_config.CODE_COMMIT7 == "2b75c7e"
     assert r_config.CODE_COMMIT.startswith(r_config.CODE_COMMIT7)
 
 

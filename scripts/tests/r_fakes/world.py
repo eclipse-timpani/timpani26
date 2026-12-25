@@ -15,6 +15,9 @@ make_deps() returns the runner's Deps for that world with short limits.
 FakeKernel plays the kernel's part where a fake program cannot: when the
 fake timpani-n dies (also by SIGKILL) the scheduler is detached, and the
 /proc entries of dead processes disappear.
+The cpuset rules that E-cpuset needs: a process that joins the run cgroup
+gets the isolated CPUs for all its threads, and a thread outside it cannot
+be pinned to an isolated CPU (EINVAL).
 """
 
 from __future__ import annotations
@@ -35,9 +38,10 @@ SCRIPTS = FAKES.parent.parent
 TV = SCRIPTS / "target-verify"
 sys.path.insert(0, str(TV))
 
-import r_config  # noqa: E402  (path set above)
+import fakelib  # noqa: E402  (path set above)
+import r_config  # noqa: E402
 from r_case_deps import CgroupOps, Deps  # noqa: E402
-from r_place_cpus import format_cpu_list  # noqa: E402
+from r_place_cpus import format_cpu_list, parse_cpu_list  # noqa: E402
 from r_precheck import ProbeResult  # noqa: E402
 from r_precheck_sys import our_processes  # noqa: E402
 from r_proc import REAL_CLOCK  # noqa: E402
@@ -46,16 +50,18 @@ TEST_WINDOW_S = 1
 # app_ready_s is not short: a fake application is two interpreter starts
 # (the exec wrapper, then the fake), and that took more than 2 s on a
 # loaded machine. A wait that succeeds ends early, so only the tests of a
-# thread set that never appears wait this long.
+# thread set that never appears wait this long. o_ready_s for the same
+# reason: with 2 s the start of the fake timpani-o timed out under load.
 TEST_LIMITS = r_config.Limits(
-    clock_first_sample_s=3.0, sink_ready_s=3.0, o_ready_s=2.0,
+    clock_first_sample_s=3.0, sink_ready_s=3.0, o_ready_s=10.0,
     app_ready_s=10.0, scx_first_sample_s=3.0, n_ready_s=3.0, mock_exit_s=3.0,
     table_ready_s=3.0, settle_s=0.3, s2_offset_s=0.6, poll_s=0.05,
     n_sigint_s=1.0, n_sigterm_s=1.0, kill_wait_s=3.0, detach_wait_s=2.0,
     app_sigint_s=1.0, app_sigterm_s=1.0, sigterm_s=1.0, tool_s=10.0,
     stats_tool_s=20.0, recovery_s=5.0, reader_join_s=2.0,
-    late_app_delay_s=0.3, late_bind_wait_s=3.0)
+    late_app_delay_s=0.3, late_bind_wait_s=3.0, cpuset_hold_s=0.3)
 SUDO_IDS = (4242, 4343)
+RUNNER_CPUS = frozenset({0, 1})
 STAT_PROCESSOR_INDEX = 39 - 3     # field 39 (proc(5)), fields start at 3
 NET_HEADER = ("  sl  local_address rem_address   st tx_queue rx_queue tr "
               "tm->when retrnsmt   uid  timeout inode\n")
@@ -222,12 +228,52 @@ def _rewrite_allowed(task: Path, cpus: FrozenSet[int]) -> None:
     os.replace(task / ".stat.tmp", task / "stat")
 
 
+def _isolated(world: World) -> FrozenSet[int]:
+    return r_config.DEFAULT_CONFIG.devices[world.device_id].isolated_cpus
+
+
+def _in_run_cgroup(world: World, pid: str) -> bool:
+    procs = world.roots.cgroup / "rt-isolated/t26r/cgroup.procs"
+    return procs.exists() and pid in procs.read_text().split()
+
+
+def allowed_of(world: World, tid: int) -> FrozenSet[int]:
+    """sched_getaffinity on the fake /proc; 0 is the runner."""
+    if tid == 0:
+        return RUNNER_CPUS
+    for line in (_task_dir(world, tid) / "status").read_text().splitlines():
+        if line.startswith("Cpus_allowed_list:"):
+            return parse_cpu_list(line.split(":", 1)[1])
+    raise OSError(errno.ESRCH, f"no thread {tid}")
+
+
+def fake_join(world: World):
+    """A write to cgroup.procs: the cpuset gives every thread its CPUs."""
+    def join(directory: Path, pid: int) -> None:
+        if "join_fails" in world.modes:
+            raise OSError(errno.EACCES, "Permission denied")
+        with open(directory / "cgroup.procs", "a") as procs:
+            procs.write(f"{pid}\n")
+        with fakelib.stat_lock(world.shared):
+            for task in (world.roots.proc / str(pid) / "task").iterdir():
+                _rewrite_allowed(task, _isolated(world))
+    return join
+
+
 def fake_ops(world: World):
-    """setaffinity, cgroup mkdir/rmdir and chown on the fake tree."""
+    """setaffinity, cgroup mkdir/rmdir/join and chown on the fake tree."""
     def setaffinity(tid: int, cpus: FrozenSet[int]) -> None:
         if "setaffinity_fails" in world.modes:
             raise OSError(errno.EINVAL, "Invalid argument")
-        _rewrite_allowed(_task_dir(world, tid), cpus)
+        task = _task_dir(world, tid)
+        if "cbs_pin_fails" in world.modes and \
+                (task / "comm").read_text().strip() == "cbs_task":
+            raise OSError(errno.EINVAL, "Invalid argument")
+        if cpus & _isolated(world) and \
+                not _in_run_cgroup(world, task.parent.parent.name):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        with fakelib.stat_lock(world.shared):
+            _rewrite_allowed(task, cpus)
 
     def mkdir(path: Path) -> None:
         if "mkdir_fails" in world.modes:
@@ -244,7 +290,8 @@ def fake_ops(world: World):
     def chown(path: Path, uid: int, gid: int) -> None:
         world.chowned.append((str(path), uid, gid))
 
-    return setaffinity, CgroupOps(mkdir=mkdir, rmdir=rmdir), chown
+    return setaffinity, CgroupOps(mkdir=mkdir, rmdir=rmdir,
+                                  join=fake_join(world)), chown
 
 
 def _which(world: World):
@@ -285,7 +332,7 @@ def make_deps(world: World, config: r_config.RunnerConfig = None,
         roots=world.roots, home=world.paths.home, clock=REAL_CLOCK, euid=0,
         sudo_ids=SUDO_IDS, sudo_user="tester", python=sys.executable,
         stdbuf=(), place_prefix=place_prefix, setaffinity=setaffinity,
-        getaffinity=lambda pid: frozenset({0, 1}), cgroup=cgroup,
+        getaffinity=lambda tid: allowed_of(world, tid), cgroup=cgroup,
         chown=chown, which=_which(world),
         venv_probe=lambda path: ProbeResult(0, "1.80.1"),
         self_dir=world.paths.tools_dir, base_env=_env(world, config),

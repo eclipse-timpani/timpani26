@@ -82,7 +82,9 @@ def main():
                 fk.atomic_write(shared / "o_cbs_cpu", str(cbs_cpu))
         while (shared / f"applied_{state['applied'] + 1}").exists():
             state["applied"] += 1
-            ok = 0 if fk.has("table_fails") else 1
+            failed = fk.has("table_fails") or (
+                fk.has("table2_fails") and state["applied"] == 2)
+            ok = 0 if failed else 1
             fk.say(f"[Orchestrator] TableApplied from t26s2 "
                    f"table=t{state['applied']} success={ok}")
 

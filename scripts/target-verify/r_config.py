@@ -32,10 +32,11 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-# The source under test: develop_1.0 at the merge of PR #112. The tools
-# are checked out apart from it (Paths.tools_tree), at their own commit.
-CODE_COMMIT = "a912c6b72e14983538724498ab4e53609b4ac2d1"
-CODE_COMMIT7 = "a912c6b"
+# The source under test: the head of PR #122 (the allowed-CPU check before
+# an L2 task is bound), one commit on develop_1.0 at a912c6b. The tools are
+# checked out apart from it (Paths.tools_tree), at their own commit.
+CODE_COMMIT = "2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b"
+CODE_COMMIT7 = "2b75c7e"
 # develop_1.0 before PR #87 (the "dev" tree of series S).
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"
 COMMIT7_LEN = 7
@@ -262,6 +263,9 @@ class Case:
     app: str = APP_FCW        # consumer program: FCW consumer or evttask
     producer: bool = True     # start the TT producer (E-l2only: no)
     late_apps: bool = False   # start the applications after the table
+    # Start the consumer outside the run cgroup, without an affinity call,
+    # and move it in after the table (E-cpuset, r_case_cpuset.py).
+    consumer_outside: bool = False
 
 
 @dataclass(frozen=True)
@@ -319,6 +323,9 @@ class Limits:
     # long after the last start. The 3 s judgement is in r_summary_b.py.
     late_app_delay_s: float = 5.0
     late_bind_wait_s: float = 10.0
+    # E-cpuset: how long the task stays blocked after the table, five
+    # scans of the 1 s late binding period of timpani-n.
+    cpuset_hold_s: float = 5.0
 
 
 @dataclass(frozen=True)
@@ -391,13 +398,15 @@ def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
           consumer: bool = True, stop_offset_s: Optional[int] = None,
           devices: FrozenSet[str] = ALL_DEVICES, pin_exact: bool = False,
           sampler: bool = True, app: str = APP_FCW,
-          producer: bool = True, late_apps: bool = False) -> Case:
+          producer: bool = True, late_apps: bool = False,
+          consumer_outside: bool = False) -> Case:
     return Case(name=name, build=build, layout=layout, workload=workload,
                 consumer=consumer, consumer_args=consumer_args,
                 producer_args=(), window_s=window_s, reps=reps,
                 stop_offset_s=stop_offset_s, devices=devices,
                 pin_exact=pin_exact, sampler=sampler, app=app,
-                producer=producer, late_apps=late_apps)
+                producer=producer, late_apps=late_apps,
+                consumer_outside=consumer_outside)
 
 
 def _b_case(name: str, build: str, layout: str,
@@ -418,13 +427,14 @@ B_CASES: Tuple[Case, ...] = (
 
 def _e_case(name: str, evt_args: Tuple[str, ...],
             stop_offset_s: Optional[int] = None, workload: str = WL_BOTH,
-            producer: bool = True, layout: str = "L-C") -> Case:
+            producer: bool = True, layout: str = "L-C",
+            consumer_outside: bool = False) -> Case:
     """An E case: build and layout of B-lone-on (ON build, cbs_task alone
     on its CPU), evttask in place of the FCW consumer."""
     return _case(name, "n-on-norm", layout, evt_args, E_WINDOW_S, B_REPS,
                  workload=workload, stop_offset_s=stop_offset_s,
                  pin_exact=True, sampler=False, app=APP_EVT,
-                 producer=producer)
+                 producer=producer, consumer_outside=consumer_outside)
 
 
 E_CASES: Tuple[Case, ...] = (
@@ -444,11 +454,15 @@ E_CASES: Tuple[Case, ...] = (
 # whose node file has one CPU, so timpani-o can only place cbs_task on the
 # CPU the runner pins it to; B-late-t is B-late on layout L-T (the other
 # threads of the applications on the CPU of cbs_task, not of tt_task).
+# For the allowed-CPU check of timpani-n (FR-N-033, AC-008-19): E-cpuset is
+# E-norm with evttask outside the isolated cpuset when the table comes; the
+# runner moves it in cpuset_hold_s after the table (r_case_cpuset.py).
 LATE_CASE = "B-late"
 LATE_T_CASE = "B-late-t"
 LATE_CASES = (LATE_CASE, LATE_T_CASE)
 L2ONLY_CASE = "E-l2only"
 L2ONLY_LAYOUT = "L-1"
+CPUSET_CASE = "E-cpuset"
 LATE_T_LAYOUT = "L-T"
 # The P1 cases whose summary row judges the CPU of the CBS registration
 # against the runner's pin (r_summary_p1.check_cbs_cpu_is_table_cpu).
@@ -459,6 +473,7 @@ P1_CASES: Tuple[Case, ...] = (
             layout=L2ONLY_LAYOUT),
     _b_case(LATE_T_CASE, "n-on-norm", LATE_T_LAYOUT, (), B_WINDOW_S,
             late_apps=True),
+    _e_case(CPUSET_CASE, EVT_NORM, consumer_outside=True),
 )
 
 
@@ -600,7 +615,8 @@ def is_traced(series: Optional[str], rep: int) -> bool:
 
 # The series whose summary lists a run of a P1 case.
 P1_CASE_SERIES: Mapping[str, str] = types.MappingProxyType({
-    LATE_CASE: SERIES_B, LATE_T_CASE: SERIES_B, L2ONLY_CASE: SERIES_E})
+    LATE_CASE: SERIES_B, LATE_T_CASE: SERIES_B, L2ONLY_CASE: SERIES_E,
+    CPUSET_CASE: SERIES_E})
 
 
 def series_of_case(case_name: str) -> Optional[str]:

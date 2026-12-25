@@ -12,8 +12,8 @@ report is plain text, one fact per line, so that two runs can be compared
 with diff. A request states which value it expects.
 
 The matched strings are the ones in timpani-n/src (main.cpp, bpf_loader.cpp,
-replenisher.cpp, replenish_report.cpp, fault_monitor.cpp). A log of a build
-that does not print a line gives 0 or "-" for it.
+replenisher.cpp, replenish_report.cpp, fault_monitor.cpp, l2_cpu_check.h).
+A log of a build that does not print a line gives 0 or "-" for it.
 
 With --window START END (unix seconds) the DMISS lines of FaultMonitor are
 also counted by the case runner's stamp ("<unix seconds> <line>", r_proc):
@@ -63,6 +63,10 @@ COUNTED_LINES = (
     ("cbs_tasks_registered", "[main] Registered CBS task in BPF: "),
     ("cbs_cpu_not_isolated", " is not an isolated CPU, no "),
     ("cbs_entries_rejected", "[main] CBS entry rejected"),
+    # l2_cpu_check.h l2_not_bound_line: one line per task and cause
+    ("l2_not_bound_lines", "[main] L2 task not bound: "),
+    # main.cpp run_late_binding_scan: one line per re-apply of the table
+    ("late_binding_found_lines", "[main] Late binding: found "),
     ("recovery_evictions", "[main] Evicting workload "),
     ("cbs_states_deleted", "[main] Deleted CBS state "),
     ("shutdown_seen", "Shutting down..."),

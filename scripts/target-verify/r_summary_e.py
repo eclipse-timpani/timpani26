@@ -29,7 +29,7 @@ import dataclasses
 from typing import Callable, List, Sequence, Tuple
 
 import r_summary_e_rules as rules
-from r_config import L2ONLY_CASE
+from r_config import CPUSET_CASE, L2ONLY_CASE
 from r_summary_b import (ENQ_LAST_RECORD_CHECKS, ENQ_LAST_RECORD_DEVICES,
                          b_common_checks)
 from r_summary_core import NA, RECORD, Check, Run, device_of, value
@@ -40,6 +40,8 @@ from r_summary_e_jobs import common_e_checks
 
 E_PREFIX = "E-"
 THROTTLE_CASES = (MISS, FULL)
+# Cases with the evttask options of E-norm, judged as E-norm.
+NORM_LIKE_CASES = (L2ONLY_CASE, CPUSET_CASE)
 SINK_CHECK = "check_sink_faults"
 Key = Tuple[str, str]
 
@@ -61,8 +63,8 @@ def records_on_device(run: Run, checks: Sequence[Check]) -> List[Check]:
 def e_checks(run: Run, common: Sequence[Check]) -> Tuple[Check, ...]:
     """The common checks without the B sink check (fault_checks has the
     series E one), the B-common ones, then the series E checks. E-l2only
-    has the options of E-norm and is judged as E-norm."""
-    if run.case == L2ONLY_CASE:
+    and E-cpuset have the options of E-norm and are judged as E-norm."""
+    if run.case in NORM_LIKE_CASES:
         run = dataclasses.replace(run, case=NORM)
     base = [c for c in common if c.name != SINK_CHECK]
     return tuple(records_on_device(
@@ -129,6 +131,16 @@ def _sure_misses(run: Run) -> str:
         rules.sure_misses(evt_args(run.case), received))
 
 
+def _first_dmiss_s(run: Run) -> str:
+    """From the activation of the source to the first L2 dmiss line; n/a
+    without one. For reading a failed check_evt_no_dmiss: an unbound worker
+    looks at its source every 10 ms, so the first Event after the activation
+    can be taken after its deadline (README 15.3)."""
+    start = rules.to_float(value(run, "E", "n_activated_first_unix"))
+    first = rules.to_float(value(run, "E", "n_dmiss_first_unix"))
+    return NA if start is None or first is None else f"{first - start:.3f}"
+
+
 E_DERIVED: Tuple[Tuple[Callable[[str], bool], str,
                        Callable[[Run], str]], ...] = (
     (is_e_case, "evt_active_s", _active_s),
@@ -136,4 +148,6 @@ E_DERIVED: Tuple[Tuple[Callable[[str], bool], str,
     (is_e_case, "evt_posts_margin", _posts_margin),
     (is_e_case, "evt_mit_expected", _mit_range),
     (is_e_case, "evt_sure_misses", _sure_misses),
+    (lambda case: case == NORM or case in NORM_LIKE_CASES,
+     "evt_first_dmiss_after_active_s", _first_dmiss_s),
 )

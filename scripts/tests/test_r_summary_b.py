@@ -30,7 +30,7 @@ import r_summary  # noqa: E402
 import r_summary_b  # noqa: E402
 import timpani_log_stats  # noqa: E402
 
-COMMIT = "a912c6b"
+COMMIT = "2b75c7e"
 
 RESULT = {"result": "completed", "exit_status": "0", "placement_S0_ok": "1",
           "placement_S1_ok": "1", "placement_S2_ok": "1",
@@ -45,6 +45,7 @@ N_BASE = {"lines_total": "400", "bpf_load_failed": "0",
           "replenisher_start_failed": "0", "replenisher_not_running": "0",
           "replenisher_fifo_not_applied": "0", "tables_received": "2",
           "cbs_cpu_not_isolated": "0", "cbs_entries_rejected": "0",
+          "l2_not_bound_lines": "0", "late_binding_found_lines": "0",
           "tt_dmiss_within_limit": "0", "tt_dmiss_no_limit": "0",
           "tt_dmiss_threshold": "0", "cbs_budget_us_last": "2000",
           "cbs_period_us_last": "18000", "replenisher_watches_last": "1",

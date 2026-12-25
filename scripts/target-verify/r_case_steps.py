@@ -13,7 +13,10 @@ P1 order: a case with producer=False (E-l2only) starts no producer; a
 case with late_apps=True (B-late) starts scx_watch, timpani-n and
 mock_pullpiri first, waits for the applied table and late_app_delay_s,
 then starts and places the applications and waits for the late binding
-(r_case_late.py). The tree kind of the application logs (tree_kind,
+(r_case_late.py). E-cpuset (consumer_outside=True) starts evttask outside
+the run cgroup, waits until timpani-n has refused to bind cbs_task, then
+moves evttask in and waits for the late binding (r_case_cpuset.py). The
+tree kind of the application logs (tree_kind,
 r_case_ready.tree_kind) is noted by the stop path, when the logs are
 complete (a header line can come after readiness).
 
@@ -26,8 +29,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
+import r_case_cpuset
 import r_case_late
 import r_case_ready as ready
 import r_case_trace
@@ -45,6 +49,7 @@ from r_place import (check_snapshot, consumer_roles, expected_allowed,
                      format_cpu_list, move_tasks, producer_roles,
                      take_snapshot, threads_of)
 from r_place_report import parse_registrations
+from r_place_types import ROLE_TT
 from r_proc import read_stamped, run_tool, wait_until
 
 __all__ = ("run_setup", "timeline", "sent_unix", "exit_reason",
@@ -256,8 +261,12 @@ def start_o(ctx: RunContext) -> Optional[str]:
                     ctx.limits.o_ready_s, (("o.log", ready.O_FAILURES),))
 
 
-def _app_argv(ctx: RunContext, rel: str,
-              args: Tuple[str, ...]) -> Tuple[str, ...]:
+def _app_argv(ctx: RunContext, rel: str, args: Tuple[str, ...],
+              outside: bool) -> Tuple[str, ...]:
+    """Through the exec wrapper (run cgroup and CPUs of the unregistered
+    threads), or as a plain child that keeps the CPUs of the runner."""
+    if outside:
+        return ctx.deps.stdbuf + (f"./{rel}",) + args
     procs = _cgroup_dir(ctx) / "cgroup.procs"
     cpus = expected_allowed(ctx.device, ctx.layout, ctx.case.name, STAGE_S0,
                             UNREGISTERED_ROLE, ctx.open2)
@@ -284,7 +293,8 @@ def start_app(ctx: RunContext, label: str) -> Optional[str]:
     directory, rel = app_program(ctx.paths.build, ctx.case, label,
                                  ctx.paths.example)
     args = ctx.case.consumer_args if consumer else ctx.case.producer_args
-    detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args),
+    outside = consumer and ctx.case.consumer_outside
+    detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args, outside),
                               directory,
                               (("LD_LIBRARY_PATH", str(directory)),))
     if detail is not None:
@@ -297,7 +307,8 @@ def start_app(ctx: RunContext, label: str) -> Optional[str]:
                        ctx.limits.app_ready_s, ((f"{label}.log", failures),))
 
 
-def place_tasks(ctx: RunContext) -> Optional[str]:
+def find_roles(ctx: RunContext) -> Optional[str]:
+    """The threads of the applications by role, into ctx.roles."""
     proc = ctx.deps.roots.proc
     try:
         roles = {}
@@ -311,11 +322,24 @@ def place_tasks(ctx: RunContext) -> Optional[str]:
     except ValueError as exc:
         return str(exc)
     ctx.roles = roles
+    return None
+
+
+def _move(ctx: RunContext, roles: Mapping[str, int]) -> Optional[str]:
     moves = move_tasks(roles, ctx.device, ctx.layout, ctx.open2,
                        ctx.deps.setaffinity)
     errors = [f"{m.role} tid={m.tid} cpus={format_cpu_list(m.cpus)}: "
               f"{m.error}" for m in moves if m.error is not None]
     return "; ".join(errors) or None
+
+
+def place_tasks(ctx: RunContext) -> Optional[str]:
+    return find_roles(ctx) or _move(ctx, ctx.roles)
+
+
+def place_tt_task(ctx: RunContext) -> Optional[str]:
+    """tt_task alone: the consumer is still outside the run cgroup."""
+    return find_roles(ctx) or _move(ctx, {ROLE_TT: ctx.roles[ROLE_TT]})
 
 
 def snapshot(ctx: RunContext, label: str) -> bool:
@@ -417,15 +441,23 @@ def note_tree_kind(ctx: RunContext) -> None:
         ready.texts_of(ctx.run_file("consumer.log"))))
 
 
-def app_steps(ctx: RunContext) -> None:
-    """Applications, their placement and snapshot S0."""
+def start_apps(ctx: RunContext) -> None:
     if ctx.case.consumer:
         step(ctx, "consumer", lambda: start_app(ctx, "consumer"))
     if ctx.case.producer:
         step(ctx, "producer", lambda: start_app(ctx, "producer"))
-    step(ctx, "placement_move", lambda: place_tasks(ctx))
+
+
+def snapshot_s0(ctx: RunContext) -> None:
     step(ctx, "placement_S0", lambda: None if snapshot(ctx, STAGE_S0)
          else "the S0 placement check failed")
+
+
+def app_steps(ctx: RunContext) -> None:
+    """Applications, their placement and snapshot S0."""
+    start_apps(ctx)
+    step(ctx, "placement_move", lambda: place_tasks(ctx))
+    snapshot_s0(ctx)
 
 
 def core_steps(ctx: RunContext) -> None:
@@ -434,14 +466,19 @@ def core_steps(ctx: RunContext) -> None:
     step(ctx, "mock", lambda: start_mock(ctx))
 
 
-def wait_late(ctx: RunContext) -> Optional[str]:
-    detail, t0 = r_case_late.wait_late_binding(ctx, *_with(ctx))
+def _late_t0(ctx: RunContext, detail: Optional[str],
+             t0: Optional[float]) -> Optional[str]:
+    """Take T0 from the late binding: no second TableApplied comes."""
     if detail is not None:
         return detail
     if t0 is None:
         return "no late binding done line"
     set_t0(ctx, t0)
     return None
+
+
+def wait_late(ctx: RunContext) -> Optional[str]:
+    return _late_t0(ctx, *r_case_late.wait_late_binding(ctx, *_with(ctx)))
 
 
 def late_setup(ctx: RunContext) -> None:
@@ -452,6 +489,20 @@ def late_setup(ctx: RunContext) -> None:
     step(ctx, "late_delay", lambda: r_case_late.wait_app_delay(ctx))
     app_steps(ctx)
     step(ctx, "late_binding", lambda: wait_late(ctx))
+
+
+def cpuset_setup(ctx: RunContext) -> None:
+    """E-cpuset: evttask outside the run cgroup when the table comes, the
+    task stays blocked, then the move and the late binding."""
+    start_apps(ctx)
+    step(ctx, "placement_move", lambda: place_tt_task(ctx))
+    core_steps(ctx)
+    step(ctx, "blocked", lambda: r_case_cpuset.wait_blocked(ctx))
+    step(ctx, "blocked_hold", lambda: r_case_cpuset.hold_blocked(ctx))
+    step(ctx, "cpuset_move", lambda: r_case_cpuset.move_consumer(ctx))
+    snapshot_s0(ctx)
+    step(ctx, "cpuset_binding", lambda: _late_t0(
+        ctx, *r_case_cpuset.wait_binding(ctx)))
 
 
 def run_setup(ctx: RunContext) -> None:
@@ -467,6 +518,8 @@ def run_setup(ctx: RunContext) -> None:
     step(ctx, "o", lambda: start_o(ctx))
     if ctx.case.late_apps:
         late_setup(ctx)
+    elif ctx.case.consumer_outside:
+        cpuset_setup(ctx)
     else:
         app_steps(ctx)
         core_steps(ctx)

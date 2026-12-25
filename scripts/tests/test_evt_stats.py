@@ -209,6 +209,11 @@ def test_poller_lines_give_the_reported_value_and_overflow_totals():
             found["n_overflow_total_last"]) == ("2", "7", "7")
 
 
+def test_first_dmiss_line_of_the_task_gives_its_stamp():
+    assert facts()["n_dmiss_first_unix"] == "1796600001.000000"
+    assert facts(n="")["n_dmiss_first_unix"] == "n/a"
+
+
 def test_runtime_problem_lines_are_counted():
     n_log = N_LOG + ("1796600002.000000 [EvtRuntime] pin failed for L2 source cbs_task "
                      "(NO_FREE_SLOT): it stays inactive\n")
