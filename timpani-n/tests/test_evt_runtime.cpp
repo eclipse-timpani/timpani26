@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // Feature 008 P1: EvtRuntime, the daemon wiring of the Event object (owner,
-// DeadlineMonitor, fault poller). Runs on a real mapping under the
-// library's test object name TIMPANI_EVT_SHM_PATH; Events are posted
-// through libtimpani_evt as an application would.
+// fault poller). Since feature 013 P1 the DeadlineMonitor is outside; a test
+// that needs a miss runs one with an EvtDeadlineSource (MonitoredRuntime).
+// Runs on a real mapping under the library's test object name
+// TIMPANI_EVT_SHM_PATH; Events are posted through libtimpani_evt as an
+// application would.
 
 #include <gtest/gtest.h>
 #include <pthread.h>
@@ -14,13 +16,16 @@
 #include <condition_variable>
 #include <cstdint>
 #include <future>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "../../sample-apps/src/timpani_evt.h"
+#include "deadline_monitor.h"
 #include "dmiss_report_gate.h"
+#include "evt_deadline_source.h"
 #include "evt_runtime.h"
 #include "timpani_evt_test_util.h"
 
@@ -31,8 +36,10 @@
 namespace {
 
 using evt_test::Ld;
+using timpani::node::DeadlineMonitor;
 using timpani::node::DmissReportGate;
 using timpani::node::EvtBinding;
+using timpani::node::EvtDeadlineSource;
 using timpani::node::EvtFaultKind;
 using timpani::node::EvtRuntime;
 using timpani::node::EvtRuntimeConfig;
@@ -99,10 +106,10 @@ EvtRuntimeConfig TestConfig(std::vector<std::string>* logs = nullptr)
 {
     EvtRuntimeConfig c;
     c.shm_name = TIMPANI_EVT_SHM_PATH;
-    c.scan_period_ns = kScanNs;
-    c.monitor_priority = timpani::node::DeadlineMonitor::NO_RT_PRIORITY;
     c.poll_period_ns = kPollNs;
     c.log = [logs](const std::string& line) {
+        static std::mutex mu;  // the poller and the test thread both log
+        std::lock_guard<std::mutex> lock(mu);
         if (logs) logs->push_back(line);
     };
     return c;
@@ -140,6 +147,37 @@ uint32_t BindGenOf(const timpani_evt_slot* sl)
     return static_cast<uint32_t>(Ld(sl->gen) & 0xFFFFFFFFu);
 }
 
+// Runs a runtime and a monitor in the order of the daemon (LLD-013 §7):
+// object, monitor, poller; stop in the reverse order, so that the monitor
+// never scans an unmapped object.
+class MonitoredRuntime
+{
+  public:
+    explicit MonitoredRuntime(EvtRuntime& rt) : rt_(rt) {}
+    ~MonitoredRuntime() { Stop(); }
+
+    bool Start()
+    {
+        if (!rt_.create_object()) return false;
+        source_.reset(new EvtDeadlineSource(rt_.scan_object()));
+        monitor_.reset(new DeadlineMonitor({source_.get()}, kScanNs,
+                                           DeadlineMonitor::NO_RT_PRIORITY));
+        return monitor_->start() && rt_.start_poller();
+    }
+    void Stop()
+    {
+        if (!monitor_) return;
+        rt_.stop_poller();
+        monitor_.reset();
+        rt_.remove_object();
+    }
+
+  private:
+    EvtRuntime& rt_;
+    std::unique_ptr<EvtDeadlineSource> source_;
+    std::unique_ptr<DeadlineMonitor> monitor_;
+};
+
 // Starts a runtime with one bound source; the fixture of most tests.
 class EvtRuntimeTest : public ::testing::Test
 {
@@ -150,6 +188,18 @@ class EvtRuntimeTest : public ::testing::Test
     void StartWith(const EvtBinding& b)
     {
         ASSERT_TRUE(rt.start());
+        ApplyTableWith(b);
+    }
+
+    // The same with a deadline monitor: Jobs that turn late are marked.
+    void StartMonitoredWith(const EvtBinding& b)
+    {
+        ASSERT_TRUE(monitored.Start());
+        ApplyTableWith(b);
+    }
+
+    void ApplyTableWith(const EvtBinding& b)
+    {
         rt.begin_table({b.task_name});
         ASSERT_TRUE(rt.bind_source(b));
         EXPECT_TRUE(rt.finish_table().empty());
@@ -171,6 +221,7 @@ class EvtRuntimeTest : public ::testing::Test
     std::vector<std::string> logs;
     EvtRuntime rt{[this](const EvtRuntimeReport& r) { reports.Add(r); },
                   TestConfig(&logs)};
+    MonitoredRuntime monitored{rt};  // after rt: it stops first
 };
 
 // ---- table apply ----
@@ -495,13 +546,31 @@ TEST(EvtRuntimeNoObjectTest, FailedCreateLeavesTheRuntimeUsable)
     EXPECT_FALSE(logs.empty());
 }
 
-TEST(EvtRuntimeNoObjectTest, MonitorThatCannotStartLeavesNoObject)
+TEST(EvtRuntimeNoObjectTest, PollerWithoutAnObjectIsRefused)
 {
-    // Arrange: a zero scan period, which the monitor refuses
+    // Arrange: the object step was not done
+    std::vector<std::string> logs;
+    EvtRuntime rt([](const EvtRuntimeReport&) {}, TestConfig(&logs));
+
+    // Act
+    const bool started = rt.start_poller();
+    rt.stop_poller();
+    rt.remove_object();
+
+    // Assert
+    EXPECT_FALSE(started);
+    EXPECT_EQ(rt.scan_object(), nullptr);
+    EXPECT_FALSE(rt.available());
+    EXPECT_FALSE(logs.empty());
+}
+
+TEST(EvtRuntimeNoObjectTest, PollerThatCannotStartLeavesNoObjectAfterStart)
+{
+    // Arrange: a zero poll period, which the poller refuses
     shm_unlink(TIMPANI_EVT_SHM_PATH);
     std::vector<std::string> logs;
     EvtRuntimeConfig config = TestConfig(&logs);
-    config.scan_period_ns = 0;
+    config.poll_period_ns = 0;
     EvtRuntime rt([](const EvtRuntimeReport&) {}, config);
 
     // Act
@@ -509,7 +578,7 @@ TEST(EvtRuntimeNoObjectTest, MonitorThatCannotStartLeavesNoObject)
     rt.begin_table({kTask});
     const bool bound = rt.bind_source(Binding());
 
-    // Assert: no object is left that nobody monitors
+    // Assert: no object is left whose faults nobody reports
     EXPECT_FALSE(started);
     EXPECT_FALSE(rt.available());
     EXPECT_EQ(rt.object(), nullptr);
@@ -518,12 +587,75 @@ TEST(EvtRuntimeNoObjectTest, MonitorThatCannotStartLeavesNoObject)
     EXPECT_FALSE(logs.empty());
 }
 
+// ---- object step and poller step ----
+
+TEST_F(EvtRuntimeTest, ObjectStepAndPollerStepCanBeCalledApart)
+{
+    // Act + Assert: with the object alone the runtime is not available yet
+    ASSERT_TRUE(rt.create_object());
+    EXPECT_NE(rt.scan_object(), nullptr);
+    EXPECT_EQ(rt.scan_object(), rt.object());
+    EXPECT_FALSE(rt.available());
+
+    // Act + Assert: the poller step completes the start
+    ASSERT_TRUE(rt.start_poller());
+    EXPECT_TRUE(rt.available());
+    rt.begin_table({kTask});
+    EXPECT_TRUE(rt.bind_source(Binding()));
+    rt.finish_table();
+
+    // Act + Assert: the object outlives the poller, for a running monitor
+    rt.stop_poller();
+    rt.stop_poller();
+    EXPECT_NE(rt.scan_object(), nullptr);
+    EXPECT_FALSE(rt.available());
+
+    // Act + Assert
+    rt.remove_object();
+    rt.remove_object();
+    EXPECT_EQ(rt.scan_object(), nullptr);
+    EXPECT_FALSE(rt.is_active(kTask));
+    EXPECT_LT(shm_unlink(TIMPANI_EVT_SHM_PATH), 0);  // already unlinked
+}
+
+TEST_F(EvtRuntimeTest, FailedPollerStepKeepsTheObjectForTheCaller)
+{
+    // Arrange: a monitor may already scan the object
+    EvtRuntimeConfig config = TestConfig(&logs);
+    config.poll_period_ns = 0;
+    EvtRuntime broken([](const EvtRuntimeReport&) {}, config);
+    ASSERT_TRUE(broken.create_object());
+
+    // Act
+    const bool started = broken.start_poller();
+
+    // Assert: only remove_object() unmaps it
+    EXPECT_FALSE(started);
+    EXPECT_FALSE(broken.available());
+    EXPECT_NE(broken.scan_object(), nullptr);
+}
+
+TEST_F(EvtRuntimeTest, SecondPollerStepIsRefusedAndTheFirstPollerRunsOn)
+{
+    // Arrange
+    StartMonitoredWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1));
+
+    // Act
+    const bool again = rt.start_poller();
+    Post(kTask, 2);
+
+    // Assert
+    EXPECT_FALSE(again);
+    EXPECT_TRUE(rt.available());
+    EXPECT_EQ(reports.WaitFor(EvtFaultKind::DMISS, kReportWait).count, 2u);
+}
+
 // ---- reports ----
 
 TEST_F(EvtRuntimeTest, MissesAboveTheLimitComeOutAsOneDmissReport)
 {
     // Arrange: limit 1, D = 1 ms, no worker takes the Events
-    StartWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1));
+    StartMonitoredWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1));
 
     // Act: two Events turn late and the monitor marks them
     Post(kTask, 2);
@@ -547,7 +679,7 @@ TEST_F(EvtRuntimeTest, MissesAboveTheLimitComeOutAsOneDmissReport)
 TEST_F(EvtRuntimeTest, RetainedSourceTakesTheNewDmissLimit)
 {
     // Arrange: bound with limit 5, then the same binding with limit 1
-    StartWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 5));
+    StartMonitoredWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 5));
     rt.begin_table({kTask});
     ASSERT_TRUE(rt.bind_source(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1)));
     rt.finish_table();
@@ -565,7 +697,7 @@ TEST_F(EvtRuntimeTest, RetainedSourceTakesTheNewDmissLimit)
 TEST_F(EvtRuntimeTest, MissesAtTheLimitAreNotReported)
 {
     // Arrange: limit 2
-    StartWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 2));
+    StartMonitoredWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 2));
 
     // Act
     Post(kTask, 2);
@@ -582,7 +714,7 @@ TEST_F(EvtRuntimeTest, MissesAtTheLimitAreNotReported)
 TEST_F(EvtRuntimeTest, MitViolationsComeOutAsMitViolationWithTheirCount)
 {
     // Arrange: MIT = period 50 ms, D long enough to never miss
-    StartWith(Binding(kTask, kLongDeadlineUs, kMitWindowUs, 1));
+    StartMonitoredWith(Binding(kTask, kLongDeadlineUs, kMitWindowUs, 1));
 
     // Act: three Events back to back, two of them violate the MIT
     Post(kTask, 3);
@@ -603,7 +735,7 @@ TEST_F(EvtRuntimeTest, MitViolationsComeOutAsMitViolationWithTheirCount)
 TEST_F(EvtRuntimeTest, RemovedSourceIsNoLongerReported)
 {
     // Arrange: two MIT violations wait in an open 50 ms window
-    StartWith(Binding(kTask, kLongDeadlineUs, kMitWindowUs, 1));
+    StartMonitoredWith(Binding(kTask, kLongDeadlineUs, kMitWindowUs, 1));
     Post(kTask, 3);
 
     // Act: removed before the window closes
@@ -646,7 +778,7 @@ class EvtRuntimeGateTest : public EvtRuntimeTest
     {
         std::vector<std::string> names;
         for (const auto& b : bindings) names.push_back(b.task_name);
-        ASSERT_TRUE(gated.start());
+        ASSERT_TRUE(gated_monitored.Start());
         gated.begin_table(names);
         for (const auto& b : bindings) ASSERT_TRUE(gated.bind_source(b));
         EXPECT_TRUE(gated.finish_table().empty());
@@ -668,7 +800,7 @@ class EvtRuntimeGateTest : public EvtRuntimeTest
     // Stops the runtime first: its threads write the log lines.
     bool LoggedAfterStop(const std::string& part)
     {
-        gated.stop();
+        gated_monitored.Stop();
         for (const auto& line : logs)
             if (line.find(part) != std::string::npos) return true;
         return false;
@@ -677,6 +809,7 @@ class EvtRuntimeGateTest : public EvtRuntimeTest
     DmissReportGate gate;
     EvtRuntime gated{[this](const EvtRuntimeReport& r) { reports.Add(r); },
                      GatedConfig()};
+    MonitoredRuntime gated_monitored{gated};  // after gated: it stops first
 };
 
 TEST_F(EvtRuntimeGateTest, SecondSourceOfAReportedWorkloadIsNotReported)
