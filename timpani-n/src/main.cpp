@@ -30,6 +30,7 @@
 #include "bpf_replenish_port.h"
 #include "evt_runtime.h"
 #include "fault_monitor.h"
+#include "fault_send_result.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "gpdata_writer.h"
 #endif
@@ -312,6 +313,26 @@ timpani::node::v1::FaultInfo to_evt_fault_info(
     fault.set_current_limit(is_dmiss ? report.current_limit : 0);
     fault.set_count(report.count);
     return fault;
+}
+
+// Sends a fault report to timpani-o and answers whether it was sent. A
+// report that did not go out is written to the node log as one line that
+// names the fault type and the task; it is never dropped silently. For a
+// DMISS the caller of the callback (FaultMonitor, EvtRuntime) then gives
+// the once-per-workload claim back, so the next miss reports again.
+bool report_fault_to_orchestrator(timpani::node::NodeClient& node_client,
+                                  const timpani::node::v1::FaultInfo& fault)
+{
+    return timpani::node::send_fault_or_log(
+        fault, timpani::node::v1::FaultType_Name(fault.fault_type()),
+        [&node_client](const timpani::node::v1::FaultInfo& report) {
+            return node_client.send_fault(report);
+        },
+        [](const std::string& line) {
+            // One insertion for the whole line: the TT and the L2 fault
+            // threads both print here.
+            std::cerr << "[main] " + line + "\n" << std::flush;
+        });
 }
 }  // namespace
 
@@ -706,7 +727,8 @@ int main(int argc, char** argv)
                           << " task=" << report.task_name
                           << " count=" << report.count
                           << ". Forwarding fault to Timpani-O." << std::endl;
-                node_client.send_fault(to_evt_fault_info(report));
+                return report_fault_to_orchestrator(node_client,
+                                                    to_evt_fault_info(report));
             },
             evt_config);
         if (!phase0_enabled) {
@@ -865,6 +887,8 @@ int main(int argc, char** argv)
 
         // Fault callback: invoked only when a task's cumulative dmiss exceeds
         // its current_limit (threshold filtering is done inside FaultMonitor).
+        // It answers whether the fault was sent; FaultMonitor gives the
+        // DMISS claim of a fault that was not sent back to the gate.
         //
         // IMPORTANT: This callback must ONLY send the fault event to O.
         // It must NOT perform any workload eviction (BPF cleanup, affinity
@@ -902,7 +926,7 @@ int main(int argc, char** argv)
                       << " task_hash=0x" << event.task_id_hash << std::dec
                       << " dmiss_count=" << current_dmiss << std::endl;
 
-            node_client.send_fault(fault);
+            return report_fault_to_orchestrator(node_client, fault);
         });
 
         fault_monitor.start();

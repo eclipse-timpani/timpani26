@@ -125,6 +125,16 @@ void EvtFaultTracker::clear_task(const std::string& task_name)
     sources_.erase(task_name);
 }
 
+bool EvtFaultTracker::rearm_dmiss(const std::string& task_name)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto it = sources_.find(task_name);
+    if (it == sources_.end() || !it->second.dmiss_reported) return false;
+    it->second.dmiss_reported = false;
+    it->second.dmiss_rearmed = true;
+    return true;
+}
+
 std::size_t EvtFaultTracker::source_count() const
 {
     std::lock_guard<std::mutex> lock(mu_);
@@ -164,14 +174,16 @@ void EvtFaultTracker::tick_source(const std::string& name, Source& src,
 // DDR-012 as FaultMonitor applies it to TT: report once when the count of
 // the registration exceeds a nonzero current_limit; no limit = log only.
 // Checked every tick (LLD §5.5), so a lowered limit also takes effect.
+// A re-armed source (its report was not sent) waits for its next miss.
 void EvtFaultTracker::check_dmiss(const std::string& name, Source& src,
                                   uint64_t missed, TickOut& out) const
 {
     const bool grew = missed > src.seen_missed;
     const uint64_t n = growth(missed, src.base_missed);
     const bool exceeded = src.current_limit != 0 && n > src.current_limit;
+    const bool report_waits = src.dmiss_reported || src.dmiss_rearmed;
     if (grew) src.seen_missed = missed;
-    if (!grew && (!exceeded || src.dmiss_reported)) return;
+    if (!grew && (!exceeded || report_waits)) return;
 
     std::ostringstream line;
     line << "L2 dmiss: task=" << name << " dmiss=" << n;
@@ -183,6 +195,9 @@ void EvtFaultTracker::check_dmiss(const std::string& name, Source& src,
         line << "/" << src.current_limit << " already reported";
     } else {
         src.dmiss_reported = true;
+        // Not read while dmiss_reported is set; cleared so that the two
+        // marks never hold together.
+        src.dmiss_rearmed = false;
         line << "/" << src.current_limit << " limit exceeded, reported";
         out.reports.push_back({name, EvtFaultKind::DMISS, clamp_count(n)});
     }

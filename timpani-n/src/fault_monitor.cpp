@@ -9,6 +9,48 @@
 namespace timpani {
 namespace node {
 
+namespace {
+
+// Node log line of one TT deadline miss, by its decision.
+void log_tt_dmiss(TtDmissAction action, const FaultEvent& event,
+                  uint32_t current_dmiss, uint32_t current_limit) {
+    switch (action) {
+        case TtDmissAction::REPORT:
+            std::cerr << "[FaultMonitor] Threshold exceeded: "
+                      << "workload_hash=0x" << std::hex << event.workload_id_hash
+                      << " task_hash=0x" << event.task_id_hash
+                      << std::dec
+                      << " dmiss=" << current_dmiss
+                      << " limit=" << current_limit << std::endl;
+            return;
+        case TtDmissAction::LOG_ONLY:
+            // The workload was already reported (by a TT task or an L2
+            // source): counted, written to the node log, not reported.
+            std::cerr << tt_dmiss_not_reported_line(event.workload_id_hash,
+                                                    event.task_id_hash,
+                                                    current_dmiss,
+                                                    current_limit)
+                      << std::endl;
+            return;
+        case TtDmissAction::WITHIN_LIMIT:
+            std::cout << "[FaultMonitor] Dmiss within limit: "
+                      << "task_hash=0x" << std::hex << event.task_id_hash
+                      << std::dec
+                      << " dmiss=" << current_dmiss
+                      << "/" << current_limit << std::endl;
+            return;
+        case TtDmissAction::NO_LIMIT:
+            // No current_limit configured for this task — log only
+            std::cout << "[FaultMonitor] Dmiss (no limit configured): "
+                      << "task_hash=0x" << std::hex << event.task_id_hash
+                      << std::dec
+                      << " dmiss=" << current_dmiss << std::endl;
+            return;
+    }
+}
+
+}  // namespace
+
 FaultMonitor::FaultMonitor() : running_(false), ringbuf_fd_(-1) {
 }
 
@@ -66,69 +108,66 @@ void FaultMonitor::poll_loop() {
     ring_buffer__free(rb);
 }
 
+// Counts one TT deadline miss of its task and decides it under the lock,
+// so the count, the limit and the gate are those of one table.
+FaultMonitor::DmissJudgement FaultMonitor::count_and_decide_dmiss(
+    const FaultEvent& event) {
+    std::lock_guard<std::mutex> lock(dmiss_mutex_);
+    auto key = std::make_pair(event.workload_id_hash, event.task_id_hash);
+
+    // Increment per-task cumulative dmiss counter
+    task_dmiss_counts_[key]++;
+    const uint32_t current_dmiss = task_dmiss_counts_[key];
+
+    // Check threshold: only report if current_limit is set and exceeded.
+    // No entry reads as 0, no current_limit configured for this task.
+    auto limit_it = task_current_limits_.find(key);
+    const uint32_t current_limit =
+        limit_it != task_current_limits_.end() ? limit_it->second : 0;
+
+    // Workload-level policy: if any task in the workload exceeds its
+    // limit, report the entire workload. Guard against duplicate reports
+    // for the same workload; the gate is shared with the L2 path
+    // (DmissReportGate).
+    const TtDmissDecision decision = decide_tt_dmiss(
+        current_dmiss, current_limit, event.workload_id_hash, *gate_);
+    log_tt_dmiss(decision.action, event, current_dmiss, current_limit);
+    return {current_dmiss, decision, gate_};
+}
+
+// Invoke the fault callback to send the event to Timpani-O.
+// Design Decision: This callback performs fault event transmission ONLY.
+// Workload eviction (BPF cleanup, affinity reset) is NOT performed here.
+// Eviction is exclusively triggered by Pullpiri's STOP signal, received
+// through the separate recovery_callback path in main.cpp.
+// Returns false when the event was not sent (the callback logged why).
+// Without a callback there is nobody to send to: no send failed, so the
+// answer is true and the claim of a DMISS report is kept.
+bool FaultMonitor::send(const FaultEvent& event, uint32_t dmiss_count) const {
+    if (!callback_) return true;
+    return callback_(event, dmiss_count);
+}
+
 int FaultMonitor::ring_buf_callback(void* ctx, void* data, size_t len) {
     if (len < sizeof(FaultEvent)) return 0;
     auto* self = static_cast<FaultMonitor*>(ctx);
     auto* event = static_cast<const FaultEvent*>(data);
-    uint32_t current_dmiss = 0;
-    bool should_report = false;
 
-    if (event->fault_type == FAULT_DMISS) {
-        std::lock_guard<std::mutex> lock(self->dmiss_mutex_);
-        auto key = std::make_pair(event->workload_id_hash, event->task_id_hash);
-
-        // Increment per-task cumulative dmiss counter
-        self->task_dmiss_counts_[key]++;
-        current_dmiss = self->task_dmiss_counts_[key];
-
-        // Check threshold: only report if current_limit is set and exceeded
-        auto limit_it = self->task_current_limits_.find(key);
-        if (limit_it != self->task_current_limits_.end() &&
-            limit_it->second > 0) {
-            uint32_t current_limit = limit_it->second;
-
-            if (current_dmiss > current_limit) {
-                // Workload-level policy: if any task in the workload exceeds
-                // its limit, report the entire workload. Guard against
-                // duplicate reports for the same workload; the gate is
-                // shared with the L2 path (DmissReportGate).
-                uint64_t wid_hash = event->workload_id_hash;
-                if (self->gate_->claim(wid_hash)) {
-                    should_report = true;
-                    std::cerr << "[FaultMonitor] Threshold exceeded: "
-                              << "workload_hash=0x" << std::hex << wid_hash
-                              << " task_hash=0x" << event->task_id_hash
-                              << std::dec
-                              << " dmiss=" << current_dmiss
-                              << " limit=" << current_limit << std::endl;
-                }
-            } else {
-                std::cout << "[FaultMonitor] Dmiss within limit: "
-                          << "task_hash=0x" << std::hex << event->task_id_hash
-                          << std::dec
-                          << " dmiss=" << current_dmiss
-                          << "/" << current_limit << std::endl;
-            }
-        } else {
-            // No current_limit configured for this task — log only
-            std::cout << "[FaultMonitor] Dmiss (no limit configured): "
-                      << "task_hash=0x" << std::hex << event->task_id_hash
-                      << std::dec
-                      << " dmiss=" << current_dmiss << std::endl;
-        }
-    } else {
-        // Non-DMISS faults (e.g., BUDGET_EXCEED) are always reported
-        should_report = true;
+    if (event->fault_type != FAULT_DMISS) {
+        // Non-DMISS faults (e.g., BUDGET_EXCEED) are always reported.
+        // One that is not sent is lost; the callback logged it.
+        self->send(*event, 0);
+        return 0;
     }
 
-    // Invoke the fault callback to send the event to Timpani-O.
-    // Design Decision: This callback performs fault event transmission ONLY.
-    // Workload eviction (BPF cleanup, affinity reset) is NOT performed here.
-    // Eviction is exclusively triggered by Pullpiri's STOP signal, received
-    // through the separate recovery_callback path in main.cpp.
-    if (should_report && self->callback_) {
-        self->callback_(*event, current_dmiss);
-    }
+    const DmissJudgement dmiss = self->count_and_decide_dmiss(*event);
+    if (dmiss.decision.action != TtDmissAction::REPORT) return 0;
+
+    // A report that was not sent must not use up the one report of the
+    // workload: its claim goes back, the next miss over a limit reports.
+    const bool sent = self->send(*event, dmiss.count);
+    give_back_unsent_tt_dmiss(dmiss.decision, sent, event->workload_id_hash,
+                              *dmiss.gate);
     return 0;
 }
 
