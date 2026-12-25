@@ -222,6 +222,26 @@ set_tests_properties(LateBindingTest PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
 
+# l2_cpu_check.h: allowed-CPU check before an L2 task is bound, its error
+# record and its answer to the late binding scan (SRS-008 FR-N-033).
+# Header-only.
+add_executable(test_l2_cpu_check test_l2_cpu_check.cpp)
+target_include_directories(test_l2_cpu_check PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_l2_cpu_check PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_l2_cpu_check
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME L2CpuCheckTest COMMAND test_l2_cpu_check)
+set_tests_properties(L2CpuCheckTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
 # timpani_evt_shm.h: /timpani_evt layout and the pure Event protocol
 # (feature 008 P1), deterministic tests and thread races. Header-only.
 foreach(evt_test timpani_evt_shm timpani_evt_edge timpani_evt_race)

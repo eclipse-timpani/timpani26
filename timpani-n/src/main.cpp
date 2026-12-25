@@ -34,6 +34,7 @@
 #include "gpdata_writer.h"
 #endif
 #include "grpc/node_client.h"
+#include "l2_cpu_check.h"
 #include "late_binding.h"
 #include "phase0_attempt.h"
 #include "phase0_prepare.h"
@@ -419,11 +420,12 @@ static pid_t find_task_by_comm(const std::string& comm, bool& is_thread)
     return is_thread ? find_tid_by_comm(comm) : id;
 }
 
-/// The late binding lookup: the same /proc search as a table apply.
-static bool task_exists(const std::string& comm)
+/// The late binding lookup: the same /proc search as a table apply, so the
+/// scan looks at the thread the apply would bind. -1 if there is none.
+static pid_t find_late_task(const std::string& comm)
 {
     bool is_thread = false;
-    return find_task_by_comm(comm, is_thread) >= 0;
+    return find_task_by_comm(comm, is_thread);
 }
 
 /**
@@ -735,6 +737,13 @@ int main(int argc, char** argv)
         std::mutex late_bind_mutex;
         timpani::node::LateBinding<timpani::node::v1::HierarchicalScheduleTable>
             late_binding;
+        // Allowed-CPU check before an L2 task is bound (SRS-008 FR-N-033).
+        // Used by the full-table apply and the late binding scan, both
+        // under late_bind_mutex. It only reads the affinity.
+        timpani::node::L2CpuCheck l2_cpu_check(
+            timpani::node::read_allowed_cpus, [](const std::string& line) {
+                std::cerr << "[main] " << line << std::endl;
+            });
 
         // Connect callbacks
         node_client.set_shutdown_callback([](uint32_t grace_period_ms) {
@@ -917,7 +926,7 @@ int main(int argc, char** argv)
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
              &workload_hash_to_id, &task_hash_to_name, &workload_map_mutex,
              &table_apply_mutex, &fault_monitor, &replenisher, &replenish_port,
-             &cbs_key_to_cpu, &evt_runtime
+             &cbs_key_to_cpu, &evt_runtime, &l2_cpu_check
 #ifdef CONFIG_TRACE_BPF_EVENT
              ,
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
@@ -1244,6 +1253,18 @@ int main(int argc, char** argv)
                             std::cerr << "[main] CBS task not found in /proc: "
                                       << task_id << std::endl;
                             unresolved_tasks.insert(task_id);
+                            // Its CPU, for the check of the late binding scan.
+                            l2_cpu_check.await_thread(task_id, partition_cpu);
+                            continue;
+                        }
+                        // FR-N-033: before any write for this task. A thread
+                        // that may not run on the assigned CPU is not bound
+                        // (no CBS state, no TaskMeta, no SCHED_EXT, no Event
+                        // source) and stays unresolved; its affinity and
+                        // cgroup are left as they are. Not an apply error.
+                        if (!l2_cpu_check.may_bind(task_id, pid,
+                                                   partition_cpu)) {
+                            unresolved_tasks.insert(task_id);
                             continue;
                         }
 
@@ -1512,10 +1533,13 @@ int main(int argc, char** argv)
         // could not find for the late binding scan. The new table replaces
         // the old one and its names.
         auto apply_table_from_o =
-            [&apply_full_table, &late_bind_mutex, &late_binding](
+            [&apply_full_table, &late_bind_mutex, &late_binding, &l2_cpu_check](
                 const timpani::node::v1::HierarchicalScheduleTable& table)
             -> FullTableApplyResult {
             std::lock_guard<std::mutex> late_lock(late_bind_mutex);
+            // An L2 name that left the table is forgotten; one that stays
+            // keeps its record, so the same cause is not recorded again.
+            l2_cpu_check.begin_table(cbs_task_names(table));
             FullTableApplyResult result = apply_full_table(table);
             late_binding.on_table(table, result.unresolved);
             if (!result.unresolved.empty()) {
@@ -1529,12 +1553,15 @@ int main(int argc, char** argv)
         // One scan of the main loop: apply the stored table again when a
         // task it could not find has appeared, by the same code path as at
         // apply time. Without such a task it does nothing, so a name that
-        // never appears causes no apply.
+        // never appears causes no apply. An L2 task whose thread may not
+        // run on its assigned CPU counts as not appeared (FR-N-033).
         auto run_late_binding_scan = [&apply_full_table, &late_bind_mutex,
-                                      &late_binding]() {
+                                      &late_binding, &l2_cpu_check]() {
             std::lock_guard<std::mutex> late_lock(late_bind_mutex);
             late_binding.scan(
-                task_exists,
+                [&l2_cpu_check](const std::string& name) {
+                    return l2_cpu_check.found_now(name, find_late_task);
+                },
                 [&apply_full_table](
                     const timpani::node::v1::HierarchicalScheduleTable& table,
                     const std::set<std::string>& found) {
