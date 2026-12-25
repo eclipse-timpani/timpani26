@@ -43,25 +43,32 @@ podman run -d --privileged --pid=host --ipc=host --name task_A \
 
 TT deadline misses are measured from the planned slot start, even when the
 TimerMaster releases a task late. After each released job, call the existing
-`ttsched_wait_next_period()` to mark completion and wait for another release.
-Ordinary blocking calls do not mark completion.
+`ttsched_wait_next_period()` to end the job and wait for another release.
+Ordinary blocking calls do not end a job.
 
-A miss is judged when the job completes, not when its deadline expires. A job
-that never returns to `ttsched_wait_next_period()` is not reported. Detecting
-expired deadlines independently of completion is tracked in
-[#59](https://github.com/eclipse-timpani/timpani26/issues/59), which will also
-replace the internal completion marker used by this release.
+A monitor thread in `timpani-n` judges each job at its deadline, not when the
+job ends. It takes the deadline from the TT release log inside `timpani-n` and
+the end of the job from the TT completion object `/dev/shm/timpani_ttjob`,
+which `libttsched` writes. A job that never returns to
+`ttsched_wait_next_period()` is reported as a miss as well. A task is judged
+from the first release after its library has connected to the object. This
+behaviour ([#59](https://github.com/eclipse-timpani/timpani26/issues/59)) is
+covered by host tests only; it has not been run on a target yet.
 
 TT deadlines and completion times use `CLOCK_TAI`, so they stay comparable
 across nodes once PTP sets the kernel TAI offset. With NTP only, the offset is
 usually 0 and `CLOCK_TAI` equals `CLOCK_REALTIME`. Applications do not need to
 read `CLOCK_TAI`; use `CLOCK_MONOTONIC` for their own timeouts and durations.
 
-Deploy `timpani-n` and `libttsched` from the same release. For dynamically linked
-apps, replace `libttsched.so` and restart the app; recompiling the app is not
-required. Rebuild and redeploy apps that include `libttsched` statically. Rebuild
-the container image when it bundles the library. Apps using an older library can
-still receive slots, but do not report TT job completion to the updated node.
+Build and deploy `timpani-n` and `libttsched` together, from the same release.
+For dynamically linked apps, replace `libttsched.so` and restart the app;
+recompiling the app is not required. Rebuild and redeploy apps that include
+`libttsched` statically. Rebuild the container image when it bundles the
+library. An app that has only run with an older library still receives slots, but
+the updated node does not judge its TT deadlines. Do not put an older library
+back while `timpani-n` keeps running: the slot stays connected, so every release
+is counted as a deadline miss although the job ran. After such a change, restart
+`timpani-n` first and then the app.
 
 ### Native Build
 

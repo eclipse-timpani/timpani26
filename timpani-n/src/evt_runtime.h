@@ -11,7 +11,6 @@
 #include <string>
 #include <vector>
 
-#include "deadline_monitor.h"
 #include "dmiss_report_gate.h"
 #include "evt_fault_poller.h"
 #include "evt_shm_owner.h"
@@ -19,11 +18,10 @@
 namespace timpani {
 namespace node {
 
-/// Settings of an EvtRuntime; the defaults are the daemon's.
+/// Settings of an EvtRuntime; the defaults are the daemon's. The deadline
+/// monitor is not part of the runtime (feature 013 P1, LLD-013 §7).
 struct EvtRuntimeConfig {
     std::string shm_name = EvtShmOwner::DEFAULT_SHM_NAME;
-    uint64_t scan_period_ns = DeadlineMonitor::SCAN_PERIOD_NS;
-    int monitor_priority = DeadlineMonitor::FIFO_PRIORITY;
     uint64_t poll_period_ns = EvtFaultPoller::POLL_PERIOD_NS;
     /// Log sink of the runtime, tracker and poller; empty = stderr.
     EvtLogSink log;
@@ -61,8 +59,12 @@ using EvtReportCallback = std::function<void(const EvtRuntimeReport&)>;
 
 /**
  * @brief Daemon side of the L2 Event object (feature 008 P1) behind a few
- *        calls for main.cpp: owns EvtShmOwner, DeadlineMonitor and the
- *        EvtFaultTracker / EvtFaultPoller pair.
+ *        calls for main.cpp: owns EvtShmOwner and the EvtFaultTracker /
+ *        EvtFaultPoller pair.
+ *
+ * Misses are marked by a DeadlineMonitor outside of this class. It scans the
+ * mapped object, so the start and the stop have two steps each: object step,
+ * monitor start, poller step; then poller stop, monitor stop, object removal.
  *
  * Table apply: begin_table() pins every CBS name, bind_source() activates
  * a source after its worker was switched to SCHED_EXT, finish_table()
@@ -84,16 +86,35 @@ class EvtRuntime
     EvtRuntime(const EvtRuntime&) = delete;
     EvtRuntime& operator=(const EvtRuntime&) = delete;
 
-    /// Creates the object and starts the monitor and the poller. Returns
-    /// false (and logs) if any of them fails; the runtime then holds no
-    /// object. Call once.
+    /// Object step. False (and logged) on failure; the runtime then holds no
+    /// object.
+    bool create_object();
+
+    /// Mapped object for the EvtDeadlineSource; null if there is none. Valid
+    /// until remove_object() or stop().
+    timpani_evt_shm* scan_object() const;
+
+    /// Poller step; needs the object. False (and logged) on failure; the
+    /// object then stays, because a monitor may already scan it.
+    bool start_poller();
+
+    /// Stops the poller and waits for it. Safe to call twice.
+    void stop_poller();
+
+    /// Deactivates and removes the object. Only after stop_poller() and after
+    /// the monitor has stopped: both use the raw mapping. Safe to call twice.
+    void remove_object();
+
+    /// create_object() and start_poller() without a monitor in between.
+    /// Returns false (and logs) if one of them fails; the runtime then holds
+    /// no object. Call once.
     bool start();
 
-    /// Stops the poller and the monitor, then deactivates and removes the
-    /// object. Safe to call twice.
+    /// stop_poller() and remove_object(). A monitor that scans the object
+    /// must have stopped. Safe to call twice.
     void stop();
 
-    bool available() const;  ///< object created and threads running
+    bool available() const;  ///< object created and poller running
 
     /// Starts an apply round: pins each CBS task name. Returns the names
     /// that got no slot (also logged); the caller reports them as apply
@@ -125,7 +146,6 @@ class EvtRuntime
     };
 
     void log(const std::string& line) const;
-    bool start_threads_locked();
     bool activate_locked(const EvtBinding& binding, Source& src);
     void deactivate_locked(const std::string& name, Source& src);
     void forward(const EvtFaultReport& report) const;
@@ -135,7 +155,6 @@ class EvtRuntime
     const EvtRuntimeConfig config_;
     mutable std::mutex mu_;  // guards everything below
     EvtShmOwner owner_;
-    std::unique_ptr<DeadlineMonitor> monitor_;
     std::unique_ptr<EvtFaultTracker> tracker_;
     std::unique_ptr<EvtFaultPoller> poller_;
     std::map<std::string, Source> sources_;  // kept after removal: identity

@@ -28,6 +28,7 @@
 
 #include "bpf_loader.h"
 #include "bpf_replenish_port.h"
+#include "deadline_service.h"
 #include "evt_runtime.h"
 #include "fault_monitor.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
@@ -46,6 +47,9 @@
 #include "task_name_map.h"
 #include "task_registry.h"
 #include "timer_master.h"
+#include "tt_owner_table.h"
+#include "tt_release_log.h"
+#include "ttjob_shm_owner.h"
 #include "version.h"
 
 volatile sig_atomic_t g_shutdown = 0;
@@ -294,7 +298,7 @@ timpani::node::EvtBinding to_evt_binding(
     return binding;
 }
 
-// FaultInfo of an L2 report, filled like the BPF fault path plus the
+// FaultInfo of an L2 report, filled like a FaultMonitor report plus the
 // names, which are known for L2. dmiss_count keeps its meaning for DMISS.
 timpani::node::v1::FaultInfo to_evt_fault_info(
     const timpani::node::EvtRuntimeReport& report)
@@ -691,12 +695,31 @@ int main(int argc, char** argv)
             orchestrator_endpoint,
             phase0_enabled ? phase0_node_id : runtime_options.node_id_override);
 
-        // 5. Initialize Timer Master (Time-Triggered / CBS Execution Thread)
-        timpani::node::TimerMaster timer_master(bpf_loader);
+        // Feature 013 P1: what the deadline monitor reads to judge TT Jobs.
+        // The release log and the owner table are written by Timer Master,
+        // the completion object /timpani_ttjob by libttsched. The object has
+        // to be valid before the constructor of TimerMaster resets
+        // /timpani_ttsched, because the library maps both together.
+        timpani::node::TtReleaseLog tt_release_log;
+        timpani::node::TtOwnerTable tt_owner_table;
+        timpani::node::TtJobShmOwner tt_job_owner;
+        const timpani::node::TtJobShmStatus tt_job_status =
+            tt_job_owner.create();
+        if (tt_job_status != timpani::node::TtJobShmStatus::OK) {
+            std::cerr << "[main] TT completion object not created ("
+                      << timpani::node::ttjob_shm_status_text(tt_job_status)
+                      << "): TT and CBS run on, no TT deadline is judged"
+                      << std::endl;
+        }
 
-        // Feature 008 P1: L2 Event object /timpani_evt with its deadline
-        // monitor and fault poller. Reports go out like BPF faults. Not
-        // started under Phase 0, which rejects CBS entries.
+        // 5. Initialize Timer Master (Time-Triggered / CBS Execution Thread)
+        timpani::node::TimerMaster timer_master(bpf_loader, &tt_release_log,
+                                                &tt_owner_table);
+
+        // Feature 008 P1: L2 Event object /timpani_evt with its fault poller.
+        // Reports go out like the faults of FaultMonitor. DeadlineService
+        // starts and stops it below, around the deadline monitor. Not used
+        // under Phase 0, which rejects CBS entries.
         timpani::node::EvtRuntimeConfig evt_config;
         evt_config.dmiss_gate = &dmiss_gate;
         timpani::node::EvtRuntime evt_runtime(
@@ -709,9 +732,6 @@ int main(int argc, char** argv)
                 node_client.send_fault(to_evt_fault_info(report));
             },
             evt_config);
-        if (!phase0_enabled) {
-            evt_runtime.start();  // failure is logged; TT and CBS run on
-        }
 
         // Workload tracking for Recovery Eviction
         std::map<std::string, std::vector<pid_t>> workload_to_pids;
@@ -722,7 +742,7 @@ int main(int argc, char** argv)
         // waits, for the kick after its removal (issue #82).
         timpani::node::CbsServerCpus cbs_key_to_cpu;
         std::map<uint64_t, std::string> workload_hash_to_id;
-        // task_id of a BPF fault report, which carries only hashes.
+        // task_id of a FaultMonitor report, which carries only hashes.
         timpani::node::TaskNameMap task_hash_to_name;
         std::mutex workload_map_mutex;
         // Serializes full-table apply with recovery eviction. Lock order:
@@ -752,7 +772,9 @@ int main(int argc, char** argv)
         //   ONLY when a STOP signal is received through this path:
         //
         //   [Fault Flow]
-        //     BPF fault → FaultMonitor (threshold check)
+        //     TT deadline miss: deadline monitor → TT miss reporter
+        //     other fault: BPF ring buffer
+        //       → FaultMonitor (threshold check for a deadline miss)
         //       → callback → send_fault(N→O) → O forwards to Pullpiri
         //
         //   [Eviction Flow — the ONLY eviction path]
@@ -906,6 +928,20 @@ int main(int argc, char** argv)
         });
 
         fault_monitor.start();
+
+        // Feature 013 P1: deadline monitor with the Event poller and the TT
+        // miss reporter, in both Timer Master modes. Started after the fault
+        // callback is set and before node_client connects, so before the
+        // first table. Declared after everything its threads use, so on an
+        // early return or an exception they are joined first.
+        timpani::node::DeadlineService deadline_service(
+            tt_release_log, tt_owner_table, tt_job_owner,
+            phase0_enabled ? nullptr : &evt_runtime,
+            [&fault_monitor](uint64_t workload_hash, uint64_t task_hash,
+                             uint32_t misses) {
+                fault_monitor.add_dmiss(workload_hash, task_hash, misses);
+            });
+        deadline_service.start();  // failure is logged; TT and CBS run on
 
         // Wire table_callback: received HierarchicalScheduleTable → TimerMaster
         // slots (Re-set callback now that timer_master is in scope).
@@ -1175,10 +1211,19 @@ int main(int argc, char** argv)
                                                tt_slot.task_id());
                         }
 
-                        // Update workload tracking maps
-                        if (pid >= 0) {
+                        // Update workload tracking maps. The identity
+                        // and the slot are recorded for every TT slot, also
+                        // when no process was found: the deadline monitor
+                        // judges such a task as soon as a client binds (or
+                        // after its process was killed), so a DMISS report
+                        // needs the names, and a recovery STOP needs the
+                        // hash to set the retire mark. Only the pid list
+                        // depends on a process.
+                        {
                             std::lock_guard<std::mutex> wl_lock(workload_map_mutex);
-                            workload_to_pids[tt_slot.workload_id()].push_back(pid);
+                            if (pid >= 0) {
+                                workload_to_pids[tt_slot.workload_id()].push_back(pid);
+                            }
                             workload_to_slots[tt_slot.workload_id()].push_back(tt_key);
                             workload_to_hash[tt_slot.workload_id()] = tt_slot.workload_id_hash();
                             workload_hash_to_id[tt_slot.workload_id_hash()] = tt_slot.workload_id();
@@ -1636,7 +1681,9 @@ int main(int argc, char** argv)
         replenisher.stop();
         report_replenish_stats(/*is_final=*/true);
         fault_monitor.stop();
-        evt_runtime.stop();  // before disconnect: its reports use node_client
+        // After the last release, and before disconnect: the reports of both
+        // reporters use node_client.
+        deadline_service.stop();
 #ifdef CONFIG_TRACE_BPF_EVENT
         schedstat_monitor.stop();
         if (gpdata_writer) {

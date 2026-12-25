@@ -25,6 +25,15 @@ inline uint32_t fault_report_count(uint8_t bpf_fault_type) {
     return bpf_fault_type == FAULT_BUDGET_EXCEED ? kBudgetExceedReportCount : 0;
 }
 
+/**
+ * @brief Counts deadline misses of TT tasks against their limit and hands
+ *        faults to the callback.
+ *
+ * TT misses come from the deadline monitor through add_dmiss() (feature 013,
+ * LLD-013 §7), in the thread of the TT miss reporter. The BPF ring buffer
+ * brings the other faults (BUDGET_EXCEED); a FAULT_DMISS event in it is
+ * counted by the same rule.
+ */
 class FaultMonitor {
 public:
     using FaultCallback = std::function<void(const FaultEvent&, uint32_t dmiss_count)>;
@@ -36,6 +45,19 @@ public:
     void set_callback(FaultCallback cb);
     void start();
     void stop();
+
+    /**
+     * @brief Add @n deadline misses of a TT task and apply the DMISS rule.
+     *
+     * The rule is the one for a FAULT_DMISS event of the ring buffer: the
+     * cumulative count against current_limit, one report per workload through
+     * the DmissReportGate. n == 0 does nothing. The callback runs in the
+     * calling thread, outside the mutex, with the two hashes and FAULT_DMISS;
+     * the other event fields are 0. Call set_callback() before the first call.
+     * Works without start().
+     */
+    void add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash,
+                   uint32_t n);
 
     /**
      * @brief Update the per-task dmiss thresholds (current_limit).
@@ -71,6 +93,12 @@ public:
   private:
     void poll_loop();
     static int ring_buf_callback(void* ctx, void* data, size_t len);
+
+    /// Adds @n to the count of the task, writes the new count to @dmiss_count
+    /// and logs it. True when this call has to report the workload.
+    bool count_and_decide_dmiss(uint64_t workload_id_hash,
+                                uint64_t task_id_hash, uint32_t n,
+                                uint32_t* dmiss_count);
 
     FaultCallback callback_;
     bool running_;
