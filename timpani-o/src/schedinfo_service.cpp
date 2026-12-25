@@ -508,10 +508,15 @@ bool SchedInfoServiceImpl::RemoveWorkload(const std::string& workload_id, std::s
             *resolved_id = existing_it->first;
         }
         std::string actual_id = existing_it->first;
+        WorkloadEntry removed_entry = std::move(existing_it->second);
         workload_tasks_.erase(existing_it);
 
         InfeasibleError error;
         if (!RegenerateAllSchedules(error)) {
+            // The tables were not replaced, so the stored map must keep
+            // describing them: put the entry back, as for a rejected
+            // request (FR-O-005).
+            workload_tasks_[actual_id] = std::move(removed_entry);
             TLOG_ERROR(
                 "Failed to regenerate schedules after removing workload '",
                 actual_id, "': ", error.details);

@@ -7,6 +7,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <memory>
 #include <random>
 #include <set>
@@ -189,12 +191,14 @@ TEST_F(SchedInfoServiceTest, GetSchedInfoMapThreadSafety) {
 
     // Access schedule info map from multiple threads
     std::vector<std::thread> threads;
-    std::vector<bool> results(5, false);
+    // One byte per thread: std::vector<bool> packs its flags into shared
+    // words, so writes to different elements from several threads race.
+    std::vector<char> results(5, 0);
 
     for (int i = 0; i < 5; ++i) {
         threads.emplace_back([this, &results, i]() {
             auto sched_tables = service_impl_->GetScheduleTables();
-            results[i] = true; // Thread completed successfully
+            results[i] = 1;  // Thread completed successfully
         });
     }
 
@@ -203,7 +207,7 @@ TEST_F(SchedInfoServiceTest, GetSchedInfoMapThreadSafety) {
     }
 
     // All threads should have completed successfully
-    for (bool result : results) {
+    for (char result : results) {
         EXPECT_TRUE(result);
     }
 }
@@ -422,12 +426,18 @@ class SporadicAdmissionTest : public ::testing::Test
   protected:
     void SetUp() override
     {
-        auto config = std::make_shared<NodeConfigManager>();
+        config_ = std::make_shared<NodeConfigManager>();
+        AddNode("node1");
+        service_ = std::make_unique<SchedInfoServiceImpl>(config_);
+    }
+
+    // A node id must be a key of the loaded configuration (NODE_UNKNOWN).
+    void AddNode(const std::string& name)
+    {
         NodeConfig node;
-        node.name = "node1";
+        node.name = name;
         node.available_cpus = {kL2CpuId};
-        config->AddNodeConfig(node);
-        service_ = std::make_unique<SchedInfoServiceImpl>(config);
+        config_->AddNodeConfig(node);
     }
 
     static SchedInfo MakeL2Workload(const std::string& workload_id,
@@ -482,6 +492,7 @@ class SporadicAdmissionTest : public ::testing::Test
         EXPECT_EQ(FindCbsEntry(tables, "node1", task), nullptr);
     }
 
+    std::shared_ptr<NodeConfigManager> config_;
     std::unique_ptr<SchedInfoServiceImpl> service_;
 };
 
@@ -655,6 +666,7 @@ TEST_F(SporadicAdmissionTest, RejectsNameOfStoredL2TaskOnSameNode)
 
 TEST_F(SporadicAdmissionTest, AcceptsSameNameOnAnotherNode)
 {
+    AddNode("node2");
     ASSERT_EQ(Submit(MakeL2Workload("wl_a", "cbs_task", "node1")), 0);
 
     EXPECT_EQ(Submit(MakeL2Workload("wl_b", "cbs_task", "node2")), 0);
@@ -774,6 +786,249 @@ TEST_F(SporadicAdmissionTest, WorkloadSpanningNodesLogsParamInvalid)
     EXPECT_NE(log.find(RejectLine("PARAM_INVALID", "wl_span", "-", "-")),
               std::string::npos)
         << log;
+}
+
+// ─── 008 P1: unknown node (FR-O-004) ────────────────────────────────────────
+
+TEST_F(SporadicAdmissionTest, RejectsL2WorkloadForNodeMissingFromConfig)
+{
+    // Arrange: the loaded configuration has the key "node1" only.
+    const SchedInfo wl = MakeL2Workload("wl_cbs", "cbs_task", "node9");
+
+    // Act
+    const std::string log = SubmitRejected(wl);
+
+    // Assert: reason code, node in the line and in the detail, no table.
+    const std::string line = RejectLine("NODE_UNKNOWN", "wl_cbs", "node9", "-");
+    const size_t at = log.find(line);
+    ASSERT_NE(at, std::string::npos) << log;
+    EXPECT_NE(log.find("'node9'", at + line.size()), std::string::npos) << log;
+    EXPECT_EQ(service_->GetScheduleTables().count("node9"), 0u);
+}
+
+TEST_F(SporadicAdmissionTest, RejectsTtWorkloadForNodeMissingFromConfig)
+{
+    // Arrange
+    SchedInfo tt;
+    tt.set_workload_id("wl_tt");
+    AddTtTask(tt, "tt_task", "node9", 20000);
+
+    // Act
+    const std::string log = SubmitRejected(tt);
+
+    // Assert
+    EXPECT_NE(log.find(RejectLine("NODE_UNKNOWN", "wl_tt", "node9", "-")),
+              std::string::npos)
+        << log;
+    EXPECT_TRUE(service_->GetScheduleTables().empty());
+}
+
+TEST_F(SporadicAdmissionTest, RejectsWorkloadForNodeKeyWithoutCpus)
+{
+    // Arrange: "node2" is a key of the configuration with an empty CPU list.
+    NodeConfig node;
+    node.name = "node2";
+    config_->AddNodeConfig(node);
+    SchedInfo tt;
+    tt.set_workload_id("wl_tt");
+    AddTtTask(tt, "tt_task", "node2", 20000);
+
+    // Act
+    const std::string log = SubmitRejected(tt);
+
+    // Assert
+    EXPECT_NE(log.find(RejectLine("NO_CPU", "wl_tt", "node2", "-")),
+              std::string::npos)
+        << log;
+    EXPECT_TRUE(service_->GetScheduleTables().empty());
+}
+
+TEST_F(SporadicAdmissionTest, RejectedMoveToUnknownNodeKeepsPreviousState)
+{
+    // Arrange: a stored workload, then the same workload_id for "node9".
+    ASSERT_EQ(Submit(MakeL2Workload("wl_cbs")), 0);
+    bool changed = false;
+    const auto before = service_->GetScheduleTables(&changed);
+    ASSERT_TRUE(changed);
+
+    // Act
+    const std::string log =
+        SubmitRejected(MakeL2Workload("wl_cbs", "cbs_task", "node9"));
+
+    // Assert: same tables, no change flag, no table for the unknown node
+    EXPECT_NE(log.find(RejectLine("NODE_UNKNOWN", "wl_cbs", "node9", "-")),
+              std::string::npos)
+        << log;
+    const auto after = service_->GetScheduleTables(&changed);
+    EXPECT_FALSE(changed);
+    ASSERT_EQ(after.size(), 1u);
+    EXPECT_EQ(after.at("node1").SerializeAsString(),
+              before.at("node1").SerializeAsString());
+
+    // The stored version on node1 survives the next regeneration.
+    SchedInfo other;
+    other.set_workload_id("wl_tt");
+    AddTtTask(other, "tt_task", "node1", 20000);
+    ASSERT_EQ(Submit(other), 0);
+    const auto tables = service_->GetScheduleTables();
+    EXPECT_NE(FindCbsEntry(tables, "node1", "cbs_task"), nullptr);
+    EXPECT_EQ(tables.count("node9"), 0u);
+}
+
+namespace {
+
+// Node file of the tests below, in /tmp as in test_node_config.cpp.
+const char kNodeFilePath[] = "/tmp/test_schedinfo_node_file.yaml";
+
+// Replaces the node configuration with the content of a node file, the way
+// timpani-o reads it at start with -c.
+bool LoadNodeFile(NodeConfigManager& config, const std::string& yaml)
+{
+    std::ofstream file(kNodeFilePath);
+    file << yaml;
+    file.close();
+    return config.LoadFromFile(kNodeFilePath);
+}
+
+}  // namespace
+
+// ─── A removal whose regeneration fails (FR-O-005) ──────────────────────────
+
+// Five TT workloads on a node with two CPUs. Each TT workload goes to the
+// first CPU whose periods are harmonic with its own, so the stored set fits
+// (20, 10 and 40 ms on one CPU, 15 and 30 ms on the other). Without wl_a
+// (20 ms) the 30 ms workload moves to the CPU of the 10 ms workload, and
+// the 40 ms workload then fits no CPU: the regeneration behind the removal
+// of wl_a fails although nothing else changed.
+class RefusedRemovalTest : public SporadicAdmissionTest
+{
+  protected:
+    void SetUp() override
+    {
+        config_ = std::make_shared<NodeConfigManager>();
+        NodeConfig node;
+        node.name = "node1";
+        node.available_cpus = {2, 3};
+        config_->AddNodeConfig(node);
+        service_ = std::make_unique<SchedInfoServiceImpl>(config_);
+
+        ASSERT_EQ(Submit(MakeTtWorkload("wl_a", "tt_a", 20000)), 0);
+        ASSERT_EQ(Submit(MakeTtWorkload("wl_b", "tt_b", 10000)), 0);
+        ASSERT_EQ(Submit(MakeTtWorkload("wl_c", "tt_c", 15000)), 0);
+        ASSERT_EQ(Submit(MakeTtWorkload("wl_d", "tt_d", 30000)), 0);
+        ASSERT_EQ(Submit(MakeTtWorkload("wl_e", "tt_e", 40000)), 0);
+    }
+
+    static SchedInfo MakeTtWorkload(const std::string& workload_id,
+                                    const std::string& task, uint64_t period_us)
+    {
+        SchedInfo info;
+        info.set_workload_id(workload_id);
+        AddTtTask(info, task, "node1", period_us);
+        return info;
+    }
+
+    // Removes wl_a, which must be refused, and returns the log text.
+    std::string RemoveRefused()
+    {
+        LogCapture capture;
+        EXPECT_FALSE(service_->RemoveWorkload("wl_a"));
+        return capture.Text();
+    }
+};
+
+TEST_F(RefusedRemovalTest, KeepsTablesChangeFlagAndTheStoredWorkload)
+{
+    // Arrange
+    bool changed = false;
+    const auto before = service_->GetScheduleTables(&changed);
+    ASSERT_TRUE(changed);
+
+    // Act
+    const std::string log = RemoveRefused();
+
+    // Assert: the reason is in the log; tables and change flag stay.
+    EXPECT_NE(log.find("Failed to regenerate schedules after removing "
+                       "workload 'wl_a'"),
+              std::string::npos)
+        << log;
+    const auto after = service_->GetScheduleTables(&changed);
+    EXPECT_FALSE(changed);
+    EXPECT_EQ(after.at("node1").SerializeAsString(),
+              before.at("node1").SerializeAsString());
+
+    // wl_a is still stored: once wl_e is gone, wl_a can be removed.
+    EXPECT_TRUE(service_->RemoveWorkload("wl_e"));
+    EXPECT_TRUE(service_->RemoveWorkload("wl_a"));
+    EXPECT_EQ(TableTaskIds(service_->GetScheduleTables().at("node1")),
+              (std::set<std::string>{"tt_b", "tt_c", "tt_d"}));
+}
+
+TEST_F(RefusedRemovalTest, LaterRequestIsStillAdmitted)
+{
+    // Arrange: a refused removal of wl_a.
+    RemoveRefused();
+
+    // Act: a request that fits regenerates the tables of every node.
+    const int status = Submit(MakeTtWorkload("wl_x", "tt_x", 10000));
+
+    // Assert: the stored workloads and the table of node1 still agree.
+    EXPECT_EQ(status, 0);
+    EXPECT_EQ(TableTaskIds(service_->GetScheduleTables().at("node1")),
+              (std::set<std::string>{"tt_a", "tt_b", "tt_c", "tt_d", "tt_e",
+                                     "tt_x"}));
+}
+
+// ─── NODE_UNKNOWN with a node file read from disk (FR-O-004) ────────────────
+
+class NodeFileAdmissionTest : public SporadicAdmissionTest
+{
+  protected:
+    void SetUp() override
+    {
+        config_ = std::make_shared<NodeConfigManager>();
+        const std::string yaml =
+            "nodes:\n"
+            "  node1:\n"
+            "    available_cpus: [2]\n"
+            "  node2:\n"
+            "    available_cpus: [2, 3]\n";
+        ASSERT_TRUE(LoadNodeFile(*config_, yaml));
+        service_ = std::make_unique<SchedInfoServiceImpl>(config_);
+    }
+
+    void TearDown() override { std::remove(kNodeFilePath); }
+};
+
+TEST_F(NodeFileAdmissionTest, WorkloadForAKeyOfTheNodeFileIsAdmitted)
+{
+    // Arrange
+    const SchedInfo wl = MakeL2Workload("wl_cbs", "cbs_task", "node2");
+
+    // Act
+    const int status = Submit(wl);
+
+    // Assert
+    EXPECT_EQ(status, 0);
+    EXPECT_NE(FindCbsEntry(service_->GetScheduleTables(), "node2", "cbs_task"),
+              nullptr);
+}
+
+TEST_F(NodeFileAdmissionTest, RejectLineOfAnUnknownNodeListsTheKeysOfTheFile)
+{
+    // Arrange
+    const SchedInfo wl = MakeL2Workload("wl_cbs", "cbs_task", "node9");
+
+    // Act
+    const std::string log = SubmitRejected(wl);
+
+    // Assert: the operator sees which node ids the file has.
+    EXPECT_NE(log.find(RejectLine("NODE_UNKNOWN", "wl_cbs", "node9", "-") +
+                       "node 'node9': node id 'node9' is not a key of the "
+                       "node configuration (keys: node1, node2)"),
+              std::string::npos)
+        << log;
+    EXPECT_TRUE(service_->GetScheduleTables().empty());
 }
 
 // Tests for SchedInfoServer

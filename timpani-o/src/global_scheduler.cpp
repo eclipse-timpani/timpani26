@@ -256,6 +256,54 @@ bool GlobalScheduler::can_fit_tt_workload_on_cpu(
     return place_tt_slots(cpu, tentative_tt, cpu_hp, probe_schedule, error);
 }
 
+namespace {
+
+// Keys of the node configuration in name order, for the NODE_UNKNOWN detail.
+std::string configured_node_keys(const NodeConfigManager& config)
+{
+    std::string keys;
+    for (const auto& [name, node] : config.GetAllNodes()) {
+        if (!keys.empty()) keys += ", ";
+        keys += name;
+    }
+    return keys;
+}
+
+}  // namespace
+
+bool GlobalScheduler::resolve_node_cpus(const std::string& node_id,
+                                        std::vector<int>& cpus,
+                                        InfeasibleError& error) const
+{
+    if (!node_config_manager_ || !node_config_manager_->IsLoaded()) {
+        // No node configuration at all: use default CPUs [2, 3] for
+        // isolated scheduling
+        cpus = {2, 3};
+        TLOG_WARN("No CPU config for node '", node_id,
+                  "', using default isolated CPUs [2, 3]");
+        return true;
+    }
+
+    const NodeConfig* config = node_config_manager_->GetNodeConfig(node_id);
+    if (config == nullptr) {
+        error = InfeasibleError(
+            InfeasibleReason::NodeUnknown, -1, "",
+            "node id '" + node_id +
+                "' is not a key of the node configuration (keys: " +
+                configured_node_keys(*node_config_manager_) + ")");
+        return false;
+    }
+    if (config->available_cpus.empty()) {
+        error = InfeasibleError(
+            InfeasibleReason::NoNodeCpu, -1, "",
+            "node configuration lists no CPU for '" + node_id + "'");
+        return false;
+    }
+
+    cpus = config->available_cpus;
+    return true;
+}
+
 bool GlobalScheduler::assign_cpus(const std::string& node_id,
                                   std::vector<ClassifiedTask>& tt_tasks,
                                   std::vector<ClassifiedTask>& cbs_tasks,
@@ -264,15 +312,8 @@ bool GlobalScheduler::assign_cpus(const std::string& node_id,
 {
     // Get available isolated CPUs from node config
     std::vector<int> available_cpus;
-    if (node_config_manager_ && node_config_manager_->IsLoaded()) {
-        available_cpus = node_config_manager_->GetAvailableCpus(node_id);
-    }
-
-    if (available_cpus.empty()) {
-        // Fallback: use default CPUs [2, 3] for isolated scheduling
-        available_cpus = {2, 3};
-        TLOG_WARN("No CPU config for node '", node_id,
-                  "', using default isolated CPUs [2, 3]");
+    if (!resolve_node_cpus(node_id, available_cpus, error)) {
+        return false;
     }
 
     // Sort CPUs highest ID first for deterministic packing (restored legacy
