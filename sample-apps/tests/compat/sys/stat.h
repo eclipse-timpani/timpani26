@@ -10,10 +10,10 @@
 
 #pragma once
 
-#include_next <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h> /* before the macro below: it declares shm_open() */
+#include_next <sys/stat.h>
 #include <unistd.h>
 
 #define TIMPANI_COMPAT_SHM_SIZES 1

@@ -113,7 +113,7 @@ static void* create_object(const char* name, size_t size, size_t map_size)
 
 static void store_names(uint32_t ordinary_idx)
 {
-    static const char* const names[N_TASKS] = {"source", "fusion", "sink",
+    static const char* const names[N_TASKS] = {"source",  "fusion",  "sink",
                                                "other_3", "other_4", "other_5"};
     uint32_t i;
 
@@ -135,8 +135,8 @@ static void create_tt(size_t size)
 
 static void create_jobs(void)
 {
-    g_jobs = create_object(TIMPANI_TTJOB_SHM_NAME, sizeof(*g_jobs),
-                           sizeof(*g_jobs));
+    g_jobs =
+        create_object(TIMPANI_TTJOB_SHM_NAME, sizeof(*g_jobs), sizeof(*g_jobs));
     CHECK(timpani_ttjob_shm_format(g_jobs, INSTANCE) == 0);
 }
 
@@ -245,8 +245,8 @@ static int wait_with_hook(void (*hook)(void*), void* context)
     int result;
 
     ttsched_test_set_wait_snapshot_hook(hook, context);
-    result = ttsched_wait_next_period_until(clock_ns(CLOCK_MONOTONIC) +
-                                            NS_PER_SEC);
+    result =
+        ttsched_wait_next_period_until(clock_ns(CLOCK_MONOTONIC) + NS_PER_SEC);
     ttsched_test_set_wait_snapshot_hook(NULL, NULL);
     return result;
 }
@@ -721,7 +721,10 @@ struct test_case {
     void (*run)(void);
 };
 
-#define CASE(function) {#function, function}
+#define CASE(function)      \
+    {                       \
+        #function, function \
+    }
 
 static const struct test_case CASES[] = {
     CASE(test_first_wait_binds_before_the_release),
