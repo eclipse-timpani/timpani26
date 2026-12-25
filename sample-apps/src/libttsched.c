@@ -20,7 +20,7 @@
 
 #include "timpani_data_shm_proto.h"
 #include "timpani_protocol_exclusion.h"
-#include "tt_completion.h"
+#include "timpani_ttjob_shm_proto.h"
 #include "ttsched_shm.h"
 
 #define TTSCHED_WAIT_RECHECK_NS 100000000L
@@ -33,6 +33,24 @@ static uint64_t monotonic_ns(void)
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
     return (uint64_t)now.tv_sec * TTSCHED_NS_PER_SEC + (uint64_t)now.tv_nsec;
 }
+
+/* CLOCK_TAI, the clock of t_end and of the TT deadline. */
+static uint64_t tai_ns(void* ctx)
+{
+    struct timespec now;
+
+    (void)ctx;
+    if (clock_gettime(CLOCK_TAI, &now) != 0) return TIMPANI_TTJOB_CLOCK_FAILED;
+    return (uint64_t)now.tv_sec * TTSCHED_NS_PER_SEC + (uint64_t)now.tv_nsec;
+}
+
+/* The TT Job of this thread and its last bind (LLD-013 5). */
+struct tt_job_state {
+    uint32_t open; /* 1 while a taken Job has no end write yet */
+    uint32_t idx;
+    struct timpani_ttjob_id job;
+    struct timpani_ttjob_bind bind;
+};
 
 struct data_target_binding {
     uint64_t instance;
@@ -77,7 +95,8 @@ static __thread enum {
     DATA_ROLE_PIPELINE_TT_SOURCE,
     DATA_ROLE_PIPELINE_OTHER,
 } g_data_role;
-static __thread struct timpani_tt_completion g_job;
+static __thread struct timpani_ttjob_shm* g_ttjob; /* NULL: not mapped */
+static __thread struct tt_job_state g_tt_job;
 static __thread uint64_t g_tt_wait_deadline_ns;
 #ifdef TIMPANI_TEST_HOOKS
 static __thread void (*g_test_wait_snapshot_hook)(void*);
@@ -110,10 +129,6 @@ static void report_version_skew(const volatile struct timpani_ttsched_shm* shm,
                 (unsigned)TIMPANI_TTSCHED_VERSION);
     }
 }
-
-_Static_assert(TIMPANI_TT_COMPLETE_OP ==
-                   (FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG),
-               "TT completion must use a private futex wake");
 
 #ifdef TIMPANI_TEST_HOOKS
 void ttsched_test_set_wait_snapshot_hook(void (*hook)(void*), void* context)
@@ -178,8 +193,83 @@ static void reset_data_tls(void)
     g_data_role = DATA_ROLE_UNKNOWN;
 }
 
+/* ---- TT completion object (feature 013) ----
+ * None of these functions reports an error or changes errno: a wait call works
+ * the same without the object, only its Jobs are not judged. */
+
+static void unmap_ttjob_shm(void)
+{
+    const int saved_errno = errno;
+
+    if (!g_ttjob) return;
+    munmap(g_ttjob, sizeof(*g_ttjob));
+    g_ttjob = NULL;
+    errno = saved_errno;
+}
+
+static void map_ttjob_shm(void)
+{
+    const int saved_errno = errno;
+    struct stat status;
+    void* addr = MAP_FAILED;
+    int fd;
+
+    unmap_ttjob_shm();
+    fd = shm_open(TIMPANI_TTJOB_SHM_NAME, O_RDWR, 0);
+    if (fd >= 0) {
+        if (fstat(fd, &status) == 0 &&
+            status.st_size >= (off_t)sizeof(struct timpani_ttjob_shm))
+            addr = mmap(NULL, sizeof(struct timpani_ttjob_shm),
+                        PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        close(fd);
+    }
+    if (addr != MAP_FAILED) {
+        g_ttjob = (struct timpani_ttjob_shm*)addr;
+        if (!timpani_ttjob_shm_header_ok(g_ttjob)) unmap_ttjob_shm();
+    }
+    errno = saved_errno;
+}
+
+/* Binds this thread to its slot. Call it before the wait: only a release that
+ * is published after the bind is judged. A client without release records
+ * opens no Job and never writes an end, so it stays unbound; as a bound task
+ * each of its releases would count as a miss. */
+static void tt_job_bind(const struct ttsched_snapshot* snap)
+{
+    const struct timpani_ttjob_id at = {snap->generation, snap->counter};
+
+    if (!g_ttjob || !g_has_releases || snap->idx < 0) return;
+    (void)timpani_ttjob_shm_bind(g_ttjob, (uint32_t)snap->idx, at,
+                                 &g_tt_job.bind);
+}
+
+/* Remembers the Job that the wait call is about to return. */
+static void tt_job_take(uint32_t idx, uint32_t tt_gen, uint32_t counter)
+{
+    g_tt_job.idx = idx;
+    g_tt_job.job.tt_gen = tt_gen;
+    g_tt_job.job.counter = counter;
+    g_tt_job.open = 1;
+}
+
+/* A TT Job ends when its thread waits for the next one. The guard of the end
+ * write decides whether the slot still belongs to this bind, therefore an open
+ * Job survives a new mapping. */
+static void tt_job_end(void)
+{
+    const int saved_errno = errno;
+
+    if (!g_tt_job.open) return;
+    g_tt_job.open = 0;
+    if (g_ttjob)
+        (void)timpani_ttjob_shm_write_end(g_ttjob, g_tt_job.idx, g_tt_job.job,
+                                          &g_tt_job.bind, tai_ns, NULL);
+    errno = saved_errno;
+}
+
 static void unmap_shm(void)
 {
+    unmap_ttjob_shm();
     if (g_shm) {
         munmap((void*)g_shm, sizeof(struct timpani_ttsched_shm));
         g_shm = NULL;
@@ -392,7 +482,9 @@ static void map_tt_shm(void)
     addr = mmap(NULL, sizeof(struct timpani_ttsched_shm), PROT_READ, MAP_SHARED,
                 fd, 0);
     close(fd);
-    if (addr != MAP_FAILED) g_shm = (volatile struct timpani_ttsched_shm*)addr;
+    if (addr == MAP_FAILED) return;
+    g_shm = (volatile struct timpani_ttsched_shm*)addr;
+    map_ttjob_shm();
 }
 
 void ttsched_refresh_protocol_probes(void)
@@ -413,7 +505,7 @@ void ttsched_init(void)
 
 static int data_fail(int error);
 static int data_pending_tt_source(const struct ttsched_snapshot* snap,
-                                  uint64_t* deadline_ns);
+                                  uint64_t* deadline_ns, uint32_t* counter);
 static int data_wait_pair_current(void);
 static int data_slot_is_pipeline_candidate(int idx);
 
@@ -491,7 +583,9 @@ static int wait_counter(const volatile uint32_t* word, uint32_t expected,
     uint64_t now;
     int pair_result;
 
-    (void)ctx;
+    /* ttsched_shm_wait() goes on after a new publication or a moved slot
+     * without a return, so the bind is repeated before every sleep. */
+    tt_job_bind((const struct ttsched_snapshot*)ctx);
     now = monotonic_ns();
     if (g_tt_wait_deadline_ns && now >= g_tt_wait_deadline_ns)
         return data_fail(EAGAIN);
@@ -540,11 +634,7 @@ static int ttsched_wait_next_period_internal(void)
     struct ttsched_snapshot snap;
     int ready = 0;
 
-    if (g_job.deadline_ns) {
-        syscall(SYS_futex, &g_job, TIMPANI_TT_COMPLETE_OP, 1, NULL, NULL,
-                TIMPANI_TT_COMPLETE_BITSET);
-        g_job.deadline_ns = 0;
-    }
+    tt_job_end();
 
     if (g_shm) {
         ready = ttsched_shm_read(g_shm, g_name, &snap);
@@ -570,6 +660,7 @@ static int ttsched_wait_next_period_internal(void)
     }
 
     data_refresh_binding(&snap);
+    tt_job_bind(&snap);
 #ifdef TIMPANI_TEST_HOOKS
     if (g_test_wait_snapshot_hook)
         g_test_wait_snapshot_hook(g_test_wait_snapshot_context);
@@ -580,9 +671,11 @@ static int ttsched_wait_next_period_internal(void)
      * ordinary TT wait semantics. */
     {
         uint64_t pending_deadline = 0;
-        int pending = data_pending_tt_source(&snap, &pending_deadline);
+        uint32_t counter = 0;
+        int pending =
+            data_pending_tt_source(&snap, &pending_deadline, &counter);
         if (pending > 0) {
-            g_job.deadline_ns = pending_deadline;
+            tt_job_take((uint32_t)snap.idx, snap.generation, counter);
             return 0;
         }
         if (pending < 0) return -1;
@@ -592,7 +685,7 @@ static int ttsched_wait_next_period_internal(void)
      * a job. Publication, control and signal wakes are re-checked. */
     for (;;) {
         enum ttsched_wake wake =
-            ttsched_shm_wait(g_shm, g_name, &snap, wait_counter, NULL);
+            ttsched_shm_wait(g_shm, g_name, &snap, wait_counter, &snap);
         if (snap.valid) data_refresh_binding(&snap);
         if (wake == TTSCHED_WAKE_JOB) {
             uint64_t deadline = 0;
@@ -601,9 +694,11 @@ static int ttsched_wait_next_period_internal(void)
              * a fully valid 009 table. The independent 009 object may be
              * retired or corrupted later without touching this 011 job. */
             if (g_data_role != DATA_ROLE_ORDINARY_TT) {
-                const int pending = data_pending_tt_source(&snap, &deadline);
+                uint32_t counter = 0;
+                const int pending =
+                    data_pending_tt_source(&snap, &deadline, &counter);
                 if (pending > 0) {
-                    g_job.deadline_ns = deadline;
+                    tt_job_take((uint32_t)snap.idx, snap.generation, counter);
                     return 0;
                 }
                 if (pending < 0) return -1;
@@ -614,7 +709,8 @@ static int ttsched_wait_next_period_internal(void)
             if (!g_has_releases) return 0;
             status = load_release_deadline(&snap, &deadline);
             if (status == TTSCHED_RELEASE_READY) {
-                g_job.deadline_ns = deadline;
+                /* The read may have moved snap.counter to a newer release. */
+                tt_job_take((uint32_t)snap.idx, snap.generation, snap.counter);
                 return 0;
             }
             if (status == TTSCHED_RELEASE_RETRY) {
@@ -1050,8 +1146,10 @@ static int data_slot_is_pipeline_candidate(int idx)
     return (uint32_t)idx < n_tasks ? 1 : 0;
 }
 
+/* Returns 1 for a published release of a TT Source. @counter is the counter of
+ * that release: the snapshot of the caller can be older. */
 static int data_pending_tt_source(const struct ttsched_snapshot* tt_snap,
-                                  uint64_t* deadline_ns)
+                                  uint64_t* deadline_ns, uint32_t* counter)
 {
     struct ttsched_snapshot pair_snap;
     uint64_t data_gen;
@@ -1103,6 +1201,7 @@ static int data_pending_tt_source(const struct ttsched_snapshot* tt_snap,
         if (task_counter != expected_counter) return data_fail(ESTALE);
     }
     if (data_pair_alive(data_gen, inst, pair_snap.generation) != 0) return -1;
+    *counter = (uint32_t)(token + 1U);
     return 1;
 }
 
@@ -1511,11 +1610,7 @@ int ttsched_wait_data(uint32_t* job_token)
     uint64_t deadline_ns = 0;
 
     if (!job_token) return data_fail(EINVAL);
-    if (g_job.deadline_ns) {
-        syscall(SYS_futex, &g_job, TIMPANI_TT_COMPLETE_OP, 1, NULL, NULL,
-                TIMPANI_TT_COMPLETE_BITSET);
-        g_job.deadline_ns = 0;
-    }
+    tt_job_end();
     if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0) return -1;
     slot = &g_data_shm->pipeline[idx];
 
@@ -1530,6 +1625,8 @@ int ttsched_wait_data(uint32_t* job_token)
         if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0)
             return -1;
         slot = &g_data_shm->pipeline[idx];
+        /* A CBS member takes no TT Job, so it does not bind. */
+        if (slot->execution_model == TIMPANI_DATA_EXEC_TT) tt_job_bind(&snap);
         current = timpani_data_ld32(&slot->dispatch_counter);
         gap = (uint32_t)(current - g_data_dispatch_cursor);
         if (!timpani_data_counter_ahead(current, g_data_dispatch_cursor)) {
@@ -1547,7 +1644,7 @@ int ttsched_wait_data(uint32_t* job_token)
             if (data_pair_alive(data_gen, inst, snap.generation) != 0)
                 return -1;
             if (slot->execution_model == TIMPANI_DATA_EXEC_TT)
-                g_job.deadline_ns = deadline_ns;
+                tt_job_take(idx, snap.generation, (uint32_t)(token + 1U));
             *job_token = token;
             g_data_dispatch_cursor = (uint32_t)(token + 1U);
             g_data_has_consumed_token = 1;
@@ -1572,11 +1669,7 @@ int ttsched_wait_data_until(uint32_t* job_token, uint64_t deadline_monotonic_ns)
     uint64_t deadline_ns = 0;
 
     if (!job_token) return data_fail(EINVAL);
-    if (g_job.deadline_ns) {
-        syscall(SYS_futex, &g_job, TIMPANI_TT_COMPLETE_OP, 1, NULL, NULL,
-                TIMPANI_TT_COMPLETE_BITSET);
-        g_job.deadline_ns = 0;
-    }
+    tt_job_end();
     if (!g_data_dispatch_synced) {
         g_data_dispatch_cursor = 0U;
         g_data_dispatch_synced = 1;
@@ -1594,6 +1687,8 @@ int ttsched_wait_data_until(uint32_t* job_token, uint64_t deadline_monotonic_ns)
         if (data_read_stable_pair(&snap, &idx, &data_gen, &inst) != 0)
             return -1;
         slot = &g_data_shm->pipeline[idx];
+        /* A CBS member takes no TT Job, so it does not bind. */
+        if (slot->execution_model == TIMPANI_DATA_EXEC_TT) tt_job_bind(&snap);
         current = timpani_data_ld32(&slot->dispatch_counter);
         gap = (uint32_t)(current - g_data_dispatch_cursor);
         if (!timpani_data_counter_ahead(current, g_data_dispatch_cursor)) {
@@ -1619,7 +1714,7 @@ int ttsched_wait_data_until(uint32_t* job_token, uint64_t deadline_monotonic_ns)
             if (data_pair_alive(data_gen, inst, snap.generation) != 0)
                 return -1;
             if (slot->execution_model == TIMPANI_DATA_EXEC_TT)
-                g_job.deadline_ns = deadline_ns;
+                tt_job_take(idx, snap.generation, (uint32_t)(token + 1U));
             *job_token = token;
             g_data_dispatch_cursor = (uint32_t)(token + 1U);
             g_data_has_consumed_token = 1;

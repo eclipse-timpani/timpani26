@@ -25,7 +25,9 @@
 #include "../../sample-apps/src/ttsched_shm.h"
 #include "phase0_handover.h"
 #include "phase0_prepare.h"
+#include "tt_owner_table.h"
 
+namespace node = timpani::node;
 namespace p0 = timpani::node::phase0;
 
 namespace {
@@ -204,6 +206,7 @@ class World final : public p0::RtPlatform, public p0::CoordinatorPort
     bool reset_slot_state(uint32_t, uint64_t first_start_ns) override
     {
         slot_resets.push_back({now, first_start_ns});
+        if (on_slot_reset) on_slot_reset();
         return true;
     }
 
@@ -234,6 +237,7 @@ class World final : public p0::RtPlatform, public p0::CoordinatorPort
     int idle_calls = 0;
     std::function<bool(uint64_t)> idle_fn;
     std::function<void()> on_gate_reopen;
+    std::function<void()> on_slot_reset;  // last port call before kReady
     std::vector<Fire> fires;
     std::vector<std::pair<uint64_t, bool>> gate_log;
     std::vector<std::pair<uint64_t, uint64_t>> slot_resets;
@@ -1392,6 +1396,169 @@ TEST_F(HandoverTest,
     EXPECT_EQ(out.arm.outcome, p0::ArmOutcome::kRejected)
         << "candidate leaving < 1ms TT-free window should be rejected before "
            "locking out future updates";
+}
+
+// ---------------------------------------------------------------------------
+// Owner table of the deadline monitor (feature 013 P1, LLD-013 §6)
+// ---------------------------------------------------------------------------
+
+class OwnerHandoverTest : public HandoverTest
+{
+  protected:
+    static node::TtOwnerImage image_of(const p0::NPrepared& prepared)
+    {
+        node::TtOwnerImage image{};
+        for (const auto& [task_hash, task] : prepared.tasks) {
+            image[task.shm_index] = {node::TtSlotState::OWNED,
+                                     task.workload_id_hash, task_hash};
+        }
+        return image;
+    }
+
+    p0::ArmResult arm(const p0::NPrepared& prepared)
+    {
+        next_ = build(prepared);
+        const node::TtOwnerImage image = image_of(prepared);
+        return p0::arm_handover(world_.state, world_, &world_.shm, active_,
+                                *next_, prepared, owners_,
+                                p0::HandoverConfig(), &table_, &image);
+    }
+
+    // Arms and completes the handover. Returns the published generation.
+    uint32_t apply_owned(const p0::NPrepared& prepared)
+    {
+        const p0::ArmResult armed = arm(prepared);
+        EXPECT_EQ(armed.outcome, p0::ArmOutcome::kReady) << armed.error;
+        const p0::Completion done =
+            p0::await_completion(world_.state, world_, armed.boundary_ns);
+        EXPECT_TRUE(done.applied) << done.error;
+        active_ = next_;
+        owners_ = p0::owners_from(prepared.shm);
+        world_.state.phase.store(p0::Phase::kIdle);
+        return armed.shm_generation;
+    }
+
+    uint32_t install_a_owned()
+    {
+        world_.run_until(kEpoch + 5 * kMs + kMs / 2);
+        return apply_owned(prepared(kTableA));
+    }
+
+    node::TtOwnerView view(uint32_t idx) const
+    {
+        node::TtOwnerView out;
+        EXPECT_TRUE(table_.read(idx, &out)) << idx;
+        return out;
+    }
+
+    // The table still describes table A, published as @gen_a.
+    void expect_table_a(uint32_t gen_a) const
+    {
+        EXPECT_EQ(table_.tt_gen(), gen_a);
+        for (uint32_t i = 0; i < 3; ++i) {
+            EXPECT_EQ(view(i).state, node::TtSlotState::OWNED) << i;
+            EXPECT_EQ(view(i).owner_epoch, 1u) << i;
+            EXPECT_EQ(view(i).since_gen, gen_a) << i;
+        }
+        EXPECT_EQ(view(3).owner_epoch, 0u);
+    }
+
+    node::TtOwnerTable table_;
+    const p0::Context* next_ = nullptr;
+};
+
+TEST_F(OwnerHandoverTest,
+       OwnerTableIsWrittenOnCommitBeforeTheGenerationIsStable)
+{
+    // Arrange
+    world_.run_until(kEpoch + 5 * kMs + kMs / 2);
+    const uint32_t base = generation();
+    // From kReady on the RT thread may make the generation stable, so the
+    // table has to be complete while the phase is still kCommitting.
+    int commits = 0;
+    world_.on_slot_reset = [&] {
+        ++commits;
+        EXPECT_EQ(world_.state.phase.load(), p0::Phase::kCommitting);
+        EXPECT_EQ(generation(), base + 1);  // odd: not stable
+        expect_table_a(base + 2);
+    };
+
+    // Act: the RT thread has not reached the boundary yet.
+    const p0::ArmResult armed = arm(prepared(kTableA));
+
+    // Assert
+    EXPECT_EQ(commits, 1);
+    ASSERT_EQ(armed.outcome, p0::ArmOutcome::kReady) << armed.error;
+    EXPECT_EQ(generation(), base + 1);  // odd: not stable
+    EXPECT_EQ(armed.shm_generation, base + 2);
+    expect_table_a(armed.shm_generation);
+    world_.run_until(armed.boundary_ns);
+    EXPECT_EQ(generation(), table_.tt_gen());
+}
+
+TEST_F(OwnerHandoverTest, RejectedHandoverLeavesTheOwnerTableUntouched)
+{
+    // Arrange
+    const uint32_t gen_a = install_a_owned();
+
+    // Act / Assert: rejected before the bank is staged
+    world_.fail_stage = true;
+    EXPECT_EQ(arm(prepared(kTableB)).outcome, p0::ArmOutcome::kRejected);
+    expect_table_a(gen_a);
+
+    // Act / Assert: rejected after eight boundaries without a quiet window
+    world_.fail_stage = false;
+    world_.idle_fn = [](uint64_t) { return false; };
+    EXPECT_EQ(arm(prepared(kTableB)).outcome, p0::ArmOutcome::kRejected);
+    expect_table_a(gen_a);
+}
+
+TEST_F(OwnerHandoverTest,
+       RolledBackBoundaryWritesTheOwnerTableOnlyOnTheFinalCommit)
+{
+    // Arrange: the second idle check fails, so the first commit rolls back.
+    const uint32_t gen_a = install_a_owned();
+    int idle_checks = 0;
+    world_.idle_fn = [&idle_checks](uint64_t) { return ++idle_checks != 2; };
+    int rollbacks = 0;
+    world_.on_gate_reopen = [&] {
+        ++rollbacks;
+        expect_table_a(gen_a);
+    };
+
+    // Act
+    const uint32_t gen_b = apply_owned(prepared(kTableB));
+
+    // Assert
+    EXPECT_EQ(rollbacks, 1);
+    EXPECT_EQ(table_.tt_gen(), gen_b);
+    EXPECT_EQ(view(2).owner_epoch, 2u);  // freed once, not once per attempt
+    EXPECT_EQ(view(3).owner_epoch, 1u);
+}
+
+TEST_F(OwnerHandoverTest, RetainedRemovedAndNewOwnersAcrossTableAToB)
+{
+    // Arrange
+    const uint32_t gen_a = install_a_owned();
+
+    // Act
+    const uint32_t gen_b = apply_owned(prepared(kTableB));
+
+    // Assert
+    EXPECT_EQ(gen_b, gen_a + 2);
+    EXPECT_EQ(table_.tt_gen(), gen_b);
+    for (uint32_t i = 0; i < 2; ++i) {  // retained
+        EXPECT_EQ(view(i).state, node::TtSlotState::OWNED) << i;
+        EXPECT_EQ(view(i).owner_epoch, 1u) << i;
+        EXPECT_EQ(view(i).since_gen, gen_a) << i;
+    }
+    EXPECT_EQ(view(2).state, node::TtSlotState::FREE);  // removed
+    EXPECT_EQ(view(2).owner_epoch, 2u);
+    EXPECT_EQ(view(3).state, node::TtSlotState::OWNED);  // new
+    EXPECT_EQ(view(3).owner_epoch, 1u);
+    EXPECT_EQ(view(3).since_gen, gen_b);
+    EXPECT_EQ(view(3).task_hash, hash_of("w3_task"));
+    EXPECT_EQ(view(3).workload_hash, hash_of("w-w3_task"));
 }
 
 }  // namespace

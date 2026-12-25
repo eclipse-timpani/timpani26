@@ -29,11 +29,37 @@
 
 #include "../../sample-apps/src/ttsched_shm.h"
 #include "phase0_prepare.h"
+#include "tt_owner_image.h"
+#include "tt_release_publish.h"
 
 namespace timpani {
 namespace node {
 
 namespace {
+
+constexpr uint64_t NS_PER_US = 1000ULL;
+
+// One line per table publication at most (LLD-013 §4.3).
+void print_not_monitorable(const TtOwnerImage& image)
+{
+    const std::string text = tt_not_monitorable_text(image);
+    if (!text.empty()) std::cerr << "[TimerMaster] " << text << std::endl;
+}
+
+TtOwnerImage phase0_owner_image(const phase0::Context& next,
+                                const phase0::NPrepared& prepared)
+{
+    std::vector<TtTableSlot> slots;
+    slots.reserve(next.slots.size());
+    for (const phase0::RtSlot& slot : next.slots) {
+        // build_context() accepted the slot, so its task is prepared.
+        const uint64_t workload_hash =
+            prepared.tasks.at(slot.task_id_hash).workload_id_hash;
+        slots.push_back({slot.shm_idx, slot.offset_ns, slot.deadline_ns,
+                         workload_hash, slot.task_id_hash});
+    }
+    return tt_build_owner_image(slots, next.hyperperiod_ns);
+}
 
 uint64_t clock_ns(clockid_t clock)
 {
@@ -58,8 +84,8 @@ class Phase0RtPort final : public phase0::RtPlatform
 {
   public:
     Phase0RtPort(BpfLoader& bpf, volatile struct timpani_ttsched_shm* shm,
-                 ::KernelControl* control)
-        : bpf_(bpf), shm_(shm), control_(control)
+                 ::KernelControl* control, TtReleaseLog* release_log)
+        : bpf_(bpf), shm_(shm), control_(control), release_log_(release_log)
     {
         struct timex tx = {};
         if (adjtimex(&tx) >= 0) {
@@ -81,7 +107,7 @@ class Phase0RtPort final : public phase0::RtPlatform
         if (!shm_) return;
         const uint64_t deadline_ns =
             target_ns + tai_offset_ns_ + slot.deadline_ns;
-        ttsched_shm_publish_release(shm_, slot.shm_idx, deadline_ns);
+        tt_publish_release(shm_, release_log_, slot.shm_idx, deadline_ns);
         uint32_t* counter =
             const_cast<uint32_t*>(&shm_->tasks[slot.shm_idx].counter);
         syscall(SYS_futex, counter, FUTEX_WAKE, 1, nullptr, nullptr, 0);
@@ -98,6 +124,7 @@ class Phase0RtPort final : public phase0::RtPlatform
     BpfLoader& bpf_;
     volatile struct timpani_ttsched_shm* shm_;
     ::KernelControl* control_;
+    TtReleaseLog* release_log_;
     uint64_t tai_offset_ns_ = 0;
 };
 
@@ -174,8 +201,11 @@ class Phase0CoordinatorPort final : public phase0::CoordinatorPort
 
 }  // namespace
 
-TimerMaster::TimerMaster(BpfLoader& bpf_loader)
+TimerMaster::TimerMaster(BpfLoader& bpf_loader, TtReleaseLog* release_log,
+                         TtOwnerTable* owner_table)
     : bpf_loader_(bpf_loader),
+      release_log_(release_log),
+      owner_table_(owner_table),
       running_(false),
       table_pending_(false),
       hyperperiod_ns_(0),
@@ -323,12 +353,20 @@ void TimerMaster::set_schedule_table(const std::vector<SlotEntry>& slots,
 
         /* Publish n_tasks, then the next even generation and magic */
         ttsched_shm_store_n_tasks(ttsched_shm_, total_slots);
+        TtOwnerImage owner_image{};
+        if (owner_table_) {
+            /* Complete before the new generation is stable, so a release of
+             * the new table never meets an older owner (LLD-013 §6). */
+            owner_image = build_owner_image();
+            owner_table_->publish(publishing + 1u, owner_image);
+        }
         const uint32_t generation =
             ttsched_shm_end_publish(ttsched_shm_, publishing);
 
         std::cout << "[TimerMaster] SHM published: " << total_slots
                   << " task slots ready (gen=" << generation << ")"
                   << std::endl;
+        print_not_monitorable(owner_image);
     }
 
     table_pending_ = true;  // signal existing threads to exit
@@ -339,6 +377,21 @@ void TimerMaster::set_schedule_table(const std::vector<SlotEntry>& slots,
         lock.unlock();
         start();
     }
+}
+
+TtOwnerImage TimerMaster::build_owner_image() const
+{
+    std::vector<TtTableSlot> slots;
+    slots.reserve(slot_table_.size());
+    for (const SlotEntry& entry : slot_table_) {
+        const auto it = task_hash_to_shm_idx_.find(entry.task_id_hash);
+        // More tasks than indexes: such a task is never released.
+        if (it == task_hash_to_shm_idx_.end()) continue;
+        slots.push_back({static_cast<uint32_t>(it->second), entry.offset_ns,
+                         entry.deadline_us * NS_PER_US, entry.workload_id_hash,
+                         entry.task_id_hash});
+    }
+    return tt_build_owner_image(slots, hyperperiod_ns_);
 }
 
 void TimerMaster::start()
@@ -464,6 +517,10 @@ void TimerMaster::remove_workload(uint64_t workload_id_hash)
     if (it != slot_table_.end()) {
         slot_table_.erase(it, slot_table_.end());
         table_pending_ = true;
+        /* No table publication follows from here. The mark tells the deadline
+         * monitor to close the open Jobs of the workload; a thread of the old
+         * table can still log a release after it. */
+        if (owner_table_) owner_table_->retire_workload(workload_id_hash);
         std::cout << "[TimerMaster] Removed slots for workload hash: 0x" 
                   << std::hex << workload_id_hash << std::dec << std::endl;
         if (running_) {
@@ -653,8 +710,8 @@ void TimerMaster::wake_task(uint64_t task_id_hash, uint64_t deadline_ns)
     if (it == task_hash_to_shm_idx_.end()) return;
 
     const int idx = it->second;
-    ttsched_shm_publish_release(ttsched_shm_, static_cast<uint32_t>(idx),
-                                deadline_ns);
+    tt_publish_release(ttsched_shm_, release_log_, static_cast<uint32_t>(idx),
+                       deadline_ns);
     auto* counter = &ttsched_shm_->tasks[idx].counter;
     syscall(SYS_futex, const_cast<uint32_t*>(counter),
             FUTEX_WAKE, 1, /* wake only the ONE task waiting on this counter */
@@ -675,7 +732,8 @@ void TimerMaster::phase0_loop()
     param.sched_priority = 99;
     sched_setscheduler(0, SCHED_FIFO, &param);
 
-    Phase0RtPort port(bpf_loader_, ttsched_shm_, bpf_loader_.kernel_control());
+    Phase0RtPort port(bpf_loader_, ttsched_shm_, bpf_loader_.kernel_control(),
+                      release_log_);
     phase0::RtEngine engine(phase0_state_, port, ttsched_shm_);
     while (running_) {
         const uint64_t wake = engine.next_wake_ns();
@@ -718,10 +776,15 @@ bool TimerMaster::apply_phase0_table(const phase0::NPrepared& prepared,
     }
     result.token = next->token;
 
+    // Built here, because arm_handover() writes it in a time-critical window.
+    TtOwnerImage owner_image{};
+    if (owner_table_) owner_image = phase0_owner_image(*next, prepared);
+
     Phase0CoordinatorPort port(bpf_loader_, control);
     const phase0::ArmResult armed = phase0::arm_handover(
         phase0_state_, port, ttsched_shm_, phase0_active_.get(), *next,
-        prepared, phase0_owners_);
+        prepared, phase0_owners_, phase0::HandoverConfig(), owner_table_,
+        &owner_image);
     result.planned_boundary_ns = armed.boundary_ns;
     result.commit_work_ns = armed.commit_work_ns;
     if (armed.outcome == phase0::ArmOutcome::kRejected) {
@@ -758,6 +821,7 @@ bool TimerMaster::apply_phase0_table(const phase0::NPrepared& prepared,
     result.planned_boundary_ns = done.planned_ns;
     result.shm_generation = armed.shm_generation;
     result.active_bank = port.active_bank();
+    print_not_monitorable(owner_image);
     return true;
 }
 

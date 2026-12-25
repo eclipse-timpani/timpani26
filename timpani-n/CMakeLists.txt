@@ -232,8 +232,7 @@ if(CONFIG_TRACE_BPF)
     ADD_BPF(src/bpf_loader.cpp src/bpf/timpani.bpf.c timpani.bpf.o timpani.skel.h
         "${CMAKE_SOURCE_DIR}/src/bpf/maps.h"
         "${CMAKE_SOURCE_DIR}/src/bpf/job_fsm.h"
-        "${CMAKE_SOURCE_DIR}/src/bpf/l2_queue.h"
-        "${CMAKE_SOURCE_DIR}/../sample-apps/src/tt_completion.h")
+        "${CMAKE_SOURCE_DIR}/src/bpf/l2_queue.h")
 
     if(TIMPANI_ENABLE_GPDATA)
         message(STATUS "CONFIG_TRACE_BPF_EVENT is ON - Building schedstat BPF tracer")
@@ -260,6 +259,12 @@ set(TIMPANI_N_SOURCES
     src/deadline_monitor.cpp
     src/evt_fault_poller.cpp
     src/evt_runtime.cpp
+    # Feature 013 P1: deadline monitor for TT Jobs
+    src/tt_owner_image.cpp
+    src/tt_deadline_source.cpp
+    src/tt_miss_reporter.cpp
+    src/ttjob_shm_owner.cpp
+    src/deadline_service.cpp
     src/grpc/node_client.cpp
     ${NODE_CONTROL_PROTO_SRC}
     ${NODE_CONTROL_GRPC_SRC}
