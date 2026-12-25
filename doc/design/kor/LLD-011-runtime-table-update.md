@@ -75,7 +75,7 @@ N은 슬롯 쌍의 중첩 검사·CPU 재배치·스케줄 가능성 분석을 �
 
 **P0-T02 연결 승인 (2026-10-29):** N도 `--runtime-table-update-phase0`에서만 이 확인을 적용하며 기본 경로는 유지한다. `NodeClient`와 공개 API는 바꾸지 않고 기존 콜백으로 `full_table`을 시도 1건에 등록한다. 사전 확인과 `NPrepared` 조립은 내부 모듈 `phase0_prepare`가 기존 main 비RT 루프에서 수행한다. 격리 CPU 마스크는 이 모듈이 시작 시 cgroup v2에서 한 번 읽는다. 통과한 후보는 P0-T03..T06 전까지 기존 즉시 적용 경로로 인계하므로, 이 기간에는 §6~§8의 경계 전환·SHM 게시 계약이 아직 성립하지 않는다.
 
-**참고 (2026-12-15, 기능 008):** `--runtime-table-update-phase0`에서 N은 기능 008의 L2 Event 런타임을 시작하지 않는다(`/timpani_evt` 객체, DeadlineMonitor, EvtFaultPoller 없음). 열린 PR #104의 late binding 스캔은 기본 경로에서만 실행된다. 따라서 기능 008(L2, event-driven)은 기본 경로에서만 동작한다. 이 문서가 다루는 SHM 객체는 `/timpani_ttsched`이다.
+**참고 (2026-12-17, 기능 008):** `--runtime-table-update-phase0`에서 N은 기능 008의 L2 Event 런타임을 시작하지 않는다(`/timpani_evt` 객체, DeadlineMonitor, EvtFaultPoller 없음). late binding 스캔(PR #104로 병합됨)은 기본 경로에서만 실행된다. 따라서 기능 008(L2, event-driven)은 기본 경로에서만 동작한다. 이 문서가 다루는 SHM 객체는 `/timpani_ttsched`이다.
 
 ## 5. L-P0-03 — BPF 비활성 준비와 참조 수명
 

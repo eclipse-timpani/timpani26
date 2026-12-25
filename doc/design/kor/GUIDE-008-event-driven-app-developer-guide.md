@@ -7,16 +7,16 @@ SPDX-License-Identifier: MIT
 
 | 항목 | 내용 |
 |:--|:--|
-| 상태 | P1은 PR #87(2026-12-11 병합)로 구현했고 타깃 장비 세 대에서 실행했다(보고는 이슈 #53). 이 가이드는 2026-12-14에 구현된 이름으로 고쳤고, 2026-12-15에 PR #106(열려 있고 병합되지 않음)의 008 문서에 맞추어 고쳤다 |
-| 날짜 | 2026-11-26. 2026-12-08: 8.2절에 [앱을 위해 TIMPANI-N 데몬이 하는 일 (구현된 P1)](#앱을-위해-timpani-n-데몬이-하는-일-구현된-p1) 추가. 2026-12-14: 구현된 이름과 표시로 갱신. 2026-12-15: PR #106의 008 문서에 맞춤(DDR-008 D-25~D-29, P1과 P2 단계, STATUS-008) |
+| 상태 | P1은 구현되어 `develop_1.0`에 병합되었다. 타깃 실행은 [STATUS-008](STATUS-008-event-driven-workload-support.md)에 있다. 그 실행은 병합 전 트리에서 했고, `develop_1.0` 자체는 아직 타깃에서 실행하지 않았다 |
+| 날짜 | 2026-11-26. 2026-12-08: 8.2절에 [앱을 위해 TIMPANI-N 데몬이 하는 일 (구현된 P1)](#앱을-위해-timpani-n-데몬이-하는-일-구현된-p1) 추가. 2026-12-14: 구현된 이름과 표시로 갱신. 2026-12-15: PR #106의 008 문서에 맞춤(DDR-008 D-25~D-29, P1과 P2 단계, STATUS-008). 2026-12-17: PR #89, #104, #105, #106 병합 뒤에 맞추어 갱신. 실행 명령과 로그 줄은 이제 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다 |
 | 작성자 | Seokhee Han |
 | 대상 독자 | L2(Event 구동) 샘플 앱을 TIMPANI 위에 작성하는 애플리케이션 개발자. 008 설계 체인을 읽지 않았다고 가정한다 |
-| 기준 문서 | REQ-008 v5.4, SRS-008 v4.4, DDR-008 v3.5, HLD-008 v5.6, LLD-008 v5.4, STATUS-008 v1.1. 열려 있고 아직 병합되지 않은 PR #106의 008 문서다. HLD-008과 LLD-008은 본문에 제안 때의 이름을 그대로 둔다. 아래 안내를 본다 |
+| 기준 문서 | `develop_1.0`에 있는 REQ-008, SRS-008, DDR-008, HLD-008, LLD-008, STATUS-008. HLD-008과 LLD-008은 본문에 제안 때의 이름을 그대로 둔다. 아래 안내를 본다 |
 
 > **이 문서의 위상**
-> - 이 가이드는 PR #87(병합됨, 커밋 `cc3f5ec`)로 구현된 P1을 설명한다. 이름과 코드 블록은 코드를 따른다.
-> - 설계 기준은 PR #106(열려 있고 병합되지 않음)의 008 문서다. HLD-008과 LLD-008은 본문에 제안 때의 이름을 그대로 둔다(`ttsched_evt_X`, "`/timpani_ttsched`의 SHM v2"). 두 문서에는 각각 "P1 구현 결과: 이 문서와 다른 점" 절이 있고, 거기에 `timpani_evt_X`와 `/timpani_evt`로 가는 이름 대응이 있다. DDR-008 D-01~D-24의 본문도 바뀌지 않았고 이 이름을 그대로 둔다(예: D-03, D-18). 그 상태는 DDR-008 §2.0에 있다. 결정은 DDR-008 D-25(별도 라이브러리 `libtimpani_evt`와 그 전용 객체 `/timpani_evt`), D-26(P1 범위는 Event-Driven 기본 동작이고 나머지는 P2다), D-27(마감 실패는 태스크별로 판정하고 워크로드당 한 번 보고한다), D-28(실시간 Job 안에서는 네트워크 작업이나 쓰기 작업을 하지 않는다), D-29(P1 protobuf 범위. L2 태스크의 MIT는 `period`이고 MIT 필드는 없다)다. P1과 P2의 정의는 [REQ-008 §0.1](REQ-008-event-driven-workload-support.md)에 있다. 요구사항별로 무엇이 구현되고 검증되었는지는 [STATUS-008](STATUS-008-event-driven-workload-support.md)에 있다.
-> - 표시: 표시는 코드의 상태를 나타내며, 표시와 STATUS-008이 다르면 STATUS-008이 기준이다. **[Current]** = `develop_1.0` 브랜치에 있다(PR #87 병합, 커밋 `cc3f5ec`). **[PR #104]**, **[PR #105]** = 아직 병합되지 않은 그 PR에만 있다. `develop_1.0`에는 없다. **[Not implemented]** = 008 문서에 설계되어 있으나 코드에 없다. "P1, 미결(STATUS-008 §4)"이 붙으면 P1 미결 항목이고, 그 표기가 없으면 이 가이드는 그 자리에서 그 항목의 단계를 밝히지 않는다(7.4절 제목은 이 표시를 그대로 두며, 그 표식은 7.4절 첫 문단이 적은 대로 P2다). **[P2]** = 코드에 없고, PR #106의 008 문서에서 P2다(DDR-008 D-26, SRS-008 §1.6). 표시가 없는 내용은 설명이거나 설계 규칙이다.
+> - 이 가이드는 `develop_1.0`에 병합된 P1을 설명한다. 이름과 코드 블록은 코드를 따른다.
+> - 설계 기준은 008 문서다. HLD-008과 LLD-008은 본문에 제안 때의 이름을 그대로 둔다(`ttsched_evt_X`, "`/timpani_ttsched`의 SHM v2"). 두 문서에는 각각 "P1 구현 결과: 이 문서와 다른 점" 절이 있고, 거기에 `timpani_evt_X`와 `/timpani_evt`로 가는 이름 대응이 있다. DDR-008 D-01~D-24의 본문도 바뀌지 않았고 이 이름을 그대로 둔다(예: D-03, D-18). 그 상태는 DDR-008 §2.0에 있다. 결정은 DDR-008 D-25(별도 라이브러리 `libtimpani_evt`와 그 전용 객체 `/timpani_evt`), D-26(P1 범위는 Event-Driven 기본 동작이고 나머지는 P2다), D-27(마감 실패는 태스크별로 판정하고 워크로드당 한 번 보고한다), D-28(실시간 Job 안에서는 네트워크 작업이나 쓰기 작업을 하지 않는다), D-29(P1 protobuf 범위. L2 태스크의 MIT는 `period`이고 MIT 필드는 없다)다. P1과 P2의 정의는 [REQ-008 §0.1](REQ-008-event-driven-workload-support.md)에 있다. 요구사항별로 무엇이 구현되고 검증되었는지는 [STATUS-008](STATUS-008-event-driven-workload-support.md)에 있다.
+> - 표시: 표시는 코드의 상태를 나타내며, 표시와 STATUS-008이 다르면 STATUS-008이 기준이다. **[Current]** = `develop_1.0` 브랜치에 있다. **[Not implemented]** = 008 문서에 설계되어 있으나 코드에 없다. "P1, 미결(STATUS-008 §4)"이 붙으면 P1 미결 항목이고, 그 표기가 없으면 이 가이드는 그 자리에서 그 항목의 단계를 밝히지 않는다(7.4절 제목은 이 표시를 그대로 두며, 그 표식은 7.4절 첫 문단이 적은 대로 P2다). **[P2]** = 코드에 없고, DDR-008 D-26과 SRS-008 §1.6에서 P2다. 표시가 없는 내용은 설명이거나 설계 규칙이다.
 > - 본문의 수치(C, D, MIT, T, 큐 깊이, 지연 목표)는 **후보**다. 측정으로 확정하지 않았다. 정량 상한과 그 측정은 P2다(DDR-008 D-26). 큐 깊이 8과 슬롯 32개는 승인된 P1 빌드 값이며 측정 뒤에 바뀔 수 있다(DDR-008 D-25).
 > - 대괄호 번호(예: [A-08], [H-8])는 설계 추적 ID다. 개발에 필요한 내용은 본문에 모두 있다.
 
@@ -27,26 +27,26 @@ SPDX-License-Identifier: MIT
 - 마감은 `t_dl = t_arr + D`다. 도달 시각부터 센다. 도달 뒤 게시까지의 지연은 모두 D를 쓴다.
 - 예산 소진과 스로틀은 다르다. 예산이 0인데 계속 실행 가능하면 스로틀된다. 정확히 소진하고 잠들면 스로틀되지 않는다.
   다만 보충 윈도우가 끝나기 전에 다시 깨어나면 잔여 예산이 0이므로 스로틀된다. 윈도우 끝까지 남은 시간이 허용 오차 `tol`(후보 50 µs) 이하이면 끝난 것으로 보고 예산을 C로 채운다.
-- Event API는 별도 라이브러리 `libtimpani_evt`에 있다(함수 `timpani_evt_*`, 헤더 `timpani_evt.h`) [Current] (DDR-008 D-25). `libttsched`는 TT 전용으로 남는다. FCW 예제는 아직 `libtimpani_rt`를 쓴다 [Current]. Event API로 옮기는 변경은 [PR #105]에 있다.
-- 어디서 무엇을 부르는지는 1.1절, 개발 절차는 4장, 반환 코드와 폴트 해석은 7장, radar -> FCW 예제는 8장에 있다.
+- Event API는 별도 라이브러리 `libtimpani_evt`에 있다(함수 `timpani_evt_*`, 헤더 `timpani_evt.h`) [Current] (DDR-008 D-25). `libttsched`는 TT 전용으로 남는다. FCW 소비자는 Event API를 쓴다 [Current].
+- 어디서 무엇을 부르는지는 1.1절, 개발 절차는 4장, 반환 코드와 폴트 해석은 7장, radar -> FCW 예제는 8장에 있다. 샘플을 실행하는 방법, 화면에 보이는 것, 진단 방법은 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다.
 - 전용 MIT 필드(미결. Project Leader가 달리 정하지 않으면 P2다, DDR-008 D-29), 수치 측정, 재바인딩 때의 `t_arr` 기준 같은 미정 사항은 12장에 있다.
 
 **지금 할 수 있는 것 (`develop_1.0` 기준).**
 
 | 항목 | 지금 가능 여부 | 비고 |
 |:--|:--|:--|
-| Event API (`timpani_evt_*`) | 가능 [Current] | `sample-apps/CMakeLists.txt`의 라이브러리 타깃 `timpani_evt`. 테스트 앱 `evttask`가 이것을 링크한다 |
+| Event API (`timpani_evt_*`) | 가능 [Current] | `sample-apps/CMakeLists.txt`의 라이브러리 타깃 `timpani_evt`. 테스트 앱 `evttask`가 이것을 링크하고, FCW 소비자는 같은 소스를 빌드해 쓴다 |
 | 워크로드 YAML과 `scripts/mock_pullpiri.py` | 가능 [Current] | 현행 키만 쓴다. MIT 키는 없다. MIT는 `period`다(2장, DDR-008 D-29). protobuf 스텁은 최신 상태다 |
-| FCW 예제 실행과 이상 주입 | 조건부 | 8장. `libtimpani_rt`를 쓴다 [Current]. Event API 버전은 [PR #105]에 있다. Linux와 격리 CPU가 필요하다 |
+| FCW 예제 실행과 이상 주입 | 타깃에서 가능 [Current] | 8장. sched_ext를 지원하는 Linux와 격리 CPU가 필요하다. 명령은 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다 |
 | C, MIT 측정 | 부분 가능 | `budget_used_us`는 timpani-n BPF 맵에 있으나 앱에 노출되지 않는다: [P2] (SRS-008 IF-V-001, §1.6 FR-N-020). 예비 측정은 4장 3단계 |
-| 수용식 계산 | 손으로 가능 | P1 수용 판정은 CPU별 이용률 상한 [Current]에 파라미터 검사 [PR #104]를 더한 것이다. 블로킹 항이 있는 마감 조건(4장의 식)은 [P2]다(DDR-008 D-26, SRS-008 §1.6 FR-O-013의 식 1) |
+| 수용식 계산 | 손으로 가능 | P1 수용 판정은 CPU별 이용률 상한에 파라미터 검사를 더한 것이다 [Current]. 블로킹 항이 있는 마감 조건(4장의 식)은 [P2]다(DDR-008 D-26, SRS-008 §1.6 FR-O-013의 식 1) |
 | 폴트와 Job 기록 보기 | 부분 가능 | timpani-n 로그에 DMISS, MIT_VIOLATION, 넘침 줄이 나온다 [Current] (7.3절). Job 기록과 DMISS 표식은 [P2]다(DDR-008 D-26) |
 
 ## 1. 한눈에 보기
 
 ### 1.1 어디서 무엇을 부르나 [Current]
 
-FCW 소비자(`fcw_consumer`)를 예로 든다. 호출은 [Current]다. `develop_1.0`의 FCW 소스는 아직 이 호출을 쓰지 않는다(8.1절). 아래 코드는 스케치다. 이전된 소스는 [PR #105]에 있고(8.3절) 세부가 스케치와 다르다(게시자가 하나이고 게시 잠금이 없으며, 출력은 별도 스레드에서 한다, DDR-008 D-28). 표의 번호는 아래 코드와 선언의 주석 번호와 같다. 번호는 코드 위치를 가리키며 실행 순서가 아니다. Event 한 건이 처리되는 순서는 1.2절 그림에 있고, 번호별 설명은 표의 '자세히' 열을 따른다. 프로세스 기동 순서는 8.2절에 있다.
+FCW 소비자(`fcw_consumer`)를 예로 든다. 그 소스(`examples/someip/radar_based_fcw/fcw_consumer.cpp`)가 이 호출을 쓴다 [Current]. 아래 코드는 줄인 스케치다. 소스는 세부가 다르다: 게시자가 하나이고 게시 잠금이 없으며, 출력은 별도 스레드에서 한다(8.3절, DDR-008 D-28). 표의 번호는 아래 코드와 선언의 주석 번호와 같다. 번호는 코드 위치를 가리키며 실행 순서가 아니다. Event 한 건이 처리되는 순서는 1.2절 그림에 있고, 번호별 설명은 표의 '자세히' 열을 따른다. 프로세스 기동 순서는 8.2절에 있다.
 
 | | 어디서 | 무엇을 | 언제 | 자세히 |
 |:--|:--|:--|:--|:--|
@@ -56,22 +56,40 @@ FCW 소비자(`fcw_consumer`)를 예로 든다. 호출은 [Current]다. `develop
 | ④ | L2 워커 스레드 | `timpani_evt_wait()` → 처리 → `timpani_evt_done()` | Event마다 반복 | 4장 5단계 |
 | ⑤ | 워크로드 선언(YAML) | `runtime`, `deadline`, `period` (`period`가 MIT이기도 하다) | 배포 시 | 4장 3·4단계 |
 
-`cbs_task`는 이 워커의 `task_id`다. 스레드 이름, `timpani_evt_open()` 인자, YAML의 `name`이 모두 같아야 한다(1~15바이트). 라이브러리는 노드 안에서 유일한지 검사하지 않는다. 중복 검사는 [PR #104]다.
+`cbs_task`는 이 워커의 `task_id`다. 스레드 이름, `timpani_evt_open()` 인자, YAML의 `name`이 모두 같아야 한다(1~15바이트). 라이브러리는 노드 안에서 유일한지 검사하지 않는다. 이름이 그 노드에서 이미 쓰이고 있는 L2 태스크는 TIMPANI-O가 거부한다 [Current] (4장 4단계).
 
 ```cpp
-// Event API를 쓴 FCW 소비자의 스케치(develop_1.0의 소스가 아니며, 컴파일 검증하지 않음). 오류 처리 전체는 4장 5·6단계와 7장에 있다.
+// Event API를 쓴 FCW 소비자의 스케치(fcw_consumer.cpp보다 짧다). 오류 처리 전체는 4장 5·6단계와 7장에 있다.
 // handle_post_error, run_collision_check는 앱 함수다.
+#include <pthread.h>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vsomeip/vsomeip.hpp>
 #include "timpani_evt.h"
+
+struct RadarTarget { uint32_t seq; uint32_t id; float distance_meters; float velocity_mps; };   // 16바이트
 
 static timpani_evt_t g_src = -1;
 static std::mutex g_post_mtx;   // 입력 스레드가 여럿일 수 있으면(H-8) 게시 호출만 잠근다
 
+static uint64_t clock_ns(clockid_t id) {
+    struct timespec ts;
+    clock_gettime(id, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
 // ③ 입력 콜백 (vsomeip 수신 스레드)
 void on_obstacle_alert_received(const std::shared_ptr<vsomeip::message>& msg) {
     const uint64_t t_arr = clock_ns(CLOCK_MONOTONIC);   // 첫 문장에서 도달 시각을 읽는다
-    /* payload 검사와 RadarTarget(16바이트) 파싱: 기존과 같다 */
+    const auto payload = msg->get_payload();
+    if (!payload || payload->get_length() < sizeof(RadarTarget)) return;
+    const uint8_t* target = payload->get_data();         // RadarTarget 하나의 바이트
     std::lock_guard<std::mutex> lk(g_post_mtx);
-    const int rc = timpani_evt_post(g_src, t_arr, target, sizeof(*target), nullptr);
+    const int rc = timpani_evt_post(g_src, t_arr, target, sizeof(RadarTarget), nullptr);
     if (rc < 0) handle_post_error(rc);                   // Event가 만들어지지 않았다(7.1절)
 }
 
@@ -83,7 +101,7 @@ void cbs_worker_loop() {
         struct timpani_evt_event ev;
         const int rc = timpani_evt_wait(&ev);            // ④ Event 한 건을 받아 Job을 시작한다
         if (rc == TIMPANI_EVT_E_INACTIVE) { timpani_evt_init(); continue; }  // back-off 뒤 반환
-        if (rc < 0) abort();                             // E_STATE: done 누락 버그
+        if (rc < 0) abort();                             // E_STATE: 앱 버그다(7.2절)
         run_collision_check(*reinterpret_cast<const RadarTarget*>(ev.payload));  // 블로킹·로그 없이
         timpani_evt_done(TIMPANI_EVT_COMPLETED);         // 반드시 부른다
     }
@@ -94,7 +112,7 @@ int main() {
     g_src = timpani_evt_open("cbs_task");
     if (g_src < 0) return EXIT_FAILURE;
     std::thread(cbs_worker_loop).detach();
-    /* vsomeip 초기화, register_message_handler, subscribe, app->start(): 기존과 같다 */
+    /* vsomeip 초기화, register_message_handler, subscribe, app->start(): fcw_consumer.cpp와 같다 */
 }
 ```
 
@@ -108,7 +126,7 @@ workloads:
       - name: cbs_task                  # 워커 스레드 이름과 같다
         runtime: 2000                   # C: Job 하나의 최악 실행 시간 선언값 (µs, 후보)
         deadline: 5000                  # D: 도달부터 완료까지 (µs, 후보)
-        period: 20000                   # T이자 MIT (µs). [PR #104]가 18000으로 바꾼다
+        period: 18000                   # T이자 MIT (µs, 후보)
         max_dmiss: 2                    # DMISS를 보고하기 전 허용 횟수
 ```
 
@@ -182,13 +200,13 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
 | 종료 (done) | 워커가 열린 Job을 끝내는 호출 `timpani_evt_done` | 생략할 수 없다 |
 | 마감 (deadline, `t_dl`) | `t_dl = t_arr + D`. 수락 시 한 번 정하며 바뀌지 않는다 | 활성화 시각에 D를 더한 값은 마감이 아니다 |
 | MIT (최소 도달 간격, minimum inter-arrival time) | 같은 source의 연속 도달 사이 최소 간격. 도달 시각으로 잰다 | **P1에서 MIT = 태스크의 `period`다** (DDR-008 D-29). 별도 MIT 입력(`min_inter_arrival_us`)은 설계되어 있으나 P1에는 넣지 않았다: Project Leader가 달리 정하지 않으면 [P2]다. protobuf 승인이 필요하기 때문이다(DDR-008 D-29) |
-| 수용 판정 (admission) | TIMPANI-O가 CPU에 배치된 L2 태스크를 검사하는 사전 판정 | Project Leader 승인과 다른 개념이다. `develop_1.0`은 CPU별 이용률을 검사한다 [Current]. 파라미터 검사는 [PR #104]다. 마감 조건은 [P2]다(DDR-008 D-26, 4장) |
+| 수용 판정 (admission) | TIMPANI-O가 CPU에 배치된 L2 태스크를 검사하는 사전 판정 | Project Leader 승인과 다른 개념이다. TIMPANI-O는 CPU별 이용률과 파라미터를 검사한다 [Current]. 마감 조건은 [P2]다(DDR-008 D-26, 4장) |
 | 예산 보충 (replenishment) | 보충 윈도우가 열릴 때 서버 예산을 C로 채우는 동작 | Job 시작만으로는 예산을 주지 않는다 |
 | 스로틀 (throttling) | 예산이 0인 채 실행 가능한 서버의 추가 실행을 막는 동작 | 예산을 쓰고 잠든 것만으로는 아니다. 깨어날 때 잔여 예산이 0이고 보충 윈도우가 끝나지 않았으면 스로틀된다(남은 시간이 `tol` 이하이면 끝난 것으로 본다) |
 | 생산자 (producer) | source에 게시될 입력을 만들어 내는 주체 | 게시자와 같을 수도 있고 다를 수도 있다. FCW 예제에서는 레이더 역할을 하는 `mock_radar_producer`다 |
-| 게시자 (poster) | source에 게시를 호출하는 스레드 또는 프로세스 | 같은 source에는 한 번에 한 게시 문맥만 게시한다 (REQ-008 C-08). FCW 예제에서는 `fcw_consumer`의 vsomeip 수신 스레드가 게시자가 된다 [PR #105] |
+| 게시자 (poster) | source에 게시를 호출하는 스레드 또는 프로세스 | 같은 source에는 한 번에 한 게시 문맥만 게시한다 (REQ-008 C-08). FCW 예제에서는 `fcw_consumer`의 vsomeip 수신 스레드가 게시자다 [Current] |
 | 기준 게시자 구성 | 도달 시각 기록부터 게시 반환까지 게시자 스레드가 선점되지 않는 구성 (REQ-008 A-10) | 벗어나면 L_post 상한과 수용식 보장이 성립하지 않는다 |
-| D | 도달부터 완료까지의 상대 마감 | 도달 뒤 지연은 모두 D에서 빠진다. D는 데몬이 source에 공개한다(YAML의 `deadline`). 앱은 D를 넘기지 않는다 |
+| D | 도달부터 완료까지의 상대 마감 | 도달 뒤 지연은 모두 D에서 빠진다. D는 TIMPANI-N이 source에 공개한다(YAML의 `deadline`). 앱은 D를 넘기지 않는다 |
 | C | 정상 조건에서 Job 하나의 최악 실행 시간 선언값(`runtime`) | Job 하나의 측정 최대 CPU 시간보다 크게 선언한다. 서버는 이 값을 보충 윈도우마다 예산으로 준다. Job마다 새로 채워지지 않는다 |
 | T | CBS 서버 주기(`period`) | P1에서 T = MIT = `period`다 |
 | source | 입력 원천 하나. L2 태스크 하나에 하나다 | Event의 출처다 |
@@ -207,14 +225,14 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
 
 | 주체 | 하는 일 | 하지 않는 일 | 상태 |
 |:--|:--|:--|:--|
-| 앱 입력 어댑터 | 경계에서 `t_arr` 기록, `timpani_evt_post` 호출, 반환 코드 처리 | 큐 관리, 마감 계산, MIT 판정 | 호출은 [Current]. FCW 예제는 [PR #105]에서 호출한다 |
+| 앱 입력 어댑터 | 경계에서 `t_arr` 기록, `timpani_evt_post` 호출, 반환 코드 처리 | 큐 관리, 마감 계산, MIT 판정 | [Current] |
 | 앱 워커 | `timpani_evt_wait`, 처리, `timpani_evt_done` (COMPLETED 또는 DISCARDED) | 자체 큐, 블로킹 I/O, SCHED_EXT나 우선순위 설정 | [Current] |
 | libtimpani_evt (앱에 링크) | post, wait, done. SHM 쓰기와 수락·거절 계수. 게시 때의 MIT 검사 | 메시지 내용 해석 | [Current] |
 | libttsched (TT 전용) | `ttsched_init()`과 `ttsched_wait_next_period()` | Event 처리 | [Current], 변경 없음 |
 | 공유 메모리 (`/timpani_evt`) | source별 슬롯, 고정 크기 큐, 카운터 | payload 해석. Job 기록 | 큐와 카운터는 [Current]. Job 기록은 [P2] (DDR-008 D-26) |
 | TIMPANI-N BPF (sched_ext) | L2 서버 예산 차감, 스로틀, 예산 보충, 구간별 관측 | Event 내용 해석 | [Current]. `budget_used_us`를 앱에 노출하는 것은 [P2] (SRS-008 IF-V-001, §1.6 FR-N-020) |
-| TIMPANI-N 사용자 공간 | 워커 바인딩, DeadlineMonitor(마감 감시), 폴트 계수와 보고 | 메시지 의미 판단 | [Current]. DMISS를 워크로드당 한 번 보고하는 규칙은 [PR #104] (DDR-008 D-27) |
-| TIMPANI-O | CPU 배치, 이용률 수용 판정 | 런타임 Event 처리 | CPU 배치와 이용률 검사는 [Current]. 파라미터 검증(ParamInvalid)은 [PR #104]. 블로킹 항이 있는 마감 조건은 [P2] (DDR-008 D-26) |
+| TIMPANI-N 사용자 공간 | 워커 바인딩, DeadlineMonitor(마감 감시), 폴트 계수와 보고 | 메시지 의미 판단 | [Current]. DMISS는 워크로드당 한 번 보고한다(DDR-008 D-27) |
+| TIMPANI-O | CPU 배치, 수용 판정(이용률과 파라미터) | 런타임 Event 처리 | [Current]. 블로킹 항이 있는 마감 조건은 [P2] (DDR-008 D-26) |
 
 ## 4. 개발 절차
 
@@ -227,7 +245,7 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
 2. **도달 경계와 `t_arr` 지점을 정한다.** 수신 콜백의 첫 문장, 또는 datagram 읽기가 끝난 직후가 맞다. 경계를 파일과 함수 이름으로 기록한다. 경계에서 게시하지 못하면 그 차이만큼 D가 줄어든다([A-08], REQ-008).
 
 3. **C, D, MIT, T를 정한다.** 규칙은 다음과 같다.
-   - $0 < C \le D \le MIT$를 지킨다. P1에서는 T = MIT = `period`이므로 $T \le MIT$는 정의상 성립한다. 코드는 이 규칙을 검사하지 않는다 [Current]. TIMPANI-O는 [PR #104]에서 $0 < C \le D \le MIT$를 검사한다(4단계).
+   - $0 < C \le D \le MIT$를 지킨다. P1에서는 T = MIT = `period`이므로 $T \le MIT$는 정의상 성립한다. TIMPANI-O는 $0 < C \le D \le MIT$를 검사한다 [Current] (4단계).
    - **MIT**는 도달 지점에서 본 최소 간격이다. P1에서 MIT는 태스크의 `period`다(2장). 주기 생산자는 주기에서 송신 흔들림과 전달 흔들림을 뺀다.
      예: 생산 주기 20 ms, 흔들림 2 ms면 MIT는 18 ms다. 깨움 흔들림과 전달 흔들림이 더 있으면 17 ms 이하다([HLD-008 §8.4]).
      규격이 없으면 측정한 최소 간격에서 여유를 뺀다. 허용 오차는 *(후보: 0, 코드의 `TIMPANI_EVT_MIT_TOL_NS`)*다. 낙관적 MIT는 정상 구동에서도 MIT_VIOLATION을 낸다.
@@ -244,7 +262,7 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
      현행 예제에는 `budget_used_us`가 없다. 예비 측정으로 처리 구간의 `CLOCK_THREAD_CPUTIME_ID` 차를 로그에 남길 수 있다. 이 값은 P1 측정이 아니다.
    - **D**는 도달부터 완료까지의 상대 마감이다. 데몬이 source에 이 값을 공개한다.
    - **T**는 CBS 서버 주기다. P1에서는 T = MIT = `period`다.
-   - FCW 시작값은 C 2 ms, D 5 ms, T 18 ms, MIT 18 ms다. 모두 후보다. `develop_1.0`의 YAML은 20 ms이고, 18 ms는 [PR #104]에서 설정된다. HLD-008 §8.4 산정 기준으로는 MIT가 17 ms 이하이므로 18 ms는 시작값일 뿐이다. 정상 구동에서 잰 최솟값보다 작게 확정한다.
+   - FCW 시작값은 C 2 ms, D 5 ms, T 18 ms, MIT 18 ms다. 모두 후보다. `scripts/mock_pullpiri.yaml`에 이 값이 들어 있다 [Current]. HLD-008 §8.4 산정 기준으로는 MIT가 17 ms 이하이므로 18 ms는 시작값일 뿐이다. 정상 구동에서 잰 최솟값보다 작게 확정한다.
 
 4. **워크로드를 선언한다.**
    - [Current] `scripts/mock_pullpiri.yaml`은 `workload_id`, `temporal_class`, `tasks`를 쓴다.
@@ -252,8 +270,8 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
      `max_dmiss`는 DMISS를 보고하기 전 허용 횟수다(PRT-002). `cpu_affinity`는 배치에 쓰이지 않는다(8.1).
      L2는 `temporal_class: TEMPORAL_SPORADIC`이다. `name`은 워커 스레드 comm과 같아야 한다. `runtime`은 C, `deadline`은 D, `period`는 T이자 MIT다.
    - [P2] 별도 MIT 키는 없다(2장): P1에서 MIT는 `period`이고, 전용 MIT 필드는 Project Leader가 달리 정하지 않으면 P2다(DDR-008 D-29). `mock_pullpiri.py`는 YAML 키 `min_inter_arrival_us`를 알 수 없는 키로 거부한다.
-   - [PR #104] TIMPANI-O는 `period`(MIT)나 `runtime`이 0 이하인 경우, `deadline`이 `period`보다 큰 경우, `runtime`이 `deadline`보다 큰 경우, 태스크 이름이 비었거나 15바이트를 넘는 경우, 이름이 중복된 경우에 그 워크로드를 거부한다. `develop_1.0`에는 이 검사가 하나도 없다.
-   - FCW 예제는 `period`를 20000에서 18000으로 바꿔야 한다. `period`는 MIT이기도 하고, FCW의 후보 MIT는 18 ms다(3단계). 20000이면 직전 도달 뒤 20 ms가 되기 전에 온 정상 도달이 MIT 위반으로 계수된다. 이 변경은 [PR #104]에 있다([HLD-008 §8.4]). `develop_1.0`은 아직 20000이다.
+   - [Current] TIMPANI-O는 `period`(MIT)나 `runtime`이 0 이하인 경우, `deadline`이 `period`보다 큰 경우, `runtime`이 `deadline`보다 큰 경우, `deadline`이나 `max_dmiss`가 음수인 경우, 태스크 이름이 비었거나 15바이트를 넘는 경우, 이름이 두 번 쓰였거나 그 노드의 다른 워크로드가 이미 쓰는 경우에 그 L2 워크로드를 거부한다. 이유를 로그 한 줄로 남기고 저장된 워크로드는 그대로 둔다([실행 가이드](../../docs/run-guide-008-event-driven.md)의 EVT-REJECT 경우).
+   - FCW 예제의 `period`는 18000이다 [Current]. `period`는 MIT이기도 하고, FCW의 후보 MIT는 18 ms다(3단계). 20000이면 직전 도달 뒤 20 ms가 되기 전에 온 정상 도달이 MIT 위반으로 계수된다([HLD-008 §8.4]).
 
 5. **워커 루프를 쓴다.** 스레드 comm을 `task_id`로 설정하고, 그 뒤에 `timpani_evt_init()`을 부른 다음 wait, 처리, done을 반복한다. 처리 중에는 블로킹 호출을 피한다.
    `timpani_evt_wait`는 Event가 올 때까지 잠든다. `TIMPANI_EVT_E_INACTIVE`는 back-off 뒤에 돌아온다.
@@ -275,7 +293,7 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
                timpani_evt_init();
                continue;
            }
-           if (rc < 0) {                        /* E_STATE는 done 누락 버그다. 숨기지 않는다 */
+           if (rc < 0) {                        /* E_STATE는 앱 버그다(7.2절). 숨기지 않는다 */
                log_error("timpani_evt_wait", rc);
                abort();
            }
@@ -325,11 +343,11 @@ L2(CBS) 태스크는 외부 입력이 도달할 때 실행된다.
 
 9. **실행하고 점검한다.** 정상 구동에서 다음을 확인한다. 폴트의 해석은 7장을 따른다.
    폴트가 0건이어야 한다. MIT_VIOLATION이 나오면 MIT가 낙관적이다.
-   `overflow`가 0이어야 한다. `/timpani_evt`의 source별 카운터(`arrivals`, `accepted`, `overflow`, `revoked`, `started`, `completed`, `discarded`, `cancelled`, `abandoned`, `missed`, `mit_viol`)가 개수를 비교할 곳이다. 프로세스 밖에서 이 카운터를 읽는 것은 [P2]다(SRS-008 §1.6 FR-N-026과 IF-V-004: 트레이스 채널의 주기 스냅샷과 내보내는 통계 레코드).
+   `L2 queue overflow` 줄이 없어야 한다. post의 반환 코드는 앱에서 센다. `/timpani_evt`의 source별 카운터(`arrivals`, `accepted`, `overflow`, `revoked`, `started`, `completed`, `discarded`, `cancelled`, `abandoned`, `missed`, `mit_viol`)도 같은 개수를 담지만, 프로세스 밖에서 이 카운터를 읽는 것은 [P2]다(SRS-008 §1.6 FR-N-026과 IF-V-004: 트레이스 채널의 주기 스냅샷과 내보내는 통계 레코드).
    Job별 확인 $t_{end} - t_{arr} \le D$에는 Job 기록이 필요한데, P1은 Job 기록을 남기지 않는다: [P2] (DDR-008 D-26). 늦은 종료는 `missed`로 센다.
-   샘플 테스트 앱 `evttask`는 수락된 각 Event가 워커에 한 번씩, 순서대로 전달되는지 확인한다 [Current]. 경우별 명령과 기대 로그 줄은 실행 가이드 `doc/docs/run-guide-008-event-driven.md`에 있다 [PR #105]. 실행 방법은 8장에 있다.
+   샘플 테스트 앱 `evttask`는 수락된 각 Event가 워커에 한 번씩, 순서대로 전달되는지 확인한다 [Current]. 경우별 명령과 기대 로그 줄은 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다.
 
-**수용식 (설계 자료다. 마감 조건은 [P2]이며 코드는 계산하지 않는다).** 같은 CPU에 배치된 모든 L2 태스크 $i$에 대해 설계는 다음을 확인한다. P1 수용 판정은 CPU별 이용률 상한 [Current] (SRS-008 FR-O-011)에 파라미터 검사 [PR #104] (SRS-008 FR-O-003, 4단계)를 더한 것이다. 아래의 첫 조건, 곧 블로킹 항이 있는 마감 조건은 P2다(DDR-008 D-26, SRS-008 §1.6 FR-O-013의 식 1, REQ-008 CBS-004). 충분 조건이다. 코드는 이 식을 계산하지 않는다.
+**수용식 (설계 자료다. 마감 조건은 [P2]이며 코드는 계산하지 않는다).** 같은 CPU에 배치된 모든 L2 태스크 $i$에 대해 설계는 다음을 확인한다. P1 수용 판정은 CPU별 이용률 상한(SRS-008 FR-O-011)에 파라미터 검사(SRS-008 FR-O-003, 4단계)를 더한 것이다 [Current]. 아래의 첫 조건, 곧 블로킹 항이 있는 마감 조건은 P2다(DDR-008 D-26, SRS-008 §1.6 FR-O-013의 식 1, REQ-008 CBS-004). 충분 조건이다. 코드는 이 식을 계산하지 않는다.
 
 $C_i + B_{tt}(k, D_i) + L_{del}^{max} + \sum_{j \ne i}(C_j + \delta_{ovr}) \le D_i$, $D_i \le MIT_i$, $T_i \le MIT_i$
 
@@ -351,7 +369,7 @@ API는 `sample-apps/src/timpani_evt.h`와 `libtimpani_evt.c`에 구현되어 있
 #define TIMPANI_EVT_E_INACTIVE (-1)              /* source 비활성, 워커 미바인딩, 제거, 데몬 중지, 객체 없음, Job이 TIMPANI에 의해 닫힘 */
 #define TIMPANI_EVT_E_FULL     (-2)              /* 큐 가득 참(넘침으로 계수), 또는 핸들 표 가득 참(open) */
 #define TIMPANI_EVT_E_INVAL    (-3)              /* 잘못된 인자: len > 64, 미래 또는 직전보다 이른 t_arr, 잘못된 task_id나 핸들, 잘못된 outcome */
-#define TIMPANI_EVT_E_STATE    (-4)              /* Job이 열려 있는데 wait, 또는 열린 Job 없이 done */
+#define TIMPANI_EVT_E_STATE    (-4)              /* Job이 열려 있거나 태스크가 009 Data 프로토콜에 묶여 있는데 wait, 또는 열린 Job 없이 done */
 
 enum { TIMPANI_EVT_COMPLETED = 0, TIMPANI_EVT_DISCARDED = 1 };
 
@@ -362,6 +380,7 @@ struct timpani_evt_event { uint64_t gen; uint32_t seq; uint32_t len;
                            uint8_t payload[TIMPANI_EVT_PAYLOAD_MAX]; };   /* 96바이트 */
 
 void          timpani_evt_init(void);             /* 연결. 스레드 이름을 설정한 뒤에 부르고, E_INACTIVE 뒤에 다시 부른다 */
+void          timpani_evt_refresh_protocol_probe(void);   /* init이 하는 009 Data 프로토콜 확인만 다시 한다 */
 timpani_evt_t timpani_evt_open(const char* task_id);
 int           timpani_evt_post(timpani_evt_t src, uint64_t t_arr_ns, const void* payload,
                                uint32_t len, struct timpani_evt_id* id_out);
@@ -380,7 +399,7 @@ int  ttsched_wait_next_period(void);
 | `timpani_evt_open` | 입력 어댑터, 워커 초기화 | `task_id` (1~15바이트) | 핸들 (0 이상). 음수: E_INVAL(잘못된 id), E_FULL(16개짜리 표가 가득 참) | 비-RT. 등록 전에 불러도 된다. 같은 `task_id`는 같은 핸들을 돌려준다. source가 활성화되기 전의 게시는 E_INACTIVE다 |
 | `timpani_evt_init` | 워커(스레드 이름을 설정한 뒤), E_INACTIVE 뒤에 다시 | 없음 | 없음 | 비-RT. 호출 시점에 호출 스레드의 이름을 읽는다. `/timpani_evt`에 연결한다. 객체가 없으면 아무것도 매핑하지 않는다 |
 | `timpani_evt_post` | 입력 어댑터 | 핸들, `t_arr_ns`(0은 현재 시각), payload, `len`, `id_out`(NULL 가능) | 0 수락, 음수는 아무것도 만들지 않음 | source당 한 번에 한 게시 문맥 |
-| `timpani_evt_wait` | 워커 | `ev` 버퍼 | 0 Job 시작. back-off 뒤 E_INACTIVE. Job이 열려 있으면 E_STATE. `ev`가 NULL이면 E_INVAL | Event가 없으면 잠든다 |
+| `timpani_evt_wait` | 워커 | `ev` 버퍼 | 0 Job 시작. back-off 뒤 E_INACTIVE. Job이 열려 있거나 태스크가 009 Data 프로토콜에 묶여 있으면 E_STATE. `ev`가 NULL이면 E_INVAL | Event가 없으면 잠든다 |
 | `timpani_evt_done` | 워커 | `outcome` | 0 기록. 열린 Job이 없으면 E_STATE. TIMPANI가 이미 Job을 닫았으면 E_INACTIVE. outcome이 잘못되면 E_INVAL(Job은 DISCARDED로 끝난다) | 모든 Job에 필요하다. 자동 완료는 없다 |
 | `ttsched_init`, `ttsched_wait_next_period` | TT 태스크 | 없음 | `ttsched_init`: 없음. `ttsched_wait_next_period`: 그 태스크의 슬롯이 발화했으면 0, 아니면 -1(워크로드를 건너뛰고 다시 호출한다) | libttsched, TT 전용 |
 
@@ -391,7 +410,8 @@ int  ttsched_wait_next_period(void);
 - post, wait, done은 잠금을 쓰지 않는다. init과 open은 프로세스 전역 mutex를 쓴다. 같은 source의 게시는 한 번에 한 문맥이어야 한다. 입력 스레드가 여럿이면 앱이 게시 호출을 직렬화한다. 어기면 그 source의 큐만 깨질 수 있다. 라이브러리 차원의 다중 게시자는 P2다([F-13]).
 - `timpani_evt_wait`와 `timpani_evt_done`은 같은 워커 스레드에서만 부른다. 열린 Job은 스레드별이다: 다른 스레드에서 부른 done은 E_STATE를 돌려준다. 다른 스레드가 부르면 계약 위반이다.
 - 게시, 대기, 종료는 힙과 잠금을 쓰지 않는다. 매핑이 없으면 게시와 대기는 E_INACTIVE를 돌려주고 스스로 매핑하지 않는다. 매핑은 `timpani_evt_init`이 한다.
-- 대기 중인 워커를 Event 없이 깨우는 API는 없다. 대기 중인 워커는 데몬이 그 source를 비활성화하면 E_INACTIVE로 돌아오고, 그 뒤 `timpani_evt_init`을 다시 부른다([L-8], 12장).
+- 대기 중인 워커를 Event 없이 깨우는 API는 없다. 대기 중인 워커는 TIMPANI-N이 그 source를 비활성화하면 E_INACTIVE로 돌아오고, 그 뒤 `timpani_evt_init`을 다시 부른다([L-8], 12장).
+- 태스크 하나는 Event API와 feature 009의 Phase 0 Data 프로토콜 가운데 하나만 쓴다: 같은 태스크가 이미 009 프로토콜에 묶여 있으면 `timpani_evt_wait`는 back-off 없이 바로 E_STATE를 돌려준다. `timpani_evt_init`은 009와 011 객체를 읽기 전용으로 보고 이를 확인하며, `timpani_evt_refresh_protocol_probe`(비-RT, 워커 스레드에서 `timpani_evt_init` 뒤에 부른다)는 이 확인만 다시 한다.
 
 ## 6. 지켜야 할 규칙 체크리스트
 
@@ -414,7 +434,7 @@ int  ttsched_wait_next_period(void);
 - 앱에 자체 MIT 판정이나 마감 판정을 두지 않는다. MIT 위반은 게시 경로가 세고, 보고는 TIMPANI-N이 한다.
 - 재바인딩 경계에서 같은 입력을 중복 게시하지 않는다. 재게시는 새 `seq`의 별개 Event가 된다. `gen`은 활성화(바인딩 또는 재바인딩) 때만 바뀐다. 중복 처리 방지는 앱이 맡는다.
 - 한 source에 워커를 여러 개 두지 않는다. 워커 풀은 P1에서 지원하지 않는다.
-- 새 코드에 `timpani_rt.h`의 L2 함수(`timpani_evt_register`, `timpani_evt_mark_arrival`, `timpani_cbs_*`)를 쓰지 않는다. 그중 둘은 접두사가 `timpani_evt_`로 같지만, 이 함수들은 `libtimpani_evt`가 아니라 `libtimpani_rt`에 속한다. FCW 예제는 아직 이 함수들을 쓰며, Event API로의 이전은 [PR #105]에 있다. 이 라이브러리는 폐기 대상이다([REQ-008 §12]).
+- 예전 예제의 `timpani_evt_register`, `timpani_evt_mark_arrival`, `timpani_cbs_*` 호출을 옮겨 쓰지 않는다. 이 L2 함수들은 `libtimpani_evt`가 아니라 `libtimpani_rt`에 속했고, 지금은 삭제되었다. `timpani_rt.h`에는 예제 생산자가 쓰는 TT 함수 세 개만 남아 있다 [Current].
 
 ## 7. 오류와 진단
 
@@ -436,6 +456,7 @@ int  ttsched_wait_next_period(void);
 |:--|:--|:--|:--|
 | wait | E_INACTIVE | 지금 기다릴 수 없다. 10 ms back-off 뒤에 반환한다 [Current] | `timpani_evt_init()` 뒤 다시 wait |
 | wait | E_STATE | 열린 Job이 있는데 wait를 불렀다 | 프로그래밍 오류다. done 호출 누락을 찾는다 |
+| wait | E_STATE | 같은 태스크가 이미 Phase 0 009 Data 프로토콜에 묶여 있다(5장) | 설정 오류다. 그 태스크에는 두 프로토콜 가운데 하나만 쓴다 |
 | done | E_STATE | 열린 Job이 없는데 done을 불렀다 | 프로그래밍 오류다. wait 뒤 done 쌍을 확인한다 |
 | done | E_INACTIVE | TIMPANI가 이미 Job을 닫았다(ABANDONED). 열린 플래그만 지워진다 | 늦은 종료다. 다음 wait로 넘어간다 |
 | done | E_INVAL | `outcome`이 잘못되었다. Job은 DISCARDED로 끝난다 | 앱 버그다. 값을 확인한다 |
@@ -451,28 +472,18 @@ int  ttsched_wait_next_period(void);
 
 ### 7.3 폴트 종류
 
-분류는 [REQ-008 PRT-005]와 [LLD-008 §2.1]에 있다. 아래 줄은 코드의 현행 로그 문자열이다.
-
-| 무엇 | 보는 곳 | 상태 |
-|:--|:--|:--|
-| 마감 실패(DMISS), L2 | timpani-n 로그의 `[EvtFaultPoller] L2 dmiss: task=<name> dmiss=<n>` 줄과 `[main] L2 fault: DMISS task=<name> count=<n>. Forwarding fault to Timpani-O.` 줄 | [Current] |
-| 마감 실패(DMISS), TT | `[FaultMonitor] Dmiss within limit: task_hash=0x<hex> dmiss=<n>/<limit>` 줄(stdout) | [Current], TT 전용 |
-| 예산 초과(BUDGET_EXCEED) | timpani-n 로그의 `[main] Fault threshold exceeded! Forwarding fault to Timpani-O. ... dmiss_count=0` 줄 | [Current] |
-| MIT 위반 | timpani-n 로그의 `[main] L2 fault: MIT_VIOLATION task=<name> count=<n>. Forwarding fault to Timpani-O.` 줄 | [Current]. 개수는 길이 `period`인 윈도우 단위다 |
-| 넘침 | timpani-n 로그의 `[EvtFaultPoller] L2 queue overflow: task=<name> overflow +<d>, total <n>` 줄 | [Current]. 로그 한 줄뿐이고 폴트는 전달하지 않는다 |
+분류는 [REQ-008 PRT-005]와 [LLD-008 §2.1]에 있다. 폴트마다 TIMPANI-N과 TIMPANI-O에 찍히는 로그 줄은 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다.
 
 **폴트별 뜻과 보고 규칙.**
 
 | 폴트 | 뜻 | 보고 규칙 | 먼저 볼 것 |
 |:--|:--|:--|:--|
-| DMISS | Event의 Job이 `t_dl`을 넘겼다. `t_dl`이 지나도 열려 있었거나, `t_dl` 뒤에 끝났다. COMPLETED라도 `t_end > t_dl`이면 실패다. 카운터에는 Job당 한 번 | **[Current]** L2: 계수가 0이 아닌 `max_dmiss`를 넘으면 source 등록당 한 번 보고한다. 0이면 로그 한 줄뿐이다(`(no limit configured)`). **[PR #104]** 워크로드당 한 번, TT와 CBS를 합쳐서 보고한다(DDR-008 D-27). 보고 여부와 무관하게 통계에 계수된다 | 마감 실패 카운터와 Job 시점. 표식은 [P2] (DDR-008 D-26, 7.4) |
+| DMISS | Event의 Job이 `t_dl`을 넘겼다. `t_dl`이 지나도 열려 있었거나, `t_dl` 뒤에 끝났다. COMPLETED라도 `t_end > t_dl`이면 실패다. 카운터에는 Job당 한 번 | **[Current]** 한 태스크의 계수가 0이 아닌 `max_dmiss`를 넘으면 워크로드당 한 번, TT와 CBS를 합쳐서 보고한다(DDR-008 D-27). 0이면 로그 한 줄뿐이다. 그 뒤의 마감 실패는 계수하고 노드 로그에만 남긴다. 새 테이블이 오면 다시 보고할 수 있으나, 등록이 유지된 L2 source는 다시 보고하지 않는다 | 마감 실패 카운터와 Job 시점. 표식은 [P2] (DDR-008 D-26, 7.4) |
 | BUDGET_EXCEED | 실제 스로틀에 들어갔다. 정보성 값이다. 양의 초과 실행을 뜻하지 않는다 | 스로틀 에피소드마다 한 번 집계한다([Current]). 기본 빌드(`TIMPANI_SCX_ENQ_LAST` OFF)에서는 CPU에 혼자 있는 CBS 태스크가 깨어날 때마다 많아야 한 번 스로틀되고 예산을 넘겨 실행할 수 있으므로, 모든 초과가 보고되지는 않는다(이슈 #84. P1, 미결: STATUS-008 §4) | C 선언, 도달 간격, 연속 Job, 예산 보충 상태 |
 | MIT_VIOLATION | 도달 간격이 MIT(= `period`)보다 짧다. 위반 도달도 수락해 큐에 넣는다 | **[Current]** 길이 `period`인 윈도우마다 최대 한 번, 윈도우가 끝날 때 보고한다 | 송신원 주기와 버스트, `period` 값 |
 | WATCHDOG | 예약 (P2) | - | - |
 
-**현행 표현.** 현행 예제 README와 로그 문자열은 다르다. 예산 초과 줄은 `FAULT_BUDGET_EXCEED`로 찍히지 않고, 소비자가 `[libtimpani_rt] FAULT MIT_VIOLATION`을 찍는 것은 예제가 `libtimpani_rt`를 쓰는 동안뿐이다(8.4 표. [PR #105]에서 삭제된다). 출처는 [examples/someip/README.md](../../../examples/someip/README.md)다.
-**이름 대응.** L2 DMISS = `L2 dmiss`(poller)와 `L2 fault: DMISS`(main). TT DMISS = `Dmiss`(fault monitor). 생산자 출력 `DEADLINE_MISS`는 예제의 표시일 뿐이다. BUDGET_EXCEED = `dmiss_count=0`인 `Fault threshold exceeded!`. 같은 줄에서 `dmiss_count`가 0이 아니면 TT DMISS 보고다. 넘침 = `overflow`(E_FULL).
-`accepted`, `arrivals`, `started`, `missed`는 SHM 카운터 이름이다 [Current]. 프로세스 밖에서 읽는 것은 [P2]다(SRS-008 §1.6 FR-N-026과 IF-V-004: 트레이스 채널의 주기 스냅샷과 내보내는 통계 레코드).
+**FCW 앱의 출력.** FCW 앱 출력의 `OVER_BUDGET`과 `DEADLINE_MISS`는 앱이 스스로 본 값이며 TIMPANI의 폴트가 아니다. 큐 넘침은 TIMPANI-N 로그 한 줄뿐이고 폴트는 전달하지 않는다.
 
 ### 7.4 DMISS 표식(플래그) [Not implemented]
 
@@ -488,132 +499,87 @@ int  ttsched_wait_next_period(void);
 
 ### 7.5 먼저 볼 순서
 
-표식이 생기기 전에는 7.3의 카운터와 로그 줄을 쓴다.
+실행 때의 진단 순서와 로그 줄은 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다. 앱의 코드와 선언은 다음 순서로 본다.
 
-1. **DMISS.** 설계상으로는 표식부터 본다 [P2] (DDR-008 D-26).
-   - NOT_STARTED: 워커가 wait에서 기다리고 있었는지 확인한다. 바인딩과 CPU 간섭(TT, 다른 L2)을 본다.
-   - THROTTLED: C가 작은지, 도달이 연속인지 본다. 예산이 모자랐는지 확인한다.
-   - LATE_COMPLETION: Job 처리 시간을 본다. Job 안의 블로킹을 찾는다.
-   - MIT_RELATED: 시간상 가까운 MIT 위반을 먼저 확인한다. 그 뒤에 나머지를 본다.
-   현행 코드에서는 오르는 `missed` 계수와 `L2 dmiss` 줄이 같은 Job을 가리킨다.
+1. **DMISS.** 시간상 가까운 같은 태스크의 BUDGET_EXCEED 줄과 MIT_VIOLATION 줄을 찾는다: 스로틀된 Job은 다음 보충 윈도우에서야 이어지고, 위반 도달은 뒤의 Job을 늦춘다. 그다음 앱을 본다: Job 안의 블로킹, `t_arr`와 게시 사이의 지연, 같은 CPU의 다른 태스크(TT, 다른 L2).
 2. **BUDGET_EXCEED.** 정상 구동에서 나오면 C 선언, 도달 간격, 연속 Job을 다시 본다. BUDGET_EXCEED는 C 과소 추정만의 증거가 아니다([HLD-008 §8.2] ⑥).
 3. **MIT_VIOLATION.** 0이 아니면 MIT가 낙관적이다. 위반 도달은 큐에 쌓여 뒤의 Job을 늦춘다. 막지 않고 보고만 한다.
-4. **개수 불일치.** `accepted`와 완료 수의 차이를 본다. 아직 열린 Job, `cancelled`, `overflow`를 차례로 확인한다.
+4. **개수 불일치.** 앱이 센 값을 비교한다: 0을 돌려준 게시, 받은 Event, 끝낸 Job. 그 차이는 아직 큐에 있는 Event, 아직 열린 Job, 제거나 바뀐 테이블로 취소된 Event다. E_FULL을 돌려준 게시는 Event가 아니며 `L2 queue overflow` 줄에 계수된다.
 
 ## 8. radar -> FCW 예제
 
 ### 8.1 현재 구조 [Current]
 
-현행 FCW 예제는 두 프로세스로 돈다. L1 TT 태스크는 레이더 주기 스캔을 맡고, L2 CBS 워커는 경보 판정을 맡는다. Event API 버전은 [PR #105]에 있다.
+FCW 예제는 두 프로세스로 돈다. L1 TT 태스크는 레이더 주기 스캔을 맡고, L2 CBS 워커는 경보 판정을 맡는다. 두 프로세스 모두 출력과 네트워크 전송은 일반 정책의 보조 스레드가 한다(DDR-008 D-28).
 
 | 프로세스 / 스레드 | 역할 | 구분 | 현행에서 쓰는 API |
 |:--|:--|:--|:--|
 | `mock_radar_producer` / `tt_task` | 20 ms 주기 스캔, 경보 발행 | L1 TT | `timpani_rt_init`, `timpani_tt_register`, `ttsched_wait_next_period` |
-| `fcw_consumer` / vsomeip 수신 스레드 (`on_obstacle_alert_received`) | SOME/IP 경보 수신, 큐에 넣기 | 앱 입력 경계 | `timpani_evt_mark_arrival` (libtimpani_rt) |
-| `fcw_consumer` / `cbs_task` (`cbs_worker_loop`) | 충돌 판정 한 건 처리 | L2 CBS | `timpani_cbs_bind_thread`, `timpani_cbs_unbind_thread`, 조건 변수 큐 |
+| `mock_radar_producer` / `radar_tx` | `tt_task`를 대신해 SOME/IP 전송과 출력 | 실시간 아님 | - |
+| `fcw_consumer` / vsomeip 수신 스레드 (`on_obstacle_alert_received`) | SOME/IP 경보 수신, 게시 | 앱 입력 경계 | `timpani_evt_post` |
+| `fcw_consumer` / `cbs_task` (`cbs_worker_loop`) | 충돌 판정 한 건 처리 | L2 CBS | `timpani_evt_init`, `timpani_evt_wait`, `timpani_evt_done` |
+| `fcw_consumer` / `fcw_log` | `cbs_task`를 대신해 출력 | 실시간 아님 | - |
 | timpani-o | CPU 배치와 워크로드 검증 | 관리 | 이 가이드의 범위 밖 |
 | timpani-n | BPF 집행(TT 깨움, L2 예산), 폴트 보고 | 노드 실행 | 이 가이드의 범위 밖 |
 | `scripts/mock_pullpiri.py` | YAML을 timpani-o에 전송 | 테스트 도구 | `--host`, `--port`, `--config` |
 
 현행 파라미터는 다음과 같다.
 - `tt_task`: period 20000, runtime 2000, deadline 20000 (YAML).
-- `cbs_task`: period 20000, runtime 2000, deadline 5000 (YAML). 코드의 MIT는 `libtimpani_rt`의 `timpani_evt_register(..., 18000)` 호출에 있다.
+- `cbs_task`: period 18000(MIT이기도 하다), runtime 2000, deadline 5000 (YAML).
 - YAML의 `cpu_affinity`는 배치에 쓰이지 않는다. 배치는 timpani-o가 `available_cpus`에서 고른다.
 
-[examples/someip/include/timpani_rt.h](../../../examples/someip/include/timpani_rt.h)의 현행 API는 여덟 개다.
-`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`, `timpani_evt_register`,
-`timpani_evt_mark_arrival`, `timpani_cbs_bind_thread`, `timpani_cbs_unbind_thread`,
-`timpani_cbs_register_socket`(legacy)다.
-[PR #105]에서 이 헤더는 TT 함수 세 개(`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`)만 남긴다. 나머지 다섯 개는 삭제된다([HLD-008 §8.4] (2)).
-
-현행 코드는 Event마다 `timpani_cbs_bind_thread`와 `timpani_cbs_unbind_thread`를 부른다(`fcw_consumer.cpp`). 바인딩은 TIMPANI가 스레드 이름으로 한다 [Current]. 예제는 [PR #105]에서 bind와 unbind 호출을 그만둔다.
+[examples/someip/include/timpani_rt.h](../../../examples/someip/include/timpani_rt.h)는 생산자가 쓰는 TT 래퍼일 뿐이다. 함수는 `timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period` 세 개다. 앱은 스레드를 bind하거나 unbind하지 않는다: TIMPANI-N이 스레드 이름으로 워커를 바인딩한다 [Current].
 
 ### 8.2 실행 환경과 기동 순서
 
-[examples/someip/README.md](../../../examples/someip/README.md)가 현행 실행 절차를 정리한다. 여기서는 요약만 한다.
+준비물, 빌드, 설정 파일, 기동 순서, 명령은 [실행 가이드](../../docs/run-guide-008-event-driven.md)에 있다. SOME/IP 예제에는 따로 [examples/someip/README.md](../../../examples/someip/README.md)가 있다. 아래는 앱 개발자가 알아야 할 점이다 [Current].
 
-**준비물 [Current]**
-- 커널은 sched_ext와 BTF(`/sys/kernel/btf/vmlinux`)를 지원해야 한다. 메인라인 6.12는 legacy API, 6.13부터 DSQ API다.
-  빌드에는 clang, libelf, linux-tools가 필요하다([timpani-n/README.md](../../../timpani-n/README.md)).
-- 예제를 CMake로 빌드한다(`examples/someip`). timpani-o와 timpani-n을 빌드한다. 예제와 라이브러리는 Linux 전용이다(futex, prctl).
-  실제 vsomeip은 필요 없다. 저장소의 mock 헤더(`examples/someip/mock_include`)가 127.0.0.1 UDP로 대신한다.
-- Python 환경: 패키지 목록은 `scripts/requirements.txt`에 있다(grpcio, grpcio-tools, protobuf, PyYAML. 테스트에는 pytest).
-  가상환경 경로는 스크립트마다 다르다. `mock_pullpiri.py`와 `verify_pipeline.sh`는 `$TIMPANI_ROOT/.venv`를, 예제 README는 `scripts/.venv`를 쓴다. 한쪽으로 맞추기 전까지 두 경로에 모두 설치한다.
-- `node_configurations`의 `available_cpus`에 **Isolated CPU**(일반 작업에서 분리한 CPU)를 넣는다. README 예시는 `[2]`다. 노드 ID는 timpani-n의 노드 ID와 같아야 한다.
-- timpani-n은 root 권한이 필요하다(`sudo`). 두 앱은 격리 CPU cgroup 안의 셸에서 실행한다. 이 README에는 cgroup 설정 절차가 없다. 배치는 시스템 책임이다([A-09]).
-
-**참고와 알려진 문제 [Current]** (소스를 읽어 확인했고 실행으로 확인하지는 않았다)
-- protobuf 스텁 `scripts/schedinfo_pb2.py`와 `scripts/schedinfo_pb2_grpc.py`는 `temporal_class`를 포함해 현재 proto와 맞는다. proto를 바꾼 뒤에는 `scripts/gen_proto_stubs.sh`로 다시 생성한다.
-- `mock_pullpiri.py`는 스텁에 `temporal_class` 필드가 없을 때와 YAML에 모르는 키가 있을 때 오류를 내고 멈춘다. 조용히 건너뛰지 않는다. `temporal_class` 키가 없는 워크로드는 오류 없이 `TEMPORAL_PERIODIC`(TT)으로 보낸다.
-- 격리 CPU를 찾지 못하면 timpani-n은 FATAL을 찍고 끝난다. 격리 CPU와 cgroup을 만드는 절차는 저장소 문서에 없다.
-- 앱 코드의 workload ID(`radar_workload`, `fcw_workload`)와 YAML의 `workload_id`가 다르다.
-  바인딩은 스레드 이름(`tt_task`, `cbs_task`)으로 하므로 동작에는 영향이 없다.
-- 예제는 `timpani_rt` 안에 `libttsched.c`를 따로 컴파일한다. `libttsched.so`만 바꿔서는 예제에 반영되지 않는다. 예제를 다시 빌드한다.
-
-**현행 기동 순서 [Current]**
-1. 소비자(`fcw_consumer`)를 먼저 띄운다.
-2. 생산자(`mock_radar_producer`)를 띄운다. 웨이크업 신호를 기다린다.
-3. timpani-o를 띄운다.
-4. timpani-n을 띄운다. 필요하면 기록 옵션을 준다.
-5. `mock_pullpiri.py --config mock_pullpiri.yaml`을 마지막에 실행한다.
-
-**앱을 먼저 시작하는 이유 [Current]** 데몬은 워크로드 테이블을 적용할 때 워커를 각각 한 번 찾는다. 그때 아직 없는 워커는 "CBS task not found"로 보고되고 다음 테이블에서만 다시 찾는다. 워커가 바인딩되기 전의 게시는 E_INACTIVE다. 테이블 뒤에 시작하는 워커의 늦은 바인딩은 [PR #104]에 있다([HLD-008 §8.4] (3)).
-
-README 일부는 낡았다.
-`LD_LIBRARY_PATH=.`는 현행 빌드가 `timpani_rt`를 공유 라이브러리로 만들므로(`examples/someip/CMakeLists.txt` 17행) 지금도 필요하다. 정적 링크로 바뀌기 전에는 안내를 지우지 않는다.
-본문에 있는 "section 5.3" 참조는 존재하지 않는 절을 가리킨다([HLD-008 §8.4] (2)). 이상 주입 표의 MIT와 wakeup 행은 `libtimpani_rt`의 로그다. [PR #105]에서 그 판정은 사라진다.
+- **기동 순서.** 앱은 워크로드 테이블보다 먼저 시작해도 되고 나중에 시작해도 된다. TIMPANI-N은 테이블을 적용할 때 찾지 못한 이름을 보관하고, 1초에 한 번 찾아보며, 그중 하나가 나타나면 저장한 테이블을 다시 적용한다(늦은 바인딩, 실행 가이드의 EVT-LATE-START 경우). 워커가 바인딩되기 전의 게시는 E_INACTIVE다.
+- **앱 재시작.** TIMPANI-N은 바인딩된 워커가 끝난 것을 감지하지 않는다. 재시작한 워커는 다음에 테이블을 적용할 때에만 다시 바인딩된다. timpani-n을 재시작하는 것이 한 방법이다: 그러면 TIMPANI-O가 저장한 테이블을 다시 보낸다.
+- **CPU.** 격리 CPU를 찾지 못하면 timpani-n은 FATAL을 찍고 끝난다. 워커는 TIMPANI-O가 배정한 CPU에서 실행될 수 있어야 한다. 배치는 시스템 책임이다([A-09]).
+- **워크로드 파일.** `mock_pullpiri.py`는 YAML에 모르는 키가 있으면 오류를 내고 멈춘다. `temporal_class` 키가 없는 워크로드는 오류 없이 `TEMPORAL_PERIODIC`(TT)으로 보낸다. proto를 바꾼 뒤에는 `scripts/gen_proto_stubs.sh`로 protobuf 스텁을 다시 생성한다.
+- **이름.** 생산자 코드의 workload ID(`radar_workload`)와 YAML의 `workload_id`가 다르다. 바인딩은 스레드 이름(`tt_task`, `cbs_task`)으로 하므로 동작에는 영향이 없다.
+- **라이브러리 변경.** `examples/someip`은 `libttsched.c`와 `libtimpani_evt.c`를 직접 컴파일한다. 이 라이브러리를 바꾸면 예제를 다시 빌드한다.
 
 #### 앱을 위해 TIMPANI-N 데몬이 하는 일 (구현된 P1)
 
 > **이 소절의 위상**
-> - PR #87(2026-12-11 병합)에서 구현된 P1을 설명한다: 별도 라이브러리 `libtimpani_evt`(`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`)와 그 전용 공유 메모리 객체 `/timpani_evt`(DDR-008 D-25). libttsched와 `/timpani_ttsched`는 TT 전용으로 남는다.
-> - 호스트 테스트와 이슈 #53의 타깃 장비 세 대로 확인했다(보고는 이슈에 있다). [PR #104]로 표시한 항목은 `develop_1.0`에 없다.
+> - `develop_1.0`에 병합된 P1을 설명한다: 별도 라이브러리 `libtimpani_evt`(`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`)와 그 전용 공유 메모리 객체 `/timpani_evt`(DDR-008 D-25). libttsched와 `/timpani_ttsched`는 TT 전용으로 남는다.
+> - 이를 보여 주는 호스트 테스트와 타깃 실행은 [STATUS-008](STATUS-008-event-driven-workload-support.md)에 있다.
 > - 이 가이드의 나머지는 구현된 이름을 쓴다. HLD-008과 LLD-008은 본문에 제안 이름을 그대로 두고, "P1 구현 결과" 절에 이름 대응을 둔다(문서 머리의 "이 문서의 위상" 참조).
 
 - 데몬은 시작할 때 `/timpani_evt`를 만들고 멈출 때 지운다. 객체가 없으면 `timpani_evt_init()`은 아무것도 매핑하지 않고, 이후 호출은 `E_INACTIVE`를 돌려준다.
-- 데몬은 테이블 적용마다 한 번 이름(= `task_id`)으로 워커를 찾는다: 프로세스 이름을 먼저, 그다음 스레드 이름을 본다. 그래서 테이블이 적용될 때 워커 스레드가 이름을 설정한 채로 있어야 하고, 워커 스레드는 이름을 설정한 뒤 `timpani_evt_init()`을 부른다. 없으면 적용 오류 "CBS task not found"이고, 다음 테이블에서만 다시 찾으며, 활성이던 source는 비활성화된다.
+- 테이블을 적용할 때 TIMPANI-N은 이름(= `task_id`)으로 워커를 찾는다: 프로세스 이름을 먼저, 그다음 스레드 이름을 본다. 워커 스레드는 이름을 설정한 뒤 `timpani_evt_init()`을 부른다. 그런 스레드가 아직 없어도 적용 오류가 아니다: TIMPANI-N은 빠진 이름을 1초에 한 번 찾아보고, 나타나면 저장한 테이블을 다시 적용한다(늦은 바인딩). 활성이던 source의 워커를 찾지 못하면 그 source는 비활성화된다. recovery STOP 뒤에는 저장한 테이블을 버리므로 다음 테이블이 올 때까지 늦은 바인딩이 멈춘다.
 - source는 워커가 `SCHED_EXT`로 바뀐 뒤에만 활성화되고, D = `deadline_us`다(Pullpiri가 0을 주면 TIMPANI-O가 period를 쓴다). 그 전까지 `post`는 `E_INACTIVE`를 돌려준다.
 - D, period 또는 워커가 바뀐 테이블(재시작한 워커 포함)은 source를 다시 활성화한다: 대기 중인 Event는 취소되고, 실행 중인 Job은 버려지므로 그 `done()`은 `E_INACTIVE`를 돌려준다.
 - source가 테이블에서 빠진 뒤, recovery STOP 뒤, 데몬이 정상 종료한 뒤에는 `post`가 `E_INACTIVE`를 돌려주고 `wait`는 10 ms back-off 뒤 `E_INACTIVE`를 돌려준다. `timpani_evt_init()`을 부르고 재시도한다. RUNNING Job은 `done()`으로 끝낼 수 있다.
 - 위 항목은 데몬의 정상 종료와 재시작에 해당한다. 데몬이 강제 종료된 뒤에는 옛 슬롯이 활성으로 남는다: `timpani_evt_init()`을 다시 부르지 않은 프로세스는 옛 객체에 계속 게시하고, 아무것도 감시하거나 보고하지 않으며, 반환 코드에도 드러나지 않는다.
-- L2 source에 대해 데몬은 마감 실패 계수가 0이 아닌 `max_dmiss`를 넘으면 source 등록당 한 번 `DMISS`를 보고한다. 0이면 로그 한 줄뿐이다([Current]). [PR #104]는 이를 워크로드당 한 번으로, TT와 CBS를 합쳐서 보고하게 바꾼다(DDR-008 D-27). `MIT_VIOLATION`은 길이 `period`인 윈도우마다 최대 한 번, 윈도우가 끝날 때 보고한다([Current]). 마감 실패 계수는 Job당 한 번 오른다: DeadlineMonitor, 늦은 `done()`, 또는 닫을 때(비활성화나 재활성화). 큐 넘침은 timpani-n 로그 한 줄뿐이다. `BUDGET_EXCEED`는 BPF 폴트 경로에서 나온다.
-- 시점별 전체 목록은 [OVERVIEW-008 3절](OVERVIEW-008-event-driven-workload-support.md#event-경로에서-timpani-n-데몬의-역할-구현된-p1)에 있다.
+- TIMPANI-N은 한 태스크의 마감 실패 계수가 0이 아닌 `max_dmiss`를 넘으면 워크로드당 한 번, TT와 CBS를 합쳐서 `DMISS`를 보고한다(DDR-008 D-27). 0이면 로그 한 줄뿐이다. `MIT_VIOLATION`은 길이 `period`인 윈도우마다 최대 한 번, 윈도우가 끝날 때 보고한다. 마감 실패 계수는 Job당 한 번 오른다: DeadlineMonitor, 늦은 `done()`, 또는 닫을 때(비활성화나 재활성화). 큐 넘침은 TIMPANI-N 로그 한 줄뿐이다. `BUDGET_EXCEED`는 BPF 폴트 경로에서 나온다.
+- 시점별 전체 목록은 [OVERVIEW-008 3절](OVERVIEW-008-event-driven-workload-support.md#event-경로에서-timpani-n의-역할)에 있다.
 
-### 8.3 P1 변경 (전후 비교)
+### 8.3 FCW 소비자가 Event API를 쓰는 방법 [Current]
 
-두 열은 `develop_1.0`과 열려 있는 PR [PR #105]다.
+다른 앱을 연결할 때 이 표를 본보기로 쓴다. 소스는 [fcw_consumer.cpp](../../../examples/someip/radar_based_fcw/fcw_consumer.cpp)다.
 
-| 항목 | 현행 | [PR #105] | 근거 |
-|:--|:--|:--|:--|
-| 라이브러리 | `libtimpani_rt` (`timpani_rt.h`, `/timpani_rt` SHM) | 정적 라이브러리 `timpani_evt_static`을 통한 `timpani_evt.h`. `timpani_rt.h`에는 TT 함수 세 개가 남는다. `timpani_rt_shm.h`는 삭제된다 | [HLD-008 §8.4] (2) |
-| 워크로드 MIT | 코드의 `timpani_evt_register(..., 18000)` | 없음. MIT는 `period`다(2장). register 호출은 삭제된다 | [LLD-008 §7.2] |
-| 도달 지점 | `timpani_evt_mark_arrival(svc, inst, evt, seq)` | vsomeip rx 핸들러의 `timpani_evt_post(event_source, t_arr_ns, payload->get_data(), sizeof(RadarTarget), nullptr)`. `t_arr_ns`는 핸들러 첫 문장에서 읽는다 | [LLD-008 §7.2] |
-| 큐와 잠금 | `std::queue`, `std::mutex`, `std::condition_variable` | 입력 큐도 잠금도 없다. 워커가 `timpani_evt_wait`로 Event를 받는다. single-producer 링(`spsc_ring.h`)이 Job 결과를 하나씩 로그 스레드 `fcw_log`에 넘기고, 이 스레드가 Job 밖에서 출력한다 | [HLD-008 §8.4] (2), DDR-008 D-28 |
-| 워커 루프 | 조건 변수 대기, 한 건 처리, 바인딩과 수면 | `timpani_evt_wait`, 처리, `timpani_evt_done` | [LLD-008 §7.2] |
-| 바인딩 | Event마다 bind와 unbind | 삭제. TIMPANI가 스레드 이름으로 바인딩 | [LLD-008 §7.2] |
-| 워크로드 주기 | `period` 20000 | [PR #104]에서 `period` 18000. [PR #105]의 YAML은 아직 20000 | [HLD-008 §8.4] (2) |
-| 로컬 판정 | `OVER_BUDGET`, `DEADLINE_MISS` 문자열 | 소비자 로그만. 판정은 timpani-n 폴트 | [HLD-008 §8.4] (2) |
-| 지연 주입 | `--wakeup-delay-ms`: 바인딩 전 수면 | rx 핸들러의 게시 전 지연. 도달 뒤 지연은 D를 소진 | [LLD-008 §7.2] |
-| 종료 | 조건 변수 `notify_all`, 워커 `join` | 워커 detach, 프로세스 종료에 맡김 | [LLD-008 §7.2] |
+| 항목 | FCW 소비자에서 | 근거 |
+|:--|:--|:--|
+| 라이브러리 | 정적 라이브러리 `timpani_evt_static`을 통한 `timpani_evt.h` | DDR-008 D-25 |
+| 워크로드 MIT | 앱에 MIT 값이 없다. MIT는 `period`다(2장) | DDR-008 D-29 |
+| 도달 지점 | vsomeip rx 핸들러의 `timpani_evt_post(event_source, t_arr_ns, payload->get_data(), sizeof(RadarTarget), nullptr)`. `t_arr_ns`는 핸들러 첫 문장에서 읽는다 | [LLD-008 §7.2] |
+| 큐와 잠금 | 앱에 입력 큐도 잠금도 없다. 워커가 `timpani_evt_wait`로 Event를 받는다 | [HLD-008 §8.4] (2) |
+| 출력 | single-producer 링(`spsc_ring.h`, 레코드 64개)이 Job 결과를 하나씩 스레드 `fcw_log`에 넘기고, 이 스레드가 Job 밖에서 출력한다. 링이 가득 차면 그 레코드를 버리고 센다 | DDR-008 D-28 |
+| 워커 루프 | `timpani_evt_wait`, 처리, `timpani_evt_done` | [LLD-008 §7.2] |
+| 바인딩 | 앱이 부르는 호출이 없다. TIMPANI-N이 스레드 이름으로 워커를 바인딩한다 | [LLD-008 §7.2] |
+| 로컬 판정 | `OVER_BUDGET`과 `DEADLINE_MISS`는 소비자 출력에만 있다. 폴트는 TIMPANI-N이 낸다 | [HLD-008 §8.4] (2) |
+| 종료 | 워커를 detach하고 프로세스 종료에 맡긴다. Event 없이 워커를 깨우는 호출이 없기 때문이다 | [LLD-008 §7.2] |
 
-FCW 소스 수정의 상세 목록은 [HLD-008 §8.4] (2)에 있다. 수정 뒤 검증 기준은 같은 절 (3)에 있다.
+### 8.4 이상 주입 [Current]
 
-### 8.4 현행 이상 주입 방법 [Current]
+이상 주입 옵션은 `fcw_consumer`, `mock_radar_producer`, `evttask`의 `--help` 출력에 있다. [실행 가이드](../../docs/run-guide-008-event-driven.md)가 경우(예: EVT-NORMAL, EVT-DMISS, EVT-MIT, EVT-OVERRUN)를 명령과 기대 로그 줄과 함께 정의하며, 이 가이드는 그것을 되풀이하지 않는다. 두 옵션은 주의한다:
+- 생산자의 `--burst-ms`는 wake-up을 로컬 타이머로 바꾼다. MIT 경로만 시험한다.
+- 소비자의 `--wakeup-delay-ms`는 `t_arr`를 읽은 뒤의 게시를 늦춘다. 그 지연은 D를 소진한다.
 
-아래 옵션은 현행 코드에 있다(`fcw_consumer.cpp`, `mock_radar_producer.cpp`). Event API 버전의 경우별 명령과 기대 로그 줄은 실행 가이드 `doc/docs/run-guide-008-event-driven.md` [PR #105]에 있다. 이 가이드는 그것을 되풀이하지 않는다.
-
-| 실행 | 소비자(fcw_consumer) | 생산자(mock_radar_producer) | 확인 위치 (현행) |
-|:--|:--|:--|:--|
-| 정상 | 기본 | 기본 | 이상 없음 |
-| MIT 위반 | 기본 | `--burst-ms 5` | 소비자 로그의 `FAULT MIT_VIOLATION` 줄 (`libtimpani_rt`) |
-| 깨움 지연 | `--wakeup-delay-ms 5` | 기본 | 소비자 로그의 `FAULT E2E_LATENCY_EXCEEDED` 줄 (`libtimpani_rt`). 제한 3 ms |
-| 예산 초과 | `--overrun-ms 10` 또는 `-be [N]` | 기본 | timpani-n 로그의 `Fault threshold exceeded!` 줄. `FAULT_BUDGET_EXCEED`라는 문자열은 찍히지 않는다 |
-| TT 마감 실패 | 기본 | `--tt-overrun-ms 25` | 생산자 출력 줄의 `DEADLINE_MISS` 표시(`mock_radar_producer.cpp` 213행). timpani-n의 `[FaultMonitor] Dmiss ...` 줄은 해시로 찍힌다. timpani-o 전달은 `max_dmiss`를 넘은 뒤다 |
-| CBS 마감 실패 | `--overrun-ms 10` | 기본 | 소비자 출력 줄의 `DEADLINE_MISS` 표시(`fcw_consumer.cpp` 126행, 응답 시간이 5 ms를 넘을 때). 현행 예제에서는 timpani-n에 L2 DMISS 줄이 나오지 않는다. L2 줄 `[EvtFaultPoller] L2 dmiss`는 Event API 버전([PR #105])에서 나온다 |
-
-**참고.** `--burst-ms`는 생산자의 wake-up을 로컬 타이머로 바꾼다. MIT 경로만 시험한다. `-be [N]`의 대괄호는 선택 인자다. 생략하면 N은 30이고, 그 Job은 3 ms를 쓴다. 예산은 2 ms다.
-
-**P1에서 같은 실험의 기대 결과 (설계 산술, 측정하지 않음)** [HLD-008 §8.4] (3). 아래 시각표는 `-be [N]`의 경우다. 3 ms를 쓰는 Job 하나가 예산 2 ms, 보충 윈도우 18 ms에서 지나는 순서다. 윈도우가 18 ms인 것은 `period` 18000([PR #104])일 때뿐이고, `develop_1.0`의 YAML로는 20 ms다. 이 시각표는 서버가 스로틀된다고 가정한다. 기본 빌드에서는 그러려면 같은 CPU에 실행 가능한 다른 태스크가 있어야 하고, 아니면 `TIMPANI_SCX_ENQ_LAST`를 ON으로 한 빌드여야 한다(타깃에서 검증하지 않음). 시각은 도달 시각 `t_arr`를 0으로 둔 ms이며, 워커가 잠들어 있어 활성화가 도달과 같다고 가정한다.
+**예산을 넘기는 Job 하나 (설계 산술, 측정하지 않음)** [HLD-008 §8.4] (3). 아래 시각표는 소비자 옵션 `-be [N]`의 경우다: N번째 Job마다(기본값 30) 3 ms를 쓰고, 예산은 2 ms, 보충 윈도우는 18 ms(`period` 18000)다. 예산을 다 쓰면 서버가 스로틀된다고 가정한다. CPU에 혼자 있는 CBS 태스크는 기본 빌드에서 깨어날 때마다 많아야 한 번 스로틀된다(이슈 #84). 시각은 도달 시각 `t_arr`를 0으로 둔 ms이며, 워커가 잠들어 있어 활성화가 도달과 같다고 가정한다.
 
 | 시각 (ms) | 사건 |
 |:--|:--|
@@ -623,8 +589,6 @@ FCW 소스 수정의 상세 목록은 [HLD-008 §8.4] (2)에 있다. 수정 뒤 
 | 19 | 남은 1 ms를 쓰고 완료한다. `t_end` = 19 ms |
 
 이 기대는 측정으로 확인하지 않았다.
-- `--overrun-ms 10`: Job마다 10 ms를 쓰므로 Job 하나가 여러 윈도우(윈도우마다 2 ms)에 걸친다. Job마다 DMISS가 날 것으로 예상하고, 도달(20 ms)이 처리보다 빨리 쌓여 큐가 차면 E_FULL이 난다. 수락된 Event는 처리되거나 마감 실패로 기록된다.
-- `--burst-ms 6`: MIT_VIOLATION이 계수된다. 이 모드는 L1 보호를 보는 시험이 아니다.
 
 ## 9. SOME/IP가 아닌 입력 (evttask)
 
@@ -637,19 +601,19 @@ FCW 소스 수정의 상세 목록은 [HLD-008 §8.4] (2)에 있다. 수정 뒤 
 | 항목 | FCW (`cbs_task`) | evttask (`--name`, 기본값 `cbs_task`) |
 |:--|:--|:--|
 | 원천과 입력 어댑터 | ObstacleAlert, vsomeip 핸들러 | `timpani_evt_post`를 호출하는 게시자 스레드 |
-| C | 2000 µs | YAML의 `runtime`(`cbs_task`는 2000 µs). Job당 작업량은 `--work-us`다(기본값 1000 µs. [PR #105]의 실행 가이드는 500 µs를 쓴다) |
-| D | 5000 µs (데몬이 공개, YAML의 `deadline`) | 같은 방식, YAML의 `deadline`에서 |
+| C | 2000 µs | YAML의 `runtime`(`cbs_task`는 2000 µs). Job당 작업량은 `--work-us`다(기본값 1000 µs. 실행 가이드의 정상 경우는 500 µs를 쓴다) |
+| D | 5000 µs (TIMPANI-N이 공개, YAML의 `deadline`) | 같은 방식, YAML의 `deadline`에서 |
 | D (조합 b) | 6000 µs | 6000 µs |
-| T | [PR #104]에서 18000 µs (`develop_1.0`은 20000) | YAML의 `period` |
+| T | 18000 µs | YAML의 `period` |
 | MIT | = `period` | = `period` |
 | 배정 CPU | CPU 0 | `available_cpus`에서 배치 |
 
 배정 기호(설계이며 코드와 대조해 검증하지 않았다): (a) 단독 배치, (b) 같은 CPU 0에 조합 파라미터(FCW의 D 6 ms), (c) 같은 CPU 0에 기본 FCW 파라미터와 두 번째 L2 태스크. (b)와 (c)에서는 두 태스크가 한 노드에서 실행되므로, evttask를 `cbs_task`가 아닌 `--name`으로 시작하고 그 이름을 YAML에 선언한다.
 
-설계 산술 (후보 값이다. 측정이 아니며, 이 합은 코드가 계산하지 않는다). 이 합은 마감 조건이며 P2다(DDR-008 D-26, SRS-008 §1.6 FR-O-013의 식 1). P1 수용 판정은 CPU별 이용률 상한 [Current]에 파라미터 검사 [PR #104]를 더한 것이다:
+설계 산술 (후보 값이다. 측정이 아니며, 이 합은 코드가 계산하지 않는다). 이 합은 마감 조건이며 P2다(DDR-008 D-26, SRS-008 §1.6 FR-O-013의 식 1). P1 수용 판정은 CPU별 이용률 상한에 파라미터 검사를 더한 것이다 [Current]:
 - (a) 서로 다른 격리 CPU: FCW는 2000 + 2000 + 100 = 4100 ≤ 5000이다. evttask(C 500 µs)는 500 + 0 + 100 = 600 ≤ 5000이다. 두 검사는 CPU마다 독립이다.
 - (b) 같은 CPU 0, 조합 파라미터: FCW는 D를 6000으로 올린다. 2000 + 2000 + 100 + (500 + 1000) = 5600 ≤ 6000이다. evttask도 5600 ≤ 6000이다. 여유는 400 µs다.
-- (c) 기본 FCW 파라미터에 같은 CPU의 두 번째 L2 태스크: 5600 > 5000이므로 마감 조건에 따라 거부된다. 마감 조건은 P2다(DDR-008 D-26). REQ-008 §5.1은 이 경우의 거부(AC-008-16 (c))를 P1 부분에 두며, STATUS-008 §3은 이를 '보이지 않음'으로 적는다. TIMPANI-O의 거부 동작은 설계 서술이며 검증하지 않았다.
+- (c) 기본 FCW 파라미터에 같은 CPU의 두 번째 L2 태스크: 5600 > 5000이므로 마감 조건에 따라 거부된다. 마감 조건은 P2다(DDR-008 D-26). REQ-008 §5.1은 이 경우의 거부(AC-008-16 (c))를 P1 부분에 두며, STATUS-008 §3은 이를 '보이지 않음'으로 적는다. 코드는 이 조건을 계산하지 않으므로, 이용률 상한을 지키는 한 TIMPANI-O는 이 배치를 수락한다 [Current].
 
 시험 기준은 다음과 같다. (a)는 한 앱을 폭주시켜도 다른 앱의 결과가 바뀌지 않아야 한다. (b)는 폭주 앱에 BUDGET_EXCEED와 자기 마감 실패가 나고, 다른 앱은 마감 실패가 없어야 한다. (c)는 거부되어야 한다. REQ-008 §5.1(AC-008-16)에서 격리 비교 (a)와 (b)는 P2 부분이고, (c)는 P1 부분이다.
 
@@ -669,7 +633,7 @@ FCW 소스 수정의 상세 목록은 [HLD-008 §8.4] (2)에 있다. 수정 뒤 
 | 게시자 사망 | 게시자가 Event를 공개한 뒤 워커를 깨우기 전에 죽으면, 그 Event는 마감 감시를 받고, 대기 중인 워커는 다음 재확인(100 ms마다)이나 다음 게시 때 그 Event를 받는다. `accepted` 계수 1건이 빠질 수 있다 | [LLD-008 §6.4] (A8) |
 | 신뢰 | SHM에 쓸 수 있는 모든 프로세스를 신뢰한다. 격리는 P2다 | [C-09], [F-14] |
 | 수치 | 모든 수치는 후보다. 측정 전에는 합격 기준으로 쓰지 않는다. 정량 상한과 그 측정은 P2다 | [REQ-008 §4.6], DDR-008 D-26 |
-| 수용식 | 충분 조건이다. 증명이 아니다. 블로킹 항이 있는 마감 조건은 [P2]이며 코드는 이 식을 계산하지 않는다. P1 수용 판정은 CPU별 이용률 상한 [Current]에 파라미터 검사 [PR #104]를 더한 것이다. 항의 값은 측정으로 확인한다 | [HLD-008 §3.6], DDR-008 D-26, SRS-008 §1.6 FR-O-013 |
+| 수용식 | 충분 조건이다. 증명이 아니다. 블로킹 항이 있는 마감 조건은 [P2]이며 코드는 이 식을 계산하지 않는다. P1 수용 판정은 CPU별 이용률 상한에 파라미터 검사를 더한 것이다 [Current]. 항의 값은 측정으로 확인한다 | [HLD-008 §3.6], DDR-008 D-26, SRS-008 §1.6 FR-O-013 |
 | 기존 TT 앱 | P1은 `libttsched`와 `/timpani_ttsched`를 바꾸지 않는다. TT 앱은 바꿀 것이 없다. L2 앱만 `timpani_evt`를 링크한다 | `sample-apps/CMakeLists.txt` |
 
 ## 11. 자주 묻는 질문
@@ -718,7 +682,8 @@ A. **[Current]** 정상 종료는 모든 source를 비활성화하고(대기 중
 - 상위 설계: [HLD-008-event-driven-workload-support.md](HLD-008-event-driven-workload-support.md) (8장이 앱 적용 절차. 본문은 제안 이름을 그대로 두며, "P1 구현 결과" 절에 이름 대응과 "미구현" 목록이 있다)
 - 상세 설계: [LLD-008-event-driven-workload-support.md](LLD-008-event-driven-workload-support.md) (6장 API, 2장 proto 제안, 9장 실패 모드. 본문은 제안 이름을 그대로 두며, "P1 구현 결과" 절에 이름 대응과 "미구현" 목록이 있다)
 - 계약 보강 합의: [P1-008-event-job-contract-amendment.md](P1-008-event-job-contract-amendment.md)
-- 개요: [OVERVIEW-008-event-driven-workload-support.md](OVERVIEW-008-event-driven-workload-support.md)
+- 개요와 문서 지도: [OVERVIEW-008-event-driven-workload-support.md](OVERVIEW-008-event-driven-workload-support.md)
+- 실행 방법, 화면에 보이는 것, 진단 방법: [run-guide-008-event-driven.md](../../docs/run-guide-008-event-driven.md)
 - 현행 예제: [examples/someip/README.md](../../../examples/someip/README.md)
 - 현행 예제 소스: [fcw_consumer.cpp](../../../examples/someip/radar_based_fcw/fcw_consumer.cpp)
 - 현행 예제 소스: [mock_radar_producer.cpp](../../../examples/someip/radar_based_fcw/mock_radar_producer.cpp)
@@ -733,7 +698,7 @@ A. **[Current]** 정상 종료는 모든 source를 비활성화하고(대기 중
 | H-10 | 완료 시각 `t_end`의 정의와 경합 허용 오차. 정의는 해석으로 두었고 감시·경합 허용 오차(OI-20)가 열려 있다 | 1.2절 Job 상태, 7.2 완료 판정 |
 | H-11, OI-21 | TIMPANI가 닫은 Job(CANCELLED, ABANDONED)을 실패로 세지 않는 해석 | 7.2 CANCELLED와 ABANDONED 표 |
 | H-14, OI-18 | 게시 비용, $L_{post}$, $L_{del}^{max}$, $\delta_{ovr}$, 400 µs 여유 측정. DDR-008 D-26에 따라 상한과 그 측정은 P2다(SRS-008 §1.6 FR-L-004, TMG-004, TMG-016). 값은 후보로 남는다 | 5장 호출 규칙과 9장 수용 산술 |
-| H-15 | FCW 예제 설정 변경(period 18 ms, 조합 D 6 ms) 승인 | 4장 4단계와 8.3 표 |
+| H-15 | FCW 예제 설정 변경(period 18 ms, 조합 D 6 ms) 승인. `scripts/mock_pullpiri.yaml`의 period는 18 ms이고, 조합 D 6 ms가 들어 있는 파일은 없다 | 4장 4단계와 9장 |
 | H-19, OI-23 | C 측정 절차와 여유율 규칙 | 4장 3단계 |
 | H-20, OI-24 | 재바인딩 때 `t_arr` 기준(원래 도달 시각 또는 재게시 시각) | 4장 6단계, 7.1 |
 | OI-19 | 일부 결정됨: Project Leader가 2026-12-07에 공개 API, 슬롯 32개인 `/timpani_evt` 레이아웃, 최소 protobuf 변경을 승인했다(DDR-008 D-25, D-29). 이들은 구현되었다(5장). 아직 미결(P2이며 각각 protobuf 승인이 필요하다. SRS-008 요약, DDR-008 D-29): 전용 MIT 필드, schedinfo FaultInfo의 폴트 시각 필드, 그리고 `flags`, `job_seq`, `job_gen`. 카운터 내보내기는 REQ-008 OI-19의 항목이 아니다. 트레이스 채널의 통계 레코드이며 P2다(SRS-008 §1.6 FR-N-026, IF-V-004) | 4장 4단계와 7.3절 |
@@ -742,4 +707,4 @@ A. **[Current]** 정상 종료는 모든 source를 비활성화하고(대기 중
 | H-17 | P2에서 블로킹 Job 보장 방법 | 6장 블로킹 규칙 |
 | L-8, L-14 | 대기 취소 API와 source 활성화 틈의 처리 | 5장, 10장 |
 
-이 가이드는 구현된 P1을 설명한다. 수치가 측정될 때, [PR #104]와 [PR #105]가 병합될 때, 그리고 PR #106의 008 문서가 병합되거나 바뀔 때 개정한다.
+이 가이드는 구현된 P1을 설명한다. 수치가 측정될 때, 그리고 API나 008 문서가 바뀔 때 개정한다.

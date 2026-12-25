@@ -7,16 +7,16 @@ SPDX-License-Identifier: MIT
 
 | Item | Content |
 |:--|:--|
-| Status | P1 implemented in PR #87 (merged 2026-12-11) and run on three target devices (reports on issue #53). This guide was updated 2026-12-14 to the implemented names, and 2026-12-15 to the 008 documents of PR #106 (open, not merged) |
-| Date | 2026-11-26. 2026-12-08: added to §8.2 the subsection [What the TIMPANI-N daemon does for the app (P1 as implemented)](#what-the-timpani-n-daemon-does-for-the-app-p1-as-implemented). 2026-12-14: updated to the implemented names and markers. 2026-12-15: aligned with the 008 documents of PR #106 (DDR-008 D-25 to D-29, the P1 and P2 phases, STATUS-008) |
+| Status | P1 is implemented and merged in `develop_1.0`. The target runs are listed in [STATUS-008](STATUS-008-event-driven-workload-support.md); they ran on the trees before the merge, and `develop_1.0` itself has had no target run |
+| Date | 2026-11-26. 2026-12-08: added to §8.2 the subsection [What the TIMPANI-N daemon does for the app (P1 as implemented)](#what-the-timpani-n-daemon-does-for-the-app-p1-as-implemented). 2026-12-14: updated to the implemented names and markers. 2026-12-15: aligned with the 008 documents of PR #106 (DDR-008 D-25 to D-29, the P1 and P2 phases, STATUS-008). 2026-12-17: updated after the merge of PR #89, #104, #105 and #106; run commands and log lines are now in the [run guide](../docs/run-guide-008-event-driven.md) |
 | Author | Seokhee Han |
 | Target readers | Application developers who write L2 (Event-driven) sample apps on TIMPANI. Assumes that the reader has not read the 008 design chain |
-| Baseline documents | REQ-008 v5.4, SRS-008 v4.4, DDR-008 v3.5, HLD-008 v5.6, LLD-008 v5.4, STATUS-008 v1.1. These are the 008 documents of PR #106, which is open and not merged. HLD-008 and LLD-008 keep the proposal names in their body. See the note below |
+| Baseline documents | REQ-008, SRS-008, DDR-008, HLD-008, LLD-008 and STATUS-008 in `develop_1.0`. HLD-008 and LLD-008 keep the proposal names in their body. See the note below |
 
 > **Status of This Document**
-> - This guide describes P1 as implemented in PR #87 (merged, commit `cc3f5ec`). The names and the code blocks follow the code.
-> - The design baseline is the 008 documents of PR #106 (open, not merged). HLD-008 and LLD-008 keep the proposal names in their body (`ttsched_evt_X`, "SHM v2 in `/timpani_ttsched`"); each has a section "P1 as Implemented: Differences from This Document" with the name mapping to `timpani_evt_X` and `/timpani_evt`. The bodies of DDR-008 D-01 to D-24 are also unchanged and keep these names (for example D-03 and D-18); their state is in DDR-008 §2.0. The decisions are DDR-008 D-25 (separate library `libtimpani_evt` with its own object `/timpani_evt`), D-26 (P1 scope is basic event-driven operation, the rest is P2), D-27 (a deadline miss is judged per task and reported once per workload), D-28 (no network or write work in a real-time job) and D-29 (P1 protobuf scope; the MIT of an L2 task is its `period`, no MIT field). P1 and P2 are defined in [REQ-008 §0.1](REQ-008-event-driven-workload-support.md). What is built and verified per requirement is in [STATUS-008](STATUS-008-event-driven-workload-support.md).
-> - Markers: the markers describe the code, and where a marker and STATUS-008 differ, STATUS-008 is the authority. **[Current]** = in the `develop_1.0` branch (PR #87 merged, commit `cc3f5ec`). **[PR #104]** and **[PR #105]** = only in that open pull request, not merged; `develop_1.0` does not contain them. **[Not implemented]** = designed in the 008 documents but not in the code; with "P1, open (STATUS-008 §4)" it is an open P1 item, and without that note this guide does not state its phase there (the heading of Section 7.4 keeps the marker; the flags are P2, as its first paragraph says). **[P2]** = not in the code, and P2 by the 008 documents of PR #106 (DDR-008 D-26, SRS-008 §1.6). Anything without a marker is a description or a design rule.
+> - This guide describes P1 as merged in `develop_1.0`. The names and the code blocks follow the code.
+> - The design baseline is the 008 documents. HLD-008 and LLD-008 keep the proposal names in their body (`ttsched_evt_X`, "SHM v2 in `/timpani_ttsched`"); each has a section "P1 as Implemented: Differences from This Document" with the name mapping to `timpani_evt_X` and `/timpani_evt`. The bodies of DDR-008 D-01 to D-24 are also unchanged and keep these names (for example D-03 and D-18); their state is in DDR-008 §2.0. The decisions are DDR-008 D-25 (separate library `libtimpani_evt` with its own object `/timpani_evt`), D-26 (P1 scope is basic event-driven operation, the rest is P2), D-27 (a deadline miss is judged per task and reported once per workload), D-28 (no network or write work in a real-time job) and D-29 (P1 protobuf scope; the MIT of an L2 task is its `period`, no MIT field). P1 and P2 are defined in [REQ-008 §0.1](REQ-008-event-driven-workload-support.md). What is built and verified per requirement is in [STATUS-008](STATUS-008-event-driven-workload-support.md).
+> - Markers: the markers describe the code, and where a marker and STATUS-008 differ, STATUS-008 is the authority. **[Current]** = in the `develop_1.0` branch. **[Not implemented]** = designed in the 008 documents but not in the code; with "P1, open (STATUS-008 §4)" it is an open P1 item, and without that note this guide does not state its phase there (the heading of Section 7.4 keeps the marker; the flags are P2, as its first paragraph says). **[P2]** = not in the code, and P2 by DDR-008 D-26 and SRS-008 §1.6. Anything without a marker is a description or a design rule.
 > - The figures in the body (C, D, MIT, T, queue depth, latency targets) are **candidates**. They are not fixed by measurement. The quantitative bounds and their measurement are P2 (DDR-008 D-26). The queue depth of 8 and the 32 slots are approved P1 build values and can still change after measurement (DDR-008 D-25).
 > - Bracketed numbers (for example, [A-08], [H-8]) are design trace IDs. Everything needed for development is in the body.
 
@@ -27,26 +27,26 @@ SPDX-License-Identifier: MIT
 - The deadline is `t_dl = t_arr + D`. It is counted from the arrival time. All delay from arrival to posting counts against D.
 - Budget exhaustion and throttling are different. If the budget is 0 and the server remains runnable, it is throttled. If it exhausts the budget exactly and sleeps, it is not throttled.
   However, if it wakes again before the replenishment window ends, the remaining budget is 0, so it is throttled. If the time remaining until the window ends is at most the tolerance `tol` *(candidate: 50 µs)*, the window is treated as ended, and the budget is filled to C.
-- The Event API is in the separate library `libtimpani_evt` (functions `timpani_evt_*`, header `timpani_evt.h`) [Current] (DDR-008 D-25). `libttsched` stays TT-only. The FCW example still uses `libtimpani_rt` [Current]. Its move to the Event API is in [PR #105].
-- Where and what to call is in Section 1.1, the development procedure is in Chapter 4, return codes and fault interpretation are in Chapter 7, and the radar -> FCW example is in Chapter 8.
+- The Event API is in the separate library `libtimpani_evt` (functions `timpani_evt_*`, header `timpani_evt.h`) [Current] (DDR-008 D-25). `libttsched` stays TT-only. The FCW consumer uses the Event API [Current].
+- Where and what to call is in Section 1.1, the development procedure is in Chapter 4, return codes and fault interpretation are in Chapter 7, and the radar -> FCW example is in Chapter 8. How to run the samples, what you see and how to diagnose it is in the [run guide](../docs/run-guide-008-event-driven.md).
 - Undecided items such as the dedicated MIT field (open; P2 unless the Project Leader decides otherwise, DDR-008 D-29), numerical measurement, and the `t_arr` basis at rebinding are in Chapter 12.
 
 **What can be done now (based on `develop_1.0`).**
 
 | Item | Possible now? | Note |
 |:--|:--|:--|
-| Event API (`timpani_evt_*`) | Yes [Current] | Library target `timpani_evt` in `sample-apps/CMakeLists.txt`. The test app `evttask` links it |
+| Event API (`timpani_evt_*`) | Yes [Current] | Library target `timpani_evt` in `sample-apps/CMakeLists.txt`. The test app `evttask` links it, and the FCW consumer builds the same source |
 | Workload YAML and `scripts/mock_pullpiri.py` | Yes [Current] | Only the current keys. There is no MIT key: MIT is `period` (Chapter 2; DDR-008 D-29). The protobuf stubs are current |
-| Running the FCW example and fault injection | Conditional | Chapter 8. It uses `libtimpani_rt` [Current]. The Event API version is [PR #105]. Requires Linux and isolated CPUs |
+| Running the FCW example and fault injection | Yes, on a target [Current] | Chapter 8. Needs Linux with sched_ext and isolated CPUs. Commands are in the [run guide](../docs/run-guide-008-event-driven.md) |
 | Measuring C and MIT | Partly | `budget_used_us` exists in the timpani-n BPF map but is not exposed to the app: [P2] (SRS-008 IF-V-001, §1.6 FR-N-020). Preliminary measurement is in Chapter 4, step 3 |
-| Admission formula calculation | By hand | P1 admission is the per-CPU utilization bound [Current] plus the parameter checks [PR #104]. The deadline condition with the blocking terms (the formula of Chapter 4) is [P2] (DDR-008 D-26; SRS-008 §1.6 FR-O-013, formula 1) |
+| Admission formula calculation | By hand | P1 admission is the per-CPU utilization bound plus the parameter checks [Current]. The deadline condition with the blocking terms (the formula of Chapter 4) is [P2] (DDR-008 D-26; SRS-008 §1.6 FR-O-013, formula 1) |
 | Viewing faults and Job records | Partly | The timpani-n log shows DMISS, MIT_VIOLATION, and overflow lines [Current] (Section 7.3). Job records and DMISS flags are [P2] (DDR-008 D-26) |
 
 ## 1. At a Glance
 
 ### 1.1 Where and What to Call [Current]
 
-The FCW consumer (`fcw_consumer`) is used as the example. The calls are [Current]. The FCW source in `develop_1.0` does not use them yet (Section 8.1). The code below is a sketch. The migrated source is in [PR #105] (Section 8.3) and differs from the sketch in detail (it has one poster and no post lock, and it prints from a separate thread, DDR-008 D-28). The numbers in the table match the numbers in the comments of the code and declarations below. The numbers point to code locations and are not an execution order. The processing order of one Event is in the diagram in Section 1.2, and the explanation for each number follows the 'Details' column of the table. The process startup order is in Section 8.2.
+The FCW consumer (`fcw_consumer`) is used as the example. Its source (`examples/someip/radar_based_fcw/fcw_consumer.cpp`) makes these calls [Current]. The code below is a shortened sketch. The source differs in detail: it has one poster and no post lock, and it prints from a separate thread (Section 8.3, DDR-008 D-28). The numbers in the table match the numbers in the comments of the code and declarations below. The numbers point to code locations and are not an execution order. The processing order of one Event is in the diagram in Section 1.2, and the explanation for each number follows the 'Details' column of the table. The process startup order is in Section 8.2.
 
 | | Where | What | When | Details |
 |:--|:--|:--|:--|:--|
@@ -56,22 +56,40 @@ The FCW consumer (`fcw_consumer`) is used as the example. The calls are [Current
 | ④ | L2 worker thread | `timpani_evt_wait()` → processing → `timpani_evt_done()` | Repeated for each Event | Chapter 4, step 5 |
 | ⑤ | Workload declaration (YAML) | `runtime`, `deadline`, `period` (`period` is also the MIT) | At deployment | Chapter 4, steps 3 and 4 |
 
-`cbs_task` is the `task_id` of this worker. The thread name, the `timpani_evt_open()` argument, and the YAML `name` must all be the same (1 to 15 bytes). The library does not check uniqueness within the node. The duplicate check is [PR #104].
+`cbs_task` is the `task_id` of this worker. The thread name, the `timpani_evt_open()` argument, and the YAML `name` must all be the same (1 to 15 bytes). The library does not check uniqueness within the node. TIMPANI-O rejects an L2 task whose name is already used on the node [Current] (Chapter 4, step 4).
 
 ```cpp
-// Sketch of the FCW consumer on the Event API (not the source in develop_1.0, not compile-verified). Full error handling is in Chapter 4, steps 5 and 6, and in Chapter 7.
+// Sketch of an FCW consumer on the Event API (shorter than fcw_consumer.cpp). Full error handling is in Chapter 4, steps 5 and 6, and in Chapter 7.
 // handle_post_error and run_collision_check are app functions.
+#include <pthread.h>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vsomeip/vsomeip.hpp>
 #include "timpani_evt.h"
+
+struct RadarTarget { uint32_t seq; uint32_t id; float distance_meters; float velocity_mps; };   // 16 bytes
 
 static timpani_evt_t g_src = -1;
 static std::mutex g_post_mtx;   // If there may be several input threads (H-8), lock only the post call
 
+static uint64_t clock_ns(clockid_t id) {
+    struct timespec ts;
+    clock_gettime(id, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
 // ③ Input callback (vsomeip receive thread)
 void on_obstacle_alert_received(const std::shared_ptr<vsomeip::message>& msg) {
     const uint64_t t_arr = clock_ns(CLOCK_MONOTONIC);   // Reads the arrival time in the first statement
-    /* payload check and RadarTarget (16 bytes) parsing: same as before */
+    const auto payload = msg->get_payload();
+    if (!payload || payload->get_length() < sizeof(RadarTarget)) return;
+    const uint8_t* target = payload->get_data();         // The bytes of one RadarTarget
     std::lock_guard<std::mutex> lk(g_post_mtx);
-    const int rc = timpani_evt_post(g_src, t_arr, target, sizeof(*target), nullptr);
+    const int rc = timpani_evt_post(g_src, t_arr, target, sizeof(RadarTarget), nullptr);
     if (rc < 0) handle_post_error(rc);                   // No Event was created (Section 7.1)
 }
 
@@ -83,7 +101,7 @@ void cbs_worker_loop() {
         struct timpani_evt_event ev;
         const int rc = timpani_evt_wait(&ev);            // ④ Receives one Event and starts a Job
         if (rc == TIMPANI_EVT_E_INACTIVE) { timpani_evt_init(); continue; }  // Returns after the back-off
-        if (rc < 0) abort();                             // E_STATE: a missing done call is a bug
+        if (rc < 0) abort();                             // E_STATE: a bug in the app (Section 7.2)
         run_collision_check(*reinterpret_cast<const RadarTarget*>(ev.payload));  // No blocking and no logging
         timpani_evt_done(TIMPANI_EVT_COMPLETED);         // Always call this
     }
@@ -94,7 +112,7 @@ int main() {
     g_src = timpani_evt_open("cbs_task");
     if (g_src < 0) return EXIT_FAILURE;
     std::thread(cbs_worker_loop).detach();
-    /* vsomeip initialization, register_message_handler, subscribe, app->start(): same as before */
+    /* vsomeip initialization, register_message_handler, subscribe, app->start(): as in fcw_consumer.cpp */
 }
 ```
 
@@ -108,7 +126,7 @@ workloads:
       - name: cbs_task                  # Same as the worker thread name
         runtime: 2000                   # C: declared worst-case execution time of one Job (µs, candidate)
         deadline: 5000                  # D: from arrival to completion (µs, candidate)
-        period: 20000                   # T and MIT (µs). [PR #104] changes this to 18000
+        period: 18000                   # T and MIT (µs, candidate)
         max_dmiss: 2                    # Number of DMISS allowed before it is reported
 ```
 
@@ -182,13 +200,13 @@ The canonical definitions of terms are in [REQ-008 §2](REQ-008-event-driven-wor
 | done | The call `timpani_evt_done` in which the worker ends an open Job | Cannot be omitted |
 | deadline (`t_dl`) | `t_dl = t_arr + D`. Set once at acceptance and does not change | A value obtained by adding D to the activation time is not the deadline |
 | MIT (minimum inter-arrival time) | Minimum interval between consecutive arrivals from the same source, measured by arrival time | **In P1, MIT = the task `period`** (DDR-008 D-29). A separate MIT input (`min_inter_arrival_us`) is designed but not added in P1: [P2] unless the Project Leader decides otherwise, because it needs a protobuf approval (DDR-008 D-29) |
-| admission | Pre-check in which TIMPANI-O checks the L2 tasks placed on a CPU | It is a different concept from Project Leader approval. `develop_1.0` checks per-CPU utilization [Current]. The parameter checks are [PR #104]. The deadline condition is [P2] (DDR-008 D-26; Chapter 4) |
+| admission | Pre-check in which TIMPANI-O checks the L2 tasks placed on a CPU | It is a different concept from Project Leader approval. TIMPANI-O checks the per-CPU utilization and the parameters [Current]. The deadline condition is [P2] (DDR-008 D-26; Chapter 4) |
 | budget replenishment (replenishment) | Operation that fills the server budget to C when a replenishment window opens | Starting a Job alone does not grant budget |
 | throttle (throttling) | Operation that blocks further execution of a runnable server whose budget is 0 | It is not the case merely because the budget was used and the server went to sleep. When it wakes with remaining budget 0 and the replenishment window has not ended, it is throttled (if the remaining time is at most `tol`, the window is treated as ended) |
 | producer | The party that creates the input to be posted to a source | It can be the same as the poster or different from it. In the FCW example it is `mock_radar_producer`, which plays the role of the radar |
-| poster | The thread or process that calls post for a source | Only one posting context posts to the same source at a time (REQ-008 C-08). In the FCW example the vsomeip receive thread of `fcw_consumer` becomes the poster [PR #105] |
+| poster | The thread or process that calls post for a source | Only one posting context posts to the same source at a time (REQ-008 C-08). In the FCW example the vsomeip receive thread of `fcw_consumer` is the poster [Current] |
 | reference poster configuration | Configuration in which the poster thread is not preempted from the recording of the arrival time until post returns (REQ-008 A-10) | Outside this configuration, the upper bound of L_post and the guarantee of the admission formula do not hold |
-| D | Relative deadline from arrival to completion | All delay after arrival counts against D. The daemon publishes D for the source (`deadline` in YAML). The app does not pass it |
+| D | Relative deadline from arrival to completion | All delay after arrival counts against D. TIMPANI-N publishes D for the source (`deadline` in YAML). The app does not pass it |
 | C | Declared worst-case execution time of one Job under normal conditions (`runtime`) | Declare it larger than the measured maximum CPU time of one Job. The server gives this value as budget in each replenishment window. It is not refilled for each Job |
 | T | CBS server period (`period`) | In P1, T = MIT = `period` |
 | source | One input source. One per L2 task | The origin of the Event |
@@ -207,14 +225,14 @@ The app does not create a separate common queue. If there are several input thre
 
 | Actor | What it does | What It Does Not Do | Status |
 |:--|:--|:--|:--|
-| App input adapter | Records `t_arr` at the boundary, calls `timpani_evt_post`, handles return codes | Queue management, deadline calculation, MIT determination | Call [Current]. The FCW example calls it in [PR #105] |
+| App input adapter | Records `t_arr` at the boundary, calls `timpani_evt_post`, handles return codes | Queue management, deadline calculation, MIT determination | [Current] |
 | App worker | `timpani_evt_wait`, processing, `timpani_evt_done` (COMPLETED or DISCARDED) | Its own queue, blocking I/O, setting SCHED_EXT or priority | [Current] |
 | libtimpani_evt (linked into the app) | Post, wait, and done. SHM writes and counting of accepted and rejected posts. The MIT check at post | Interpreting message content | [Current] |
 | libttsched (TT only) | `ttsched_init()` and `ttsched_wait_next_period()` | Event handling | [Current], unchanged |
 | Shared memory (`/timpani_evt`) | Per-source slots, fixed-size queue, counters | Interpreting payload. Job records | Queue and counters [Current]. Job records [P2] (DDR-008 D-26) |
 | TIMPANI-N BPF (sched_ext) | L2 server budget deduction, throttling, budget replenishment, per-interval observation | Interpreting Event content | [Current]. The app-visible exposure of `budget_used_us` is [P2] (SRS-008 IF-V-001, §1.6 FR-N-020) |
-| TIMPANI-N userspace | Worker binding, DeadlineMonitor (deadline monitoring), fault counting and reporting | Judging message meaning | [Current]. The DMISS report-once rule per workload is [PR #104] (DDR-008 D-27) |
-| TIMPANI-O | CPU placement, utilization admission | Runtime Event handling | CPU placement and utilization check [Current]. Parameter validation (ParamInvalid) is [PR #104]. The deadline condition with the blocking terms is [P2] (DDR-008 D-26) |
+| TIMPANI-N userspace | Worker binding, DeadlineMonitor (deadline monitoring), fault counting and reporting | Judging message meaning | [Current]. DMISS is reported once per workload (DDR-008 D-27) |
+| TIMPANI-O | CPU placement, admission (utilization and parameters) | Runtime Event handling | [Current]. The deadline condition with the blocking terms is [P2] (DDR-008 D-26) |
 
 ## 4. Development Procedure
 
@@ -227,7 +245,7 @@ Follow the order below. The output of each step is the input of the next step. T
 2. **Define the arrival boundary and the `t_arr` point.** The first statement of the receive callback, or the point just after the datagram read finishes, is appropriate. Record the boundary by file and function name. If the Event cannot be posted at the boundary, D shrinks by that difference ([A-08], REQ-008).
 
 3. **Define C, D, MIT, and T.** The rules are as follows.
-   - Keep $0 < C \le D \le MIT$. $T \le MIT$ holds by definition in P1, because T = MIT = `period`. The code does not check these rules [Current]. TIMPANI-O checks $0 < C \le D \le MIT$ in [PR #104] (step 4).
+   - Keep $0 < C \le D \le MIT$. $T \le MIT$ holds by definition in P1, because T = MIT = `period`. TIMPANI-O checks $0 < C \le D \le MIT$ [Current] (step 4).
    - **MIT** is the minimum interval observed at the arrival point. In P1, MIT is the task `period` (Chapter 2). The periodic producer subtracts the send jitter and the delivery jitter from its period.
      Example: if the production period is 20 ms and the jitter is 2 ms, the MIT is 18 ms. If there is additional wake-up jitter and delivery jitter, it is 17 ms or less ([HLD-008 §8.4]).
      If there is no specification, subtract a margin from the measured minimum interval. The tolerance is *(candidate: 0; `TIMPANI_EVT_MIT_TOL_NS` in the code)*. An optimistic MIT raises MIT_VIOLATION even in normal operation.
@@ -244,7 +262,7 @@ Follow the order below. The output of each step is the input of the next step. T
      The current example has no `budget_used_us`. As a preliminary measurement, you can log the difference in `CLOCK_THREAD_CPUTIME_ID` over the processing interval. This value is not a P1 measurement.
    - **D** is the relative deadline from arrival to completion. The daemon publishes it for the source.
    - **T** is the CBS server period. In P1, T = MIT = `period`.
-   - The starting values for FCW are C 2 ms, D 5 ms, T 18 ms, and MIT 18 ms. All of them are candidates. The YAML in `develop_1.0` has 20 ms; 18 ms is set in [PR #104]. Under the calculation basis of HLD-008 §8.4, the MIT is 17 ms or less, so 18 ms is only a starting value. Fix the value below the minimum measured in normal operation.
+   - The starting values for FCW are C 2 ms, D 5 ms, T 18 ms, and MIT 18 ms. All of them are candidates. `scripts/mock_pullpiri.yaml` has these values [Current]. Under the calculation basis of HLD-008 §8.4, the MIT is 17 ms or less, so 18 ms is only a starting value. Fix the value below the minimum measured in normal operation.
 
 4. **Declare the workload.**
    - [Current] `scripts/mock_pullpiri.yaml` uses `workload_id`, `temporal_class`, and `tasks`.
@@ -252,8 +270,8 @@ Follow the order below. The output of each step is the input of the next step. T
      `max_dmiss` is the number of DMISS allowed before it is reported (PRT-002). `cpu_affinity` is not used for placement (8.1).
      L2 uses `temporal_class: TEMPORAL_SPORADIC`. `name` must be the same as the worker thread comm. `runtime` is C, `deadline` is D, and `period` is T and the MIT.
    - [P2] There is no separate MIT key (Chapter 2): in P1 the MIT is `period`, and a dedicated MIT field is P2 unless the Project Leader decides otherwise (DDR-008 D-29). `mock_pullpiri.py` rejects a YAML key `min_inter_arrival_us` as an unknown key.
-   - [PR #104] TIMPANI-O rejects a workload that has a `period` (MIT) or a `runtime` of 0 or less, a `deadline` above `period`, a `runtime` above `deadline`, a task name that is empty or longer than 15 bytes, or a duplicate name. `develop_1.0` has none of these checks.
-   - The FCW example must change `period` from 20000 to 18000. `period` is also the MIT, and the candidate MIT of FCW is 18 ms (step 3). With 20000, a normal arrival that comes less than 20 ms after the previous one is counted as an MIT violation. This change is in [PR #104] ([HLD-008 §8.4]). `develop_1.0` still has 20000.
+   - [Current] TIMPANI-O rejects an L2 workload that has a `period` (MIT) or a `runtime` of 0 or less, a `deadline` above `period`, a `runtime` above `deadline`, a negative `deadline` or `max_dmiss`, a task name that is empty or longer than 15 bytes, or a name that is used twice or already used by another workload on the node. It writes one log line with the reason and keeps the stored workloads (case EVT-REJECT of the [run guide](../docs/run-guide-008-event-driven.md)).
+   - The FCW example has `period` 18000 [Current]. `period` is also the MIT, and the candidate MIT of FCW is 18 ms (step 3). With 20000, a normal arrival that comes less than 20 ms after the previous one would be counted as an MIT violation ([HLD-008 §8.4]).
 
 5. **Write the worker loop.** Set the thread comm to the `task_id`, call `timpani_evt_init()` after that, and then repeat wait, processing, and done. Avoid blocking calls during processing.
    `timpani_evt_wait` sleeps until an Event arrives. `TIMPANI_EVT_E_INACTIVE` returns after the back-off.
@@ -275,7 +293,7 @@ Follow the order below. The output of each step is the input of the next step. T
                timpani_evt_init();
                continue;
            }
-           if (rc < 0) {                        /* E_STATE is a bug from a missing done. Do not hide it */
+           if (rc < 0) {                        /* E_STATE is a bug in the app (Section 7.2). Do not hide it */
                log_error("timpani_evt_wait", rc);
                abort();
            }
@@ -325,11 +343,11 @@ Follow the order below. The output of each step is the input of the next step. T
 
 9. **Run and check.** Check the following in normal operation. Interpret faults as described in Chapter 7.
    There must be zero faults. If MIT_VIOLATION appears, the MIT is optimistic.
-   `overflow` must be 0. The per-source counters in `/timpani_evt` (`arrivals`, `accepted`, `overflow`, `revoked`, `started`, `completed`, `discarded`, `cancelled`, `abandoned`, `missed`, `mit_viol`) are the place to compare counts. Reading them from outside the process is [P2] (SRS-008 §1.6 FR-N-026 and IF-V-004: the periodic snapshot and the exported statistics record on the trace channel).
+   There must be no `L2 queue overflow` line. Count the return codes of post in the app. The per-source counters in `/timpani_evt` (`arrivals`, `accepted`, `overflow`, `revoked`, `started`, `completed`, `discarded`, `cancelled`, `abandoned`, `missed`, `mit_viol`) hold the same counts, but reading them from outside the process is [P2] (SRS-008 §1.6 FR-N-026 and IF-V-004: the periodic snapshot and the exported statistics record on the trace channel).
    The check per Job, $t_{end} - t_{arr} \le D$, needs Job records, which P1 does not keep: [P2] (DDR-008 D-26). A late end is counted as `missed`.
-   The sample test app `evttask` checks that each accepted Event reaches the worker once and in order [Current]. The commands and expected log lines for each case are in the run guide `doc/docs/run-guide-008-event-driven.md` [PR #105]. The execution method is in Chapter 8.
+   The sample test app `evttask` checks that each accepted Event reaches the worker once and in order [Current]. The commands and expected log lines for each case are in the [run guide](../docs/run-guide-008-event-driven.md).
 
-**Admission formula (design material; the deadline condition is [P2] and is not computed by the code).** For every L2 task $i$ placed on the same CPU, the design checks the following. P1 admission is the per-CPU utilization bound [Current] (SRS-008 FR-O-011) plus the parameter checks [PR #104] (SRS-008 FR-O-003; step 4). The first condition below, the deadline condition with the blocking terms, is P2 (DDR-008 D-26; SRS-008 §1.6 FR-O-013, formula 1; REQ-008 CBS-004). It is a sufficient condition. The code does not compute it.
+**Admission formula (design material; the deadline condition is [P2] and is not computed by the code).** For every L2 task $i$ placed on the same CPU, the design checks the following. P1 admission is the per-CPU utilization bound (SRS-008 FR-O-011) plus the parameter checks (SRS-008 FR-O-003; step 4) [Current]. The first condition below, the deadline condition with the blocking terms, is P2 (DDR-008 D-26; SRS-008 §1.6 FR-O-013, formula 1; REQ-008 CBS-004). It is a sufficient condition. The code does not compute it.
 
 $C_i + B_{tt}(k, D_i) + L_{del}^{max} + \sum_{j \ne i}(C_j + \delta_{ovr}) \le D_i$, $D_i \le MIT_i$, $T_i \le MIT_i$
 
@@ -351,7 +369,7 @@ The API is implemented in `sample-apps/src/timpani_evt.h` and `libtimpani_evt.c`
 #define TIMPANI_EVT_E_INACTIVE (-1)              /* source not active, worker not bound, removed, daemon down, object missing, or Job closed by TIMPANI */
 #define TIMPANI_EVT_E_FULL     (-2)              /* queue full (counted as overflow), or the handle table is full (open) */
 #define TIMPANI_EVT_E_INVAL    (-3)              /* bad argument: len > 64, t_arr in the future or earlier than the previous arrival, bad task_id or handle, bad outcome */
-#define TIMPANI_EVT_E_STATE    (-4)              /* wait while a Job is open, or done with no open Job */
+#define TIMPANI_EVT_E_STATE    (-4)              /* wait while a Job is open or the task is bound to the 009 Data protocol, or done with no open Job */
 
 enum { TIMPANI_EVT_COMPLETED = 0, TIMPANI_EVT_DISCARDED = 1 };
 
@@ -362,6 +380,7 @@ struct timpani_evt_event { uint64_t gen; uint32_t seq; uint32_t len;
                            uint8_t payload[TIMPANI_EVT_PAYLOAD_MAX]; };   /* 96 bytes */
 
 void          timpani_evt_init(void);             /* attach; call after the thread name is set, and again after E_INACTIVE */
+void          timpani_evt_refresh_protocol_probe(void);   /* repeats only the 009 Data protocol check of init */
 timpani_evt_t timpani_evt_open(const char* task_id);
 int           timpani_evt_post(timpani_evt_t src, uint64_t t_arr_ns, const void* payload,
                                uint32_t len, struct timpani_evt_id* id_out);
@@ -380,7 +399,7 @@ int  ttsched_wait_next_period(void);
 | `timpani_evt_open` | input adapter, worker initialization | `task_id` (1 to 15 bytes) | Handle (0 or greater). Negative: E_INVAL (bad id), E_FULL (table of 16 full) | Non-RT. May be called before registration. The same `task_id` returns the same handle. A post before the source is active returns E_INACTIVE |
 | `timpani_evt_init` | worker (after naming its thread), and again after E_INACTIVE | None | None | Non-RT. Reads the calling thread name at call time. Attaches to `/timpani_evt`. If the object is missing, nothing is mapped |
 | `timpani_evt_post` | input adapter | Handle, `t_arr_ns` (0 means now), payload, `len`, `id_out` (NULL allowed) | 0 accepted, negative creates nothing | One posting context per source at a time |
-| `timpani_evt_wait` | worker | `ev` buffer | 0 Job started. E_INACTIVE after back-off. E_STATE if a Job is open. E_INVAL if `ev` is NULL | Sleeps if there is no Event |
+| `timpani_evt_wait` | worker | `ev` buffer | 0 Job started. E_INACTIVE after back-off. E_STATE if a Job is open or the task is bound to the 009 Data protocol. E_INVAL if `ev` is NULL | Sleeps if there is no Event |
 | `timpani_evt_done` | worker | `outcome` | 0 recorded. E_STATE with no open Job. E_INACTIVE if TIMPANI already closed the Job. E_INVAL for a bad outcome (the Job ends as DISCARDED) | Required for every Job. There is no automatic completion |
 | `ttsched_init`, `ttsched_wait_next_period` | TT tasks | None | `ttsched_init`: none. `ttsched_wait_next_period`: 0 when the slot of the task fired, -1 otherwise (skip the workload and call again) | libttsched, TT only |
 
@@ -391,7 +410,8 @@ int  ttsched_wait_next_period(void);
 - post, wait, and done take no lock. init and open take a process-wide mutex. Posts for the same source must be one context at a time. If there are several input threads, the app serializes the post calls. If this rule is broken, only the queue of that source can be corrupted. Multi-poster posting at the library level is P2 ([F-13]).
 - `timpani_evt_wait` and `timpani_evt_done` are called only on the same worker thread. The open Job is per thread: done on another thread returns E_STATE. Calling them from another thread is a contract violation.
 - Post, wait, and done do not allocate or take a lock. If there is no mapping, post and wait return E_INACTIVE and do not map by themselves. Mapping is done by `timpani_evt_init`.
-- No API wakes a waiting worker without an Event. A waiting worker returns with E_INACTIVE when the daemon deactivates its source, and then calls `timpani_evt_init` again ([L-8], Chapter 12).
+- No API wakes a waiting worker without an Event. A waiting worker returns with E_INACTIVE when TIMPANI-N deactivates its source, and then calls `timpani_evt_init` again ([L-8], Chapter 12).
+- One task uses either the Event API or the Phase 0 Data protocol of feature 009, not both: `timpani_evt_wait` returns E_STATE at once, without a back-off, when the same task is already bound to the 009 protocol. `timpani_evt_init` checks this by a read-only look at the 009 and 011 objects, and `timpani_evt_refresh_protocol_probe` (non-RT, on the worker thread, after `timpani_evt_init`) repeats only this check.
 
 ## 6. Rules Checklist
 
@@ -414,7 +434,7 @@ int  ttsched_wait_next_period(void);
 - Do not place an MIT determination or a deadline determination in the app. The post path counts MIT violations, and TIMPANI-N reports them.
 - Do not post the same input again at a rebinding boundary. A re-post becomes a separate Event with a new `seq`. `gen` changes only at activation (bind or rebind). Preventing duplicate processing is the responsibility of the app.
 - Do not place several workers on one source. A worker pool is not supported in P1.
-- Do not use the L2 functions of `timpani_rt.h` (`timpani_evt_register`, `timpani_evt_mark_arrival`, `timpani_cbs_*`) in new code. They belong to `libtimpani_rt`, not to `libtimpani_evt`, although two of them have the same `timpani_evt_` prefix. The FCW example still uses them, and its move to the Event API is in [PR #105]. The library is slated for retirement ([REQ-008 §12]).
+- Do not port calls of `timpani_evt_register`, `timpani_evt_mark_arrival` or `timpani_cbs_*` from older examples. These L2 functions belonged to `libtimpani_rt`, not to `libtimpani_evt`, and they are removed. `timpani_rt.h` keeps only three TT functions for the example producer [Current].
 
 ## 7. Errors and Diagnosis
 
@@ -436,6 +456,7 @@ Overflow is counted as `overflow`. A post that returns E_FULL, or E_INACTIVE aft
 |:--|:--|:--|:--|
 | wait | E_INACTIVE | Cannot wait now. Returns after the 10 ms back-off [Current] | After `timpani_evt_init()`, wait again |
 | wait | E_STATE | wait was called while a Job is open | Programming error. Find the missing done call |
+| wait | E_STATE | The same task is already bound to the Phase 0 009 Data protocol (Chapter 5) | Configuration error. Use one of the two protocols for the task |
 | done | E_STATE | done was called while no Job is open | Programming error. Check that each done pairs with a preceding wait |
 | done | E_INACTIVE | TIMPANI has already closed the Job (ABANDONED). Only the open flag is cleared | This is a late done. Go on to the next wait |
 | done | E_INVAL | `outcome` is invalid. The Job ends as DISCARDED | App bug. Check the value |
@@ -451,28 +472,18 @@ Overflow is counted as `overflow`. A post that returns E_FULL, or E_INACTIVE aft
 
 ### 7.3 Fault Types
 
-The classification is in [REQ-008 PRT-005] and [LLD-008 §2.1]. The lines below are the current log strings of the code.
-
-| Item | Where to see it | Status |
-|:--|:--|:--|
-| deadline miss (DMISS), L2 | `[EvtFaultPoller] L2 dmiss: task=<name> dmiss=<n>` and `[main] L2 fault: DMISS task=<name> count=<n>. Forwarding fault to Timpani-O.` in the timpani-n log | [Current] |
-| deadline miss (DMISS), TT | `[FaultMonitor] Dmiss within limit: task_hash=0x<hex> dmiss=<n>/<limit>` (stdout) | [Current], TT only |
-| budget overrun (BUDGET_EXCEED) | `[main] Fault threshold exceeded! Forwarding fault to Timpani-O. ... dmiss_count=0` in the timpani-n log | [Current] |
-| MIT violation | `[main] L2 fault: MIT_VIOLATION task=<name> count=<n>. Forwarding fault to Timpani-O.` in the timpani-n log | [Current]. The count is per window of length `period` |
-| overflow | `[EvtFaultPoller] L2 queue overflow: task=<name> overflow +<d>, total <n>` in the timpani-n log | [Current]. Log line only; no fault is forwarded |
+The classification is in [REQ-008 PRT-005] and [LLD-008 §2.1]. The log line of each fault, in TIMPANI-N and in TIMPANI-O, is in the [run guide](../docs/run-guide-008-event-driven.md).
 
 **Meaning and reporting rule of each fault.**
 
 | Fault | Meaning | Reporting rule | Check first |
 |:--|:--|:--|:--|
-| DMISS | The Job of an Event passed `t_dl`. It was still open when `t_dl` passed, or it ended after `t_dl`. Even if COMPLETED, it is a failure if `t_end > t_dl`. Once per Job in the counter | **[Current]** L2: reported once per source registration, when the count passes a nonzero `max_dmiss`. With 0, only a log line (`(no limit configured)`). **[PR #104]** once per workload, TT and CBS together (DDR-008 D-27). The count is kept in statistics regardless | The miss counter and the Job timing. Flags are [P2] (DDR-008 D-26; 7.4) |
+| DMISS | The Job of an Event passed `t_dl`. It was still open when `t_dl` passed, or it ended after `t_dl`. Even if COMPLETED, it is a failure if `t_end > t_dl`. Once per Job in the counter | **[Current]** Once per workload, TT and CBS together, when the count of one task passes its nonzero `max_dmiss` (DDR-008 D-27). With 0, only a log line. Later misses are counted and logged on the node only. A new table allows a new report, but an L2 source that stays registered does not report again | The miss counter and the Job timing. Flags are [P2] (DDR-008 D-26; 7.4) |
 | BUDGET_EXCEED | Actually entered throttling. It is an informational value. It does not mean a positive excess of execution | Counted once per throttle episode ([Current]). With the default build (`TIMPANI_SCX_ENQ_LAST` OFF) a CBS task that is alone on its CPU is throttled at most once per wake-up and can run past its budget, so not every overrun gives a report (issue #84; P1, open: STATUS-008 §4) | C declaration, arrival interval, consecutive Jobs, budget replenishment state |
 | MIT_VIOLATION | The arrival interval is shorter than the MIT (= `period`). A violating arrival is also accepted and placed in the queue | **[Current]** at most one report per window of length `period`, when the window ends | Sender period and bursts, the `period` value |
 | WATCHDOG | Reserved (P2) | - | - |
 
-**Current wording.** The current example README and the log strings differ. The budget overrun line is not printed as `FAULT_BUDGET_EXCEED`, and the consumer prints `[libtimpani_rt] FAULT MIT_VIOLATION` only while the example uses `libtimpani_rt` (table in 8.4; removed in [PR #105]). The source is [examples/someip/README.md](../../examples/someip/README.md).
-**Name correspondence.** L2 DMISS = `L2 dmiss` (poller) and `L2 fault: DMISS` (main). TT DMISS = `Dmiss` (fault monitor). The producer output `DEADLINE_MISS` is an example marker only. BUDGET_EXCEED = `Fault threshold exceeded!` with `dmiss_count=0`. The same line with a nonzero `dmiss_count` is a TT DMISS report. Overflow = `overflow` (E_FULL).
-`accepted`, `arrivals`, `started`, and `missed` are SHM counter names [Current]. Reading them from outside the process is [P2] (SRS-008 §1.6 FR-N-026 and IF-V-004: the periodic snapshot and the exported statistics record on the trace channel).
+**Output of the FCW apps.** `OVER_BUDGET` and `DEADLINE_MISS` in the output of the FCW apps are the view of the app, not a fault of TIMPANI. A queue overflow gives a TIMPANI-N log line only, and no fault is forwarded for it.
 
 ### 7.4 DMISS Flags [Not implemented]
 
@@ -488,132 +499,87 @@ The flags below are designed. They are P2 (DDR-008 D-26; REQ-008 PRT-007) and ar
 
 ### 7.5 Check Order
 
-Until the flags exist, use the counters and the log lines of 7.3.
+The diagnosis steps for a run, with the log lines, are in the [run guide](../docs/run-guide-008-event-driven.md). For the code and the declaration of the app, check in this order.
 
-1. **DMISS.** The designed flags are checked first [P2] (DDR-008 D-26):
-   - NOT_STARTED: Check whether the worker was waiting in wait. Look at binding and CPU interference (TT, other L2).
-   - THROTTLED: Check whether C is small and whether arrivals are consecutive. Check whether the budget was insufficient.
-   - LATE_COMPLETION: Look at the processing time of the Job. Find blocking inside the Job.
-   - MIT_RELATED: Check the MIT violations that are close in time first. Then look at the rest.
-   With the current code, a rising `missed` count and the `L2 dmiss` line point to the same Jobs.
+1. **DMISS.** Look for BUDGET_EXCEED and MIT_VIOLATION lines of the same task near in time: a throttled Job goes on only in the next replenishment window, and violating arrivals delay the later Jobs. Then look at the app: blocking inside the Job, a delay between `t_arr` and the post, and other tasks on the same CPU (TT, other L2).
 2. **BUDGET_EXCEED.** If it appears in normal operation, check the C declaration, arrival interval, and consecutive Jobs again. BUDGET_EXCEED is not evidence of underestimated C alone ([HLD-008 §8.2] ⑥).
 3. **MIT_VIOLATION.** If it is not 0, the MIT is optimistic. Violating arrivals pile up in the queue and delay the later Jobs. It does not block them and only reports them.
-4. **Count mismatch.** Look at the difference between `accepted` and the number of completions. Check in order: Jobs still open, `cancelled`, and `overflow`.
+4. **Count mismatch.** Compare the counts of the app: posts that returned 0, Events received, and Jobs ended. The difference is Events still queued, Jobs still open, and Events cancelled by a removal or a changed table. A post that returned E_FULL is not an Event; it is counted in the `L2 queue overflow` line.
 
 ## 8. radar -> FCW Example
 
 ### 8.1 Current Structure [Current]
 
-The current FCW example runs as two processes. The L1 TT task handles the periodic radar scan, and the L2 CBS worker handles the alarm determination. The Event API version is in [PR #105].
+The FCW example runs as two processes. The L1 TT task handles the periodic radar scan, and the L2 CBS worker handles the alarm determination. In both processes a normal-policy helper thread does the output and the network send (DDR-008 D-28).
 
 | Process / thread | Role | Class | API used in the current code |
 |:--|:--|:--|:--|
 | `mock_radar_producer` / `tt_task` | 20 ms periodic scan, alarm emission | L1 TT | `timpani_rt_init`, `timpani_tt_register`, `ttsched_wait_next_period` |
-| `fcw_consumer` / vsomeip receive thread (`on_obstacle_alert_received`) | SOME/IP alarm reception, enqueuing | App input boundary | `timpani_evt_mark_arrival` (libtimpani_rt) |
-| `fcw_consumer` / `cbs_task` (`cbs_worker_loop`) | Processes one collision determination | L2 CBS | `timpani_cbs_bind_thread`, `timpani_cbs_unbind_thread`, condition-variable queue |
+| `mock_radar_producer` / `radar_tx` | SOME/IP send and print for `tt_task` | Not real-time | - |
+| `fcw_consumer` / vsomeip receive thread (`on_obstacle_alert_received`) | SOME/IP alarm reception, posting | App input boundary | `timpani_evt_post` |
+| `fcw_consumer` / `cbs_task` (`cbs_worker_loop`) | Processes one collision determination | L2 CBS | `timpani_evt_init`, `timpani_evt_wait`, `timpani_evt_done` |
+| `fcw_consumer` / `fcw_log` | Print for `cbs_task` | Not real-time | - |
 | timpani-o | CPU placement and workload validation | Management | Outside the scope of this guide |
 | timpani-n | BPF enforcement (TT wake-up, L2 budget), fault reporting | Node execution | Outside the scope of this guide |
 | `scripts/mock_pullpiri.py` | Sends YAML to timpani-o | Test tool | `--host`, `--port`, `--config` |
 
 The current parameters are as follows.
 - `tt_task`: period 20000, runtime 2000, deadline 20000 (YAML).
-- `cbs_task`: period 20000, runtime 2000, deadline 5000 (YAML). The MIT in the code is the `timpani_evt_register(..., 18000)` call of `libtimpani_rt`.
+- `cbs_task`: period 18000 (also the MIT), runtime 2000, deadline 5000 (YAML).
 - The `cpu_affinity` in YAML is not used for placement. timpani-o chooses the placement from `available_cpus`.
 
-The current API of [examples/someip/include/timpani_rt.h](../../examples/someip/include/timpani_rt.h) has eight APIs.
-`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`, `timpani_evt_register`,
-`timpani_evt_mark_arrival`, `timpani_cbs_bind_thread`, `timpani_cbs_unbind_thread`,
-`timpani_cbs_register_socket` (legacy).
-In [PR #105], this header keeps only the three TT functions (`timpani_rt_init`, `timpani_tt_register`, `timpani_tt_wait_period`). The other five are removed ([HLD-008 §8.4] (2)).
-
-The current code calls `timpani_cbs_bind_thread` and `timpani_cbs_unbind_thread` for each Event (`fcw_consumer.cpp`). TIMPANI does the binding by thread name [Current]. The example stops calling bind and unbind in [PR #105].
+[examples/someip/include/timpani_rt.h](../../examples/someip/include/timpani_rt.h) is only the TT wrapper of the producer. It has three functions: `timpani_rt_init`, `timpani_tt_register` and `timpani_tt_wait_period`. No app binds or unbinds a thread: TIMPANI-N binds the worker by its thread name [Current].
 
 ### 8.2 Execution Environment and Startup Order
 
-[examples/someip/README.md](../../examples/someip/README.md) organizes the current execution procedure. Only a summary is given here.
+The prerequisites, the build, the configuration files, the start order and the commands are in the [run guide](../docs/run-guide-008-event-driven.md). The SOME/IP example also has its own page, [examples/someip/README.md](../../examples/someip/README.md). The points below are for the developer of an app [Current].
 
-**Prerequisites [Current]**
-- The kernel must support sched_ext and BTF (`/sys/kernel/btf/vmlinux`). Mainline 6.12 has the legacy API, and from 6.13 it has the DSQ API.
-  Building requires clang, libelf, and linux-tools ([timpani-n/README.md](../../timpani-n/README.md)).
-- Build the example with CMake (`examples/someip`). Build timpani-o and timpani-n. The example and the library are Linux-only (futex, prctl).
-  The real vsomeip is not required. The mock headers in the repository (`examples/someip/mock_include`) replace it with 127.0.0.1 UDP.
-- Python environment: the packages are listed in `scripts/requirements.txt` (grpcio, grpcio-tools, protobuf, PyYAML; pytest for the tests).
-  The virtual environment path differs by script. `mock_pullpiri.py` and `verify_pipeline.sh` use `$TIMPANI_ROOT/.venv`, and the example README uses `scripts/.venv`. Install into both paths until the paths are unified.
-- Put **isolated CPUs** (CPUs separated from general work) in `available_cpus` of `node_configurations`. The README example is `[2]`. The node ID must be the same as the node ID of timpani-n.
-- timpani-n requires root privilege (`sudo`). Both apps run in a shell inside the isolated CPU cgroup. This README has no cgroup setup procedure. Placement is the responsibility of the system ([A-09]).
-
-**Notes and known issues [Current]** (confirmed by reading the source; not confirmed by running it)
-- The protobuf stubs `scripts/schedinfo_pb2.py` and `scripts/schedinfo_pb2_grpc.py` match the current proto, including `temporal_class`. After any proto change, regenerate them with `scripts/gen_proto_stubs.sh`.
-- `mock_pullpiri.py` stops with an error if the stubs have no `temporal_class` field, and if the YAML has a key that it does not know. It does not skip them silently. A workload without the `temporal_class` key is sent as `TEMPORAL_PERIODIC` (TT), without an error.
-- If timpani-n cannot find an isolated CPU, it prints FATAL and ends. The repository documentation has no procedure for creating isolated CPUs and cgroups.
-- The workload IDs in the app code (`radar_workload`, `fcw_workload`) differ from the `workload_id` in YAML.
-  Binding is done by thread name (`tt_task`, `cbs_task`), so it does not affect behavior.
-- The example compiles `libttsched.c` separately inside `timpani_rt`. Changing only `libttsched.so` does not affect the example. Rebuild the example.
-
-**Current startup order [Current]**
-1. Start the consumer (`fcw_consumer`) first.
-2. Start the producer (`mock_radar_producer`). It waits for the wake-up signal.
-3. Start timpani-o.
-4. Start timpani-n. If necessary, pass the recording option.
-5. Run `mock_pullpiri.py --config mock_pullpiri.yaml` last.
-
-**Why the apps start first [Current]** The daemon looks up each worker once, when it applies a workload table. A worker that does not exist yet at that time is reported as "CBS task not found" and is looked up again only at the next table. A post before the worker is bound returns E_INACTIVE. Late binding of a worker that starts after the table is [PR #104] ([HLD-008 §8.4] (3)).
-
-Part of the README is outdated.
-`LD_LIBRARY_PATH=.` is still needed now, because the current build creates `timpani_rt` as a shared library (`examples/someip/CMakeLists.txt` line 17). Do not remove the instruction until the build changes to static linking.
-The "section 5.3" reference in the body points to a section that does not exist ([HLD-008 §8.4] (2)). The MIT and wake-up rows of the anomaly injection table are logs of `libtimpani_rt`. In [PR #105], these determinations are removed.
+- **Start order.** An app may start before or after the workload table. TIMPANI-N keeps the names that it could not find when it applied the table, looks for them once per second, and applies the stored table again when one of them appears (late binding, case EVT-LATE-START of the run guide). A post before the worker is bound returns E_INACTIVE.
+- **Restart of an app.** TIMPANI-N does not detect that a bound worker has ended. A restarted worker is bound again only at the next table apply. One way to get it is to restart timpani-n: TIMPANI-O then sends the stored table again.
+- **CPU.** timpani-n ends with a FATAL line when it finds no isolated CPU. The worker must be allowed to run on the CPU that TIMPANI-O assigns. Placement is the responsibility of the system ([A-09]).
+- **Workload file.** `mock_pullpiri.py` stops with an error if the YAML has a key that it does not know. A workload without the `temporal_class` key is sent as `TEMPORAL_PERIODIC` (TT), without an error. After a proto change, regenerate the protobuf stubs with `scripts/gen_proto_stubs.sh`.
+- **Names.** The workload ID in the producer code (`radar_workload`) differs from the `workload_id` in YAML. Binding is done by thread name (`tt_task`, `cbs_task`), so it does not affect behavior.
+- **Library changes.** `examples/someip` compiles `libttsched.c` and `libtimpani_evt.c` itself. Rebuild the example after a change of these libraries.
 
 #### What the TIMPANI-N daemon does for the app (P1 as implemented)
 
 > **Status of This Subsection**
-> - It describes P1 as implemented in PR #87 (merged 2026-12-11): a separate library `libtimpani_evt` (`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`) with its own shared-memory object `/timpani_evt` (DDR-008 D-25). libttsched and `/timpani_ttsched` stay TT-only.
-> - It is verified by host tests and by the three target devices of issue #53 (reports on the issue). Items marked [PR #104] are not in `develop_1.0`.
+> - It describes P1 as merged in `develop_1.0`: a separate library `libtimpani_evt` (`timpani_evt.h`, `timpani_evt_init/open/post/wait/done`) with its own shared-memory object `/timpani_evt` (DDR-008 D-25). libttsched and `/timpani_ttsched` stay TT-only.
+> - The host tests and the target runs that show it are in [STATUS-008](STATUS-008-event-driven-workload-support.md).
 > - The rest of this guide uses the implemented names. HLD-008 and LLD-008 keep the proposal names in their body and give the name mapping in their section "P1 as Implemented" (see the header note).
 
 - The daemon creates `/timpani_evt` when it starts and removes it when it stops. When the object is missing, `timpani_evt_init()` maps nothing, and later calls return `E_INACTIVE`.
-- The daemon looks up the worker by name (= `task_id`) once per table apply: a process name first, then a thread name. So the worker thread must exist with its name set when the table is applied, and it calls `timpani_evt_init()` after setting its name. If it does not exist, the apply error is "CBS task not found", the worker is looked up again only at the next table, and a source that was active is deactivated.
+- When a table is applied, TIMPANI-N looks up the worker by name (= `task_id`): a process name first, then a thread name. The worker thread sets its name and then calls `timpani_evt_init()`. If no such thread exists yet, the apply is not an error: TIMPANI-N looks for the missing name once per second and applies the stored table again when it appears (late binding). A source that was active and whose worker is not found is deactivated. After a recovery STOP the stored table is dropped, so late binding ends until the next table.
 - The source becomes active only after the worker is switched to `SCHED_EXT`, with D = `deadline_us` (TIMPANI-O uses the period when Pullpiri gives 0). Until then `post` returns `E_INACTIVE`.
 - A table with a new D, period or worker (a restarted worker included) re-activates the source: queued Events are cancelled, and `done()` of a running Job returns `E_INACTIVE` because the Job is abandoned.
 - After the source is removed from the table, after a recovery STOP, or after a clean daemon stop, `post` returns `E_INACTIVE`, and `wait` returns `E_INACTIVE` after a 10 ms back-off. Call `timpani_evt_init()` and retry. A RUNNING Job can still end with `done()`.
 - The bullet above covers a clean daemon stop and restart. After the daemon was killed, the old slots stay active: a process that has not called `timpani_evt_init()` again keeps posting into the old object, nothing is monitored or reported, and the return codes do not show it.
-- For an L2 source the daemon reports `DMISS` once per source registration, when the miss count passes a nonzero `max_dmiss`. With 0, there is only a log line ([Current]). [PR #104] changes this to once per workload, TT and CBS together (DDR-008 D-27). At most one `MIT_VIOLATION` is reported per window of length `period`, when the window ends ([Current]). The miss count rises once per Job: by DeadlineMonitor, by a late `done()`, or at close (deactivation or re-activation). Queue overflow is only a timpani-n log line. `BUDGET_EXCEED` comes from the BPF fault path.
-- The full list by moment is in [OVERVIEW-008 §3](OVERVIEW-008-event-driven-workload-support.md#role-of-the-timpani-n-daemon-in-the-event-path-p1-as-implemented).
+- TIMPANI-N reports `DMISS` once per workload, TT and CBS together (DDR-008 D-27), when the miss count of one task passes its nonzero `max_dmiss`. With 0, there is only a log line. At most one `MIT_VIOLATION` is reported per window of length `period`, when the window ends. The miss count rises once per Job: by DeadlineMonitor, by a late `done()`, or at close (deactivation or re-activation). Queue overflow is only a TIMPANI-N log line. `BUDGET_EXCEED` comes from the BPF fault path.
+- The full list by moment is in [OVERVIEW-008 §3](OVERVIEW-008-event-driven-workload-support.md#role-of-timpani-n-in-the-event-path).
 
-### 8.3 P1 Changes (Before and After)
+### 8.3 How the FCW Consumer Uses the Event API [Current]
 
-The columns are `develop_1.0` and the open pull request [PR #105].
+Use this table as a pattern when you connect another app. The source is [fcw_consumer.cpp](../../examples/someip/radar_based_fcw/fcw_consumer.cpp).
 
-| Item | Current | [PR #105] | Rationale |
-|:--|:--|:--|:--|
-| Library | `libtimpani_rt` (`timpani_rt.h`, `/timpani_rt` SHM) | `timpani_evt.h` through the static library `timpani_evt_static`. `timpani_rt.h` keeps the three TT functions. `timpani_rt_shm.h` is deleted | [HLD-008 §8.4] (2) |
-| Workload MIT | `timpani_evt_register(..., 18000)` in code | None. MIT is `period` (Chapter 2). The register call is removed | [LLD-008 §7.2] |
-| Arrival point | `timpani_evt_mark_arrival(svc, inst, evt, seq)` | `timpani_evt_post(event_source, t_arr_ns, payload->get_data(), sizeof(RadarTarget), nullptr)` in the vsomeip rx handler. `t_arr_ns` is read in the first statement of the handler | [LLD-008 §7.2] |
-| Queue and locks | `std::queue`, `std::mutex`, `std::condition_variable` | No input queue and no lock. The worker takes Events with `timpani_evt_wait`. A single-producer ring (`spsc_ring.h`) hands each Job result to the log thread `fcw_log`, which prints outside the Job | [HLD-008 §8.4] (2), DDR-008 D-28 |
-| Worker loop | Condition variable wait, processing of one item, binding and sleep | `timpani_evt_wait`, processing, `timpani_evt_done` | [LLD-008 §7.2] |
-| Binding | bind and unbind for each Event | Removed. TIMPANI does the binding by thread name | [LLD-008 §7.2] |
-| Workload period | `period` 20000 | `period` 18000 in [PR #104]. The [PR #105] YAML still has 20000 | [HLD-008 §8.4] (2) |
-| Local determination | `OVER_BUDGET`, `DEADLINE_MISS` strings | Consumer log only. The determinations are the timpani-n faults | [HLD-008 §8.4] (2) |
-| Delay injection | `--wakeup-delay-ms`: sleep before binding | A delay in the rx handler before post. Delay after arrival consumes D | [LLD-008 §7.2] |
-| Termination | Condition variable `notify_all`, worker `join` | Worker detached, left to process exit | [LLD-008 §7.2] |
+| Item | In the FCW consumer | Rationale |
+|:--|:--|:--|
+| Library | `timpani_evt.h` through the static library `timpani_evt_static` | DDR-008 D-25 |
+| Workload MIT | No MIT value in the app. MIT is `period` (Chapter 2) | DDR-008 D-29 |
+| Arrival point | `timpani_evt_post(event_source, t_arr_ns, payload->get_data(), sizeof(RadarTarget), nullptr)` in the vsomeip rx handler. `t_arr_ns` is read in the first statement of the handler | [LLD-008 §7.2] |
+| Queue and locks | No input queue and no lock in the app. The worker takes Events with `timpani_evt_wait` | [HLD-008 §8.4] (2) |
+| Output | A single-producer ring (`spsc_ring.h`, 64 records) hands each Job result to the thread `fcw_log`, which prints outside the Job. A full ring drops the record and counts it | DDR-008 D-28 |
+| Worker loop | `timpani_evt_wait`, processing, `timpani_evt_done` | [LLD-008 §7.2] |
+| Binding | No call in the app. TIMPANI-N binds the worker by thread name | [LLD-008 §7.2] |
+| Local determination | `OVER_BUDGET` and `DEADLINE_MISS` in the consumer output only. The faults come from TIMPANI-N | [HLD-008 §8.4] (2) |
+| Termination | The worker is detached and left to process exit, because no call wakes it without an Event | [LLD-008 §7.2] |
 
-The detailed list of FCW source code changes is in [HLD-008 §8.4] (2). The verification criteria after the changes are in the same section (3).
+### 8.4 Fault Injection [Current]
 
-### 8.4 Current Anomaly-Injection Method [Current]
+The fault options are in the `--help` text of `fcw_consumer`, `mock_radar_producer` and `evttask`. The [run guide](../docs/run-guide-008-event-driven.md) defines the cases (for example EVT-NORMAL, EVT-DMISS, EVT-MIT and EVT-OVERRUN) with their commands and expected log lines, and this guide does not repeat them. Two options need care:
+- `--burst-ms` of the producer changes its wake-up to a local timer. It tests only the MIT path.
+- `--wakeup-delay-ms` of the consumer delays the post after `t_arr` is read. The delay consumes D.
 
-The options below are in the current code (`fcw_consumer.cpp`, `mock_radar_producer.cpp`). The commands and the expected log lines of each case for the Event API version are in the run guide `doc/docs/run-guide-008-event-driven.md` [PR #105]. This guide does not repeat them.
-
-| Run | Consumer (fcw_consumer) | Producer (mock_radar_producer) | Where to check (current) |
-|:--|:--|:--|:--|
-| Normal | Default | Default | No anomaly |
-| MIT violation | Default | `--burst-ms 5` | `FAULT MIT_VIOLATION` line in the consumer log (`libtimpani_rt`) |
-| Wake-up delay | `--wakeup-delay-ms 5` | Default | `FAULT E2E_LATENCY_EXCEEDED` line in the consumer log (`libtimpani_rt`). Limit 3 ms |
-| Budget overrun | `--overrun-ms 10` or `-be [N]` | Default | `Fault threshold exceeded!` line in the timpani-n log. The string `FAULT_BUDGET_EXCEED` is not printed |
-| TT deadline miss | Default | `--tt-overrun-ms 25` | The `DEADLINE_MISS` marker in the producer output line (`mock_radar_producer.cpp` line 213). The `[FaultMonitor] Dmiss ...` line in timpani-n is printed with a hash. timpani-o forwards it only after `max_dmiss` is exceeded |
-| CBS deadline miss | `--overrun-ms 10` | Default | The `DEADLINE_MISS` marker in the consumer output line (`fcw_consumer.cpp` line 126, when the response time exceeds 5 ms). The current example gives no L2 DMISS line in timpani-n. The L2 line `[EvtFaultPoller] L2 dmiss` appears with the Event API version ([PR #105]) |
-
-**Note.** `--burst-ms` changes the producer's wake-up to a local timer. It tests only the MIT path. The brackets in `-be [N]` denote an optional argument. If omitted, N is 30, and that Job uses 3 ms. The budget is 2 ms.
-
-**Expected results of the same experiment in P1 (design arithmetic, not measured)** [HLD-008 §8.4] (3). The timeline below is the case of `-be [N]`. It is the sequence in which one Job that uses 3 ms passes through a budget of 2 ms and a replenishment window of 18 ms. The window is 18 ms only with `period` 18000 ([PR #104]); the YAML in `develop_1.0` gives 20 ms. The timeline assumes that the server is throttled. With the default build that needs another runnable task on the same CPU, or a build with `TIMPANI_SCX_ENQ_LAST` ON (not verified on a target). The times are in ms, with the arrival time `t_arr` set to 0, and assume that the activation equals the arrival because the worker is sleeping.
+**One Job that exceeds its budget (design arithmetic, not measured)** [HLD-008 §8.4] (3). The timeline below is the consumer option `-be [N]`: every Nth Job (default 30) uses 3 ms, with a budget of 2 ms and a replenishment window of 18 ms (`period` 18000). It assumes that the server is throttled when the budget is used up. A CBS task that is alone on its CPU is throttled at most once per wake-up with the default build (issue #84). The times are in ms, with the arrival time `t_arr` set to 0, and assume that the activation equals the arrival because the worker is sleeping.
 
 | Time (ms) | Occurrence |
 |:--|:--|
@@ -623,8 +589,6 @@ The options below are in the current code (`fcw_consumer.cpp`, `mock_radar_produ
 | 19 | Uses the remaining 1 ms and completes. `t_end` = 19 ms |
 
 This expectation has not been confirmed by measurement.
-- `--overrun-ms 10`: Each Job uses 10 ms, so one Job spans several windows (2 ms per window). Each Job is expected to produce DMISS. If arrivals (20 ms) pile up faster than processing and the queue fills, E_FULL occurs. Accepted Events are either processed or recorded as deadline misses.
-- `--burst-ms 6`: MIT_VIOLATION is counted. This mode is not a test of L1 protection.
 
 ## 9. Inputs other than SOME/IP (evttask)
 
@@ -637,19 +601,19 @@ The app has two threads. A poster thread (`evt_poster`) calls `timpani_evt_post`
 | Item | FCW (`cbs_task`) | evttask (`--name`, default `cbs_task`) |
 |:--|:--|:--|
 | Source and input adapter | ObstacleAlert, vsomeip handler | Poster thread calling `timpani_evt_post` |
-| C | 2000 µs | `runtime` in YAML (2000 µs for `cbs_task`). The work per Job is `--work-us` (default 1000 µs; the run guide of [PR #105] uses 500 µs) |
-| D | 5000 µs (daemon-published, `deadline` in YAML) | Same mechanism, from the YAML `deadline` |
+| C | 2000 µs | `runtime` in YAML (2000 µs for `cbs_task`). The work per Job is `--work-us` (default 1000 µs; the normal case of the run guide uses 500 µs) |
+| D | 5000 µs (published by TIMPANI-N, `deadline` in YAML) | Same mechanism, from the YAML `deadline` |
 | D (combination b) | 6000 µs | 6000 µs |
-| T | 18000 µs in [PR #104] (20000 in `develop_1.0`) | `period` in YAML |
+| T | 18000 µs | `period` in YAML |
 | MIT | = `period` | = `period` |
 | Assigned CPU | CPU 0 | Placement from `available_cpus` |
 
 Assignment codes (design, not verified against code): (a) standalone placement, (b) the same CPU 0 with combined parameters (FCW's D 6 ms), (c) the same CPU 0 with the default FCW parameters and a second L2 task. In (b) and (c) the two tasks run on one node, so start evttask with a `--name` other than `cbs_task` and declare that name in the YAML.
 
-Design arithmetic (candidate values; not a measurement, and the sum is not computed by the code). The sum is the deadline condition, which is P2 (DDR-008 D-26; SRS-008 §1.6 FR-O-013, formula 1). P1 admission is the per-CPU utilization bound [Current] plus the parameter checks [PR #104]:
+Design arithmetic (candidate values; not a measurement, and the sum is not computed by the code). The sum is the deadline condition, which is P2 (DDR-008 D-26; SRS-008 §1.6 FR-O-013, formula 1). P1 admission is the per-CPU utilization bound plus the parameter checks [Current]:
 - (a) Different isolated CPUs: FCW gives 2000 + 2000 + 100 = 4100 ≤ 5000. evttask (C 500 µs) gives 500 + 0 + 100 = 600 ≤ 5000. The two checks are independent for each CPU.
 - (b) Same CPU 0, combined parameters: FCW raises D to 6000. 2000 + 2000 + 100 + (500 + 1000) = 5600 ≤ 6000. evttask is also 5600 ≤ 6000. The margin is 400 µs.
-- (c) A second L2 task on the same CPU with the default FCW parameters: 5600 > 5000, so it is rejected by the deadline condition, which is P2 (DDR-008 D-26). REQ-008 §5.1 puts the rejection of this case (AC-008-16 (c)) in the P1 part, and STATUS-008 §3 gives it as not shown. The rejection behavior of TIMPANI-O is a design statement and was not verified.
+- (c) A second L2 task on the same CPU with the default FCW parameters: 5600 > 5000, so it is rejected by the deadline condition, which is P2 (DDR-008 D-26). REQ-008 §5.1 puts the rejection of this case (AC-008-16 (c)) in the P1 part, and STATUS-008 §3 gives it as not shown. The code does not compute this condition, so TIMPANI-O accepts the placement as long as the utilization bound holds [Current].
 
 The test criteria are as follows. (a) The result of another app must not change even if one app runs away. (b) The runaway app shows BUDGET_EXCEED and its own deadline misses, and the other app has no deadline misses. (c) It must be rejected. In REQ-008 §5.1 (AC-008-16) the isolation comparisons (a) and (b) are the P2 part, and (c) is the P1 part.
 
@@ -669,7 +633,7 @@ The test criteria are as follows. (a) The result of another app must not change 
 | Poster death | If the poster dies after it published the Event and before it woke the worker, the Event is monitored for its deadline, and a waiting worker takes it at its next re-check (every 100 ms) or at the next post. One `accepted` count can be missing | [LLD-008 §6.4] (A8) |
 | Trust | Every process that can write to SHM is trusted. Isolation is P2 | [C-09], [F-14] |
 | Numbers | All numbers are candidates. Do not use them as pass criteria before measurement. The quantitative bounds and their measurement are P2 | [REQ-008 §4.6], DDR-008 D-26 |
-| Admission formula | It is a sufficient condition. It is not a proof. Its deadline condition with the blocking terms is [P2], and the code does not compute it. P1 admission is the per-CPU utilization bound [Current] plus the parameter checks [PR #104]. The values of its terms are to be confirmed by measurement | [HLD-008 §3.6], DDR-008 D-26, SRS-008 §1.6 FR-O-013 |
+| Admission formula | It is a sufficient condition. It is not a proof. Its deadline condition with the blocking terms is [P2], and the code does not compute it. P1 admission is the per-CPU utilization bound plus the parameter checks [Current]. The values of its terms are to be confirmed by measurement | [HLD-008 §3.6], DDR-008 D-26, SRS-008 §1.6 FR-O-013 |
 | Existing TT apps | P1 does not change `libttsched` or `/timpani_ttsched`. TT apps need no change. Only an L2 app links `timpani_evt` | `sample-apps/CMakeLists.txt` |
 
 ## 11. Frequently Asked Questions
@@ -718,7 +682,8 @@ After the daemon was killed, the old object is dropped at the next start without
 - High-level design: [HLD-008-event-driven-workload-support.md](HLD-008-event-driven-workload-support.md) (Chapter 8 is the app adoption procedure; the body keeps the proposal names, and the section "P1 as Implemented" has the name mapping and the "Not built" list)
 - Detailed design: [LLD-008-event-driven-workload-support.md](LLD-008-event-driven-workload-support.md) (Chapter 6 API, Chapter 2 proto proposal, Chapter 9 failure modes; the body keeps the proposal names, and the section "P1 as Implemented" has the name mapping and the "Not built" list)
 - Contract amendment agreement: [P1-008-event-job-contract-amendment.md](P1-008-event-job-contract-amendment.md)
-- Overview: [OVERVIEW-008-event-driven-workload-support.md](OVERVIEW-008-event-driven-workload-support.md)
+- Overview and map of the documents: [OVERVIEW-008-event-driven-workload-support.md](OVERVIEW-008-event-driven-workload-support.md)
+- How to run, what you see, how to diagnose: [run-guide-008-event-driven.md](../docs/run-guide-008-event-driven.md)
 - Current example: [examples/someip/README.md](../../examples/someip/README.md)
 - Current example source: [fcw_consumer.cpp](../../examples/someip/radar_based_fcw/fcw_consumer.cpp)
 - Current example source: [mock_radar_producer.cpp](../../examples/someip/radar_based_fcw/mock_radar_producer.cpp)
@@ -733,7 +698,7 @@ After the daemon was killed, the old object is dropped at the next start without
 | H-10 | Definition of the completion time `t_end` and race tolerance. The definition is left as an interpretation, and the monitoring and race tolerance (OI-20) remain open | Section 1.2 Job states, Section 7.2 completion determination |
 | H-11, OI-21 | Interpretation that Jobs closed by TIMPANI (CANCELLED, ABANDONED) are not counted as failures | Section 7.2 table for CANCELLED and ABANDONED |
 | H-14, OI-18 | Measurement of posting cost, $L_{post}$, $L_{del}^{max}$, $\delta_{ovr}$, and the 400 µs margin. By DDR-008 D-26 the bounds and their measurement are P2 (SRS-008 §1.6 FR-L-004, TMG-004, TMG-016). The values stay candidates | Chapter 5 call rules and Chapter 9 admission arithmetic |
-| H-15 | Approval of FCW example configuration changes (period 18 ms, combined D 6 ms) | Chapter 4, step 4 and the table in 8.3 |
+| H-15 | Approval of FCW example configuration changes (period 18 ms, combined D 6 ms). `scripts/mock_pullpiri.yaml` has period 18 ms; the combined D 6 ms is not in a file | Chapter 4, step 4 and Chapter 9 |
 | H-19, OI-23 | C measurement procedure and margin ratio rule | Chapter 4, step 3 |
 | H-20, OI-24 | `t_arr` basis at rebinding (original arrival time or re-post time) | Chapter 4, step 6, and Section 7.1 |
 | OI-19 | Decided in part: the Project Leader approved the public API, the `/timpani_evt` layout with 32 slots, and the minimum protobuf change on 2026-12-07 (DDR-008 D-25, D-29); they are implemented (Chapter 5). Still open (P2, each needs a protobuf approval; SRS-008 Summary, DDR-008 D-29): the dedicated MIT field, the fault time field of the schedinfo FaultInfo, and `flags`, `job_seq` and `job_gen`. The export of the counters is not an item of REQ-008 OI-19: it is the statistics record on the trace channel and is P2 (SRS-008 §1.6 FR-N-026, IF-V-004) | Chapter 4, step 4 and Section 7.3 |
@@ -742,4 +707,4 @@ After the daemon was killed, the old object is dropped at the next start without
 | H-17 | Method to guarantee blocking Jobs in P2 | Chapter 6, blocking rules |
 | L-8, L-14 | Cancellation API for wait and handling of the source activation gap | Chapter 5, Chapter 10 |
 
-This guide describes the implemented P1. It is revised when the numbers are measured, when [PR #104] and [PR #105] are merged, and when the 008 documents of PR #106 are merged or changed.
+This guide describes the implemented P1. It is revised when the numbers are measured, and when the API or the 008 documents change.
