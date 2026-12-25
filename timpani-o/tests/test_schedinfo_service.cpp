@@ -198,7 +198,7 @@ TEST_F(SchedInfoServiceTest, GetSchedInfoMapThreadSafety) {
     for (int i = 0; i < 5; ++i) {
         threads.emplace_back([this, &results, i]() {
             auto sched_tables = service_impl_->GetScheduleTables();
-            results[i] = 1; // Thread completed successfully
+            results[i] = 1;  // Thread completed successfully
         });
     }
 
