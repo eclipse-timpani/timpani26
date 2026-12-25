@@ -34,8 +34,8 @@ from typing import FrozenSet, Mapping, Optional, Tuple
 RUNNER_VERSION = 1
 # The source under test: develop_1.0 at the merge of PR #112. The tools
 # are checked out apart from it (Paths.tools_tree), at their own commit.
-CODE_COMMIT = "a912c6b72e14983538724498ab4e53609b4ac2d1"
-CODE_COMMIT7 = "a912c6b"
+CODE_COMMIT = "b7e6770d390341fabf9bce208e318cf09379d8ca"
+CODE_COMMIT7 = "b7e6770"
 # develop_1.0 before PR #87 (the "dev" tree of series S).
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"
 COMMIT7_LEN = 7
@@ -52,7 +52,9 @@ RT_CGROUP = "rt-isolated"                 # cgroup_setup_x86.txt:30
 RUN_CGROUP = "t26r"                       # D-7
 PARTITION_ISOLATED = "isolated"
 EVT_SHM_FILE = "timpani_evt"              # evt_shm_owner.h DEFAULT_SHM_NAME
-SHM_FILES = ("timpani_rt", "timpani_ttsched", EVT_SHM_FILE)
+TTJOB_SHM_FILE = "timpani_ttjob"           # timpani_ttjob_shm.h (feature 013)
+SHM_FILES = ("timpani_rt", "timpani_ttsched", EVT_SHM_FILE,
+             TTJOB_SHM_FILE)
 TIMPANI_RT_MAGIC = 0x54525400             # timpani_rt_shm.h:24
 SHM_MAGIC_BYTES = 4                       # first field uint32 magic
 POLICY_SCHED_EXT = 7                      # Linux SCHED_EXT

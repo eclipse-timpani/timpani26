@@ -38,7 +38,7 @@ import test_r_precheck as tp  # noqa: E402
 
 CFG = r_config.DEFAULT_CONFIG
 HOME = Path("/home/op")
-PR_COMMIT = "a912c6b72e14983538724498ab4e53609b4ac2d1"
+PR_COMMIT = "b7e6770d390341fabf9bce208e318cf09379d8ca"
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"
 
 
@@ -49,7 +49,7 @@ def test_tree_table_has_the_pinned_and_the_old_develop_commits():
     dev = r_config.SOURCE_TREES["dev"]
 
     assert (pr.commit, pr.commit7, pr.has_enq_last) == (
-        PR_COMMIT, "a912c6b", True)
+        PR_COMMIT, "b7e6770", True)
     assert (dev.commit, dev.commit7, dev.has_enq_last) == (
         DEV_COMMIT, "2487a60", False)
     assert r_config.DEFAULT_TREE == "pr"
@@ -80,7 +80,7 @@ def test_trace_files_go_to_out_trace():
 
 
 def test_run_name_uses_the_short_commit_of_the_tree():
-    assert r_config.run_name("a", "B-share", 7) == "a_a912c6b_B-share_7"
+    assert r_config.run_name("a", "B-share", 7) == "a_b7e6770_B-share_7"
     assert r_config.run_name("a", "B-share", 7, "dev") == \
         "a_2487a60_B-share_7"
 
@@ -272,7 +272,7 @@ def case_lines(base):
     return (base / "shared" / "cases.txt").read_text().splitlines()
 
 
-@pytest.mark.parametrize("tree,commit7", [("pr", "a912c6b"),
+@pytest.mark.parametrize("tree,commit7", [("pr", "b7e6770"),
                                           ("dev", "2487a60")])
 def test_series_s_runs_b_share_20_times_and_forwards_tree_and_series(
         tmp_path, tree, commit7):
@@ -313,12 +313,12 @@ def test_series_s_stops_after_two_errors_in_a_row(tmp_path):
 
 
 def test_series_s_summary_names_do_not_meet():
-    assert r_series.summary_name("b1", "S", "a912c6b") == \
-        "summary_b1_S_a912c6b.txt"
+    assert r_series.summary_name("b1", "S", "b7e6770") == \
+        "summary_b1_S_b7e6770.txt"
     assert r_series.summary_name("b1", "S", "2487a60") == \
         "summary_b1_S_2487a60.txt"
-    assert r_series.summary_name("b1", "B", "a912c6b") == "summary_b1.txt"
-    assert r_series.summary_name("b1", "E", "a912c6b") == "summary_b1_E.txt"
+    assert r_series.summary_name("b1", "B", "b7e6770") == "summary_b1.txt"
+    assert r_series.summary_name("b1", "E", "b7e6770") == "summary_b1_E.txt"
 
 
 def test_series_main_refuses_dev_for_series_b(capsys):
