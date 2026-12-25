@@ -169,9 +169,9 @@ void NodeClient::send_status()
     if (stream_) stream_->Write(event);
 }
 
-void NodeClient::send_fault(const FaultInfo& fault)
+FaultSendResult NodeClient::send_fault(const FaultInfo& fault)
 {
-    if (!connected_) return;
+    if (!connected_) return FaultSendResult::NOT_CONNECTED;
     NodeEvent event;
     event.set_node_id(node_id_);
     FaultInfo* out = event.mutable_fault();
@@ -179,7 +179,9 @@ void NodeClient::send_fault(const FaultInfo& fault)
     // A caller's own values win; the report must still say where and when.
     fill_fault_identity(*out, node_id_, wall_clock_now_ns());
     std::lock_guard<std::mutex> lock(write_mutex_);
-    if (stream_) stream_->Write(event);
+    if (!stream_) return FaultSendResult::NO_STREAM;
+    return stream_->Write(event) ? FaultSendResult::SENT
+                                 : FaultSendResult::WRITE_FAILED;
 }
 
 void NodeClient::send_table_applied(const std::string& table_id, bool success,
