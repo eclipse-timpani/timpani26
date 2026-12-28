@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # LLD-013: Deadline Miss Monitor — 상세 설계 (Low-Level Design)
 
-**날짜:** 2026-12-25
-**버전:** 0.1
-**상태:** Draft — 검토용 설계 제안이다. 문장에 [Current] 표시가 없으면 이 문서의 어떤 내용도 구현되어 있지 않다.
+**날짜:** 2026-12-28
+**버전:** 0.2
+**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). 문장에 [Current] 표시가 없으면 이 문서의 어떤 내용도 구현되어 있지 않다.
 **작성:** Human + AI
 **관련 이슈:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **상위 문서:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-013](SRS-013-deadline-miss-monitor.md), [DDR-013](DDR-013-deadline-miss-monitor.md), [HLD-013](HLD-013-deadline-miss-monitor.md)
@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT
 
 > 이 문서는 TT 마감 소스와 그 주변 부분의 상세를 다룬다. 크기를 포함한 자료 구조, 각 필드를 누가 쓰고 누가 읽는지, 각 기록의 저장과 로드 순서, 의사 코드로 적은 스캔을 다룬다. `libttsched`, Timer Master, `DeadlineMonitor`, `FaultMonitor`, BPF 스케줄러의 변경과 상수, 경합, 테스트 접점도 다룬다. 결정은 DDR-013(D-DM-01~D-DM-14)에 있으며 여기서 다시 논하지 않는다. 요구사항은 SRS-013에 있다.
 >
-> **표시.** **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 지금 이렇게 동작한다. **(proposal)** = 구현 전에 프로젝트 리더의 승인이 필요하다(새 공유 메모리 객체, 라이브러리 내부, Timer Master 릴리스 경로, BPF, TIMPANI-N 클래스에 추가하는 공개 메서드). **(candidate)** = 측정하지 않았고 승인되지 않은 수치다. **(open)** = 결정되지 않았다. REQ-013 §11에 나열되어 있다.
+> **표시.** **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 지금 이렇게 동작한다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정하지 않았고 승인되지 않은 수치다. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08).
 >
 > **스케치.** 코드 블록은 스케치다. 새 타입, 함수, 상수의 이름은 가칭이다. 다만 SRS-013이 쓰는 이름(`add_dmiss`, 카운터 이름, 가칭 `/timpani_ttjob`)은 예외다. 코딩 규칙: 저장소 스타일과 `.github/copilot-instructions.md`.
 
@@ -25,21 +25,21 @@ SPDX-License-Identifier: MIT
 이 문서는 TT 마감 소스의 P1을 다룬다: TT 릴리스 로그, 소유자 표, TT 완료 객체, TT 태스크 하나의 스캔, TT 마감 실패 보고 스레드, 그리고 마감 소스 목록을 가진 모니터 코어다. Event 기록과 그 규칙은 LLD-008의 것이며 바뀌지 않는다(D-DM-01). EVT 마감 소스는 그것들을 호출하기만 한다. 체인 마감 소스는 P2이며(D-DM-12) 여기에 상세가 없다.
 
 - 지금의 코드에 관한 문장에는 [Current] 표시가 붙는다. TIMPANI 코드에 관한 문장에 이 표시가 없으면 그 문장은 제안하는 설계를 서술한다. "Job"은 TT와 Event에만 쓰며, 필드 `tt_gen`은 항상 TT 게시 세대를 담는다.
-- §2.1, §2.3, §3, §5, §6, §8은 (proposal)인 항목을 서술한다. §7의 세 부분도 그렇다: 011 Phase 0 모드에서의 모니터 시작, 추가하는 메서드 `FaultMonitor::add_dmiss`, 바뀌는 `DeadlineMonitor` 생성자다. 항목은 다음과 같다. TT 완료 객체와 `libttsched` 내부의 변경(OI-DM-02). Timer Master 릴리스 경로에 더하는 것, 011 Phase 0 모드의 모니터 스레드, TIMPANI-N 내부에 추가하는 메서드(`FaultMonitor::add_dmiss`, `DeadlineMonitor` 생성자, 로그와 소유자 표를 `TimerMaster`에 넘겨주는 것)(OI-DM-03). 그리고 BPF 프로그램의 제거(OI-DM-05). (candidate)로 표시한 모든 수치는 OI-DM-06을 기다린다.
+- §2.1, §2.3, §3, §5, §6, §8은 (approved)인 항목을 서술한다. §7의 세 부분도 그렇다: 011 Phase 0 모드에서의 모니터 시작, 추가하는 메서드 `FaultMonitor::add_dmiss`, 바뀌는 `DeadlineMonitor` 생성자다. 항목은 다음과 같다. TT 완료 객체와 `libttsched` 내부의 변경(OI-DM-02). Timer Master 릴리스 경로에 더하는 것, 011 Phase 0 모드의 모니터 스레드, TIMPANI-N 내부에 추가하는 메서드(`FaultMonitor::add_dmiss`, `DeadlineMonitor` 생성자, 로그와 소유자 표를 `TimerMaster`에 넘겨주는 것)(OI-DM-03). 그리고 BPF 프로그램의 제거(OI-DM-05). (candidate)로 표시한 모든 수치는 P1에서 그대로 쓰며, 최종값은 OI-DM-06에서 정한다.
 - TT 릴리스 로그, 소유자 표, 모니터 상태는 TIMPANI-N의 전용 메모리이며 ABI가 아니다. TT 완료 객체가 유일한 새 인터페이스다. `libttsched`와 TIMPANI-N은 함께 빌드하고 함께 쓴다(D-DM-07). 필드나 규칙을 "이 문서의 세부 사항"이라고 부른 곳은 상위 문서가 정하지 않은 것이다. 검토에서 알아볼 수 있도록 그렇게 이름 붙였다.
 
 ## 2. 자료 구조
 
 ### 2.1 TT 릴리스 로그 항목과 태스크별 링
 
-Timer Master는 TT 릴리스마다 TT 릴리스 로그에 기록한다(D-DM-05) (proposal). 태스크 인덱스 `idx`(0~31)마다 링이 하나 있다. 모든 필드의 읽기 주체는 모니터뿐이다.
+Timer Master는 TT 릴리스마다 TT 릴리스 로그에 기록한다(D-DM-05) (approved). 태스크 인덱스 `idx`(0~31)마다 링이 하나 있다. 모든 필드의 읽기 주체는 모니터뿐이다.
 
 | 필드 | 타입 | 바이트 | 쓰기 주체 | 의미 |
 |:--|:--|:-:|:--|:--|
 | `seq_word` | uint64 | 8 | Timer Master | 로그 순서 번호 << 1. 항목을 쓰는 동안 최하위 비트가 설정된다. |
 | `counter` | uint32 | 4 | Timer Master | 그 릴리스의 릴리스 카운터. 페이로드다: 스캔은 완료 기록을 찾는 데에만 쓴다. |
 | `tt_gen` | uint32 | 4 | Timer Master | 그 릴리스의 TT 게시 세대. |
-| `t_dl_ns` | uint64 | 8 | Timer Master | `CLOCK_TAI` 기준 절대 마감 `t_dl`: 그 릴리스의 `deadline_ns`. |
+| `t_dl_ns` | uint64 | 8 | Timer Master | `CLOCK_TAI` 기준 절대 마감 `t_dl`: 그 릴리스의 `deadline_ns`. 기준점: 주기 시작 (approved), OI-DM-14; [Current] 슬롯 시작. |
 | 항목 | — | 24 | — | 릴리스 하나. |
 | `ring[REL_LOG_DEPTH]` | 항목 x 16 (candidate) | 384 | Timer Master | 태스크의 최근 릴리스 16개. 위치 = 로그 순서 번호를 `REL_LOG_DEPTH`로 나눈 나머지. `REL_LOG_DEPTH`는 2의 거듭제곱이다(§4.3). |
 | `head_seq` | uint32 | 4 | Timer Master | 가장 최근에 완성된 항목의 로그 순서 번호. |
@@ -64,7 +64,7 @@ Timer Master는 TT 게시마다 게시 단계에서 소유자 표(D-DM-10)를 �
 
 ### 2.3 TT 완료 객체
 
-이 객체(가칭 `/timpani_ttjob`)는 (proposal)이며, 이 절의 모든 오프셋과 크기는 (candidate)다(D-DM-06, OI-DM-02). TIMPANI-N이 객체를 만들고 데몬을 시작할 때마다 초기화한다(§3.6). TIMPANI-N은 이 시작 단계와 정지할 때에만 객체에 쓰며, 운용 중에는 아무것도 쓰지 않는다. 애플리케이션은 객체를 읽기-쓰기로 매핑한다. 운용 중에 슬롯의 쓰기 주체는 `libttsched`뿐이고, 읽기 주체는 모니터뿐이다. 첫 번째 표는 헤더다. 두 번째 표는 슬롯 하나 안의 오프셋이며 k = 0~15다. 슬롯 `idx`는 오프셋 64 + 576 x `idx`에서 시작한다.
+이 객체(가칭 `/timpani_ttjob`)는 (approved)이며, 이 절의 모든 오프셋과 크기는 (candidate)다(D-DM-06, OI-DM-02). TIMPANI-N이 객체를 만들고 데몬을 시작할 때마다 초기화한다(§3.6). TIMPANI-N은 이 시작 단계와 정지할 때에만 객체에 쓰며, 운용 중에는 아무것도 쓰지 않는다. 애플리케이션은 객체를 읽기-쓰기로 매핑한다. 운용 중에 슬롯의 쓰기 주체는 `libttsched`뿐이고, 읽기 주체는 모니터뿐이다. 첫 번째 표는 헤더다. 두 번째 표는 슬롯 하나 안의 오프셋이며 k = 0~15다. 슬롯 `idx`는 오프셋 64 + 576 x `idx`에서 시작한다.
 
 | 오프셋 | 필드 | 타입 | 바이트 | 쓰기 주체 | 의미 |
 |:-:|:--|:--|:-:|:--|:--|
@@ -86,7 +86,7 @@ Timer Master는 TT 게시마다 게시 단계에서 소유자 표(D-DM-10)를 �
 | 80 + 32 x k | `done[k].tt_gen` | uint32 | 4 | 라이브러리 | 그 릴리스의 TT 게시 세대. Job을 취득할 때 저장해 둔 값이다. |
 | 84 + 32 x k | 예약 | — | 12 | — | 완료 기록 하나 = 32 바이트. |
 
-슬롯 = 64 + 16 x 32 = 576 바이트. 객체 = 64 + 32 x 576 = 18,496 바이트 (candidate). 객체는 자체 TT 게시 세대를 갖지 않는다. `t_dl`은 이 객체에서 가져오지 않는다. TT 릴리스 로그에서 온다. 태스크 하나에는 워커 스레드가 하나 있다. 이것은 전제 조건이며 라이브러리는 확인하지 않는다. 라이브러리는 자기 슬롯의 `bind_word`와 헤더의 `instance_id`가 자신의 마지막 바인드 때 값과 여전히 같을 때에만 Job의 종료를 쓴다(종료 쓰기 가드, §3.4). 그래서 슬롯 이전 소유자의 클라이언트와, 데몬 재시작 전에 Job을 취득한 클라이언트는 다른 소유자나 다른 데몬 실행이 쓰는 슬롯에 쓸 수 없다. 다만 가드와 저장 사이의 구간은 예외다(§11). 이 가드가 있으므로 "슬롯 하나에는 쓰기 주체가 하나다"라는 명제는 바인드 워드가 바뀌지 않는 동안 성립한다. 신뢰 경계 (open), OI-DM-11: 객체를 매핑한 모든 애플리케이션이 모든 슬롯에 쓸 수 있으므로, 결함이 있거나 악의적인 애플리케이션의 잘못된 쓰기가 다른 태스크의 마감 실패를 숨기거나 만들어 낼 수 있다.
+슬롯 = 64 + 16 x 32 = 576 바이트. 객체 = 64 + 32 x 576 = 18,496 바이트 (candidate). 객체는 자체 TT 게시 세대를 갖지 않는다. `t_dl`은 이 객체에서 가져오지 않는다. TT 릴리스 로그에서 온다. 태스크 하나에는 워커 스레드가 하나 있다. 이것은 전제 조건이며 라이브러리는 확인하지 않는다. 라이브러리는 자기 슬롯의 `bind_word`와 헤더의 `instance_id`가 자신의 마지막 바인드 때 값과 여전히 같을 때에만 Job의 종료를 쓴다(종료 쓰기 가드, §3.4). 그래서 슬롯 이전 소유자의 클라이언트와, 데몬 재시작 전에 Job을 취득한 클라이언트는 다른 소유자나 다른 데몬 실행이 쓰는 슬롯에 쓸 수 없다. 다만 가드와 저장 사이의 구간은 예외다(§11). 이 가드가 있으므로 "슬롯 하나에는 쓰기 주체가 하나다"라는 명제는 바인드 워드가 바뀌지 않는 동안 성립한다. 신뢰 경계, OI-DM-11: P1은 객체를 매핑한 모든 애플리케이션을 신뢰하며 (approved), 보호는 P2다. 그런 애플리케이션은 모든 슬롯에 쓸 수 있으므로, 결함이 있거나 악의적인 애플리케이션의 잘못된 쓰기가 다른 태스크의 마감 실패를 숨기거나 만들어 낼 수 있다.
 
 ### 2.4 모니터 전용 상태와 카운터
 
@@ -245,7 +245,7 @@ set_cursor(s): st.cursor_seq = s; st.busy_scans = 0  // every move of the cursor
 
 - 스캔은 자기 카운터 변경을 `stat_seq`로 감싼다(§2.4). `expired`를 센 뒤에 도착한 종료는 다시 읽지 않는다. 커서가 그 항목을 지나갔기 때문이다(AC-013-03). 순서대로 나아가는 커서가 올바른 이유는, 워커 스레드 하나가 한 태스크의 Job을 릴리스 순서로 종료하고, `t_dl`이 한 릴리스에서 다음 릴리스로 가며 줄어들지 않기 때문이다(§4.3).
 - 카운터는 새 `owner_epoch`가 올 때에만 다시 시작한다. 은퇴 표식에서는 `owner_epoch`가 바뀌지 않는다: 스캔은 열린 항목을 닫고, 카운터는 다음 TT 게시가 슬롯에 새 값을 주고 카운터를 `prev`로 옮길 때까지 이 `owner_epoch`에 남는다. 따라서 `missed`는 한 `owner_epoch` 아래에서 결코 줄어들지 않으며, `(owner_epoch, missed)` 쌍은 계수가 어느 소유자의 것인지를 보고 스레드에 항상 알려 준다.
-- D-DM-08의 초과 실행 계수에는 따로 규칙이 필요 없다: 시작되지 않는 릴리스는 종료가 없으며 자기 `t_dl`에 `expired`가 된다. 계수 규칙은 (open)이다(OI-DM-04). 2단계에서, 스캔이 읽기 전에 덮어쓰인 릴리스는 `unjudged`이고, 바인드 시점까지의 릴리스는 `unbound`다. 두 카운터 사이의 이 구분은 이 문서의 세부 사항이다. 단계의 순서도 그렇다: NOT_MONITORABLE을 바인드 단계보다 먼저 처리하므로, 바인드되지 않은 감시 불가 태스크의 릴리스는 `unjudged`로 센다.
+- D-DM-08의 초과 실행 계수에는 따로 규칙이 필요 없다: 시작되지 않는 릴리스는 종료가 없으며 자기 `t_dl`에 `expired`가 된다. 계수 규칙은 (approved)이다(OI-DM-04). 2단계에서, 스캔이 읽기 전에 덮어쓰인 릴리스는 `unjudged`이고, 바인드 시점까지의 릴리스는 `unbound`다. 두 카운터 사이의 이 구분은 이 문서의 세부 사항이다. 단계의 순서도 그렇다: NOT_MONITORABLE을 바인드 단계보다 먼저 처리하므로, 바인드되지 않은 감시 불가 태스크의 릴리스는 `unjudged`로 센다.
 
 ### 4.3 전제 조건과 "not monitorable" 경우
 
@@ -259,7 +259,7 @@ set_cursor(s): st.cursor_seq = s; st.busy_scans = 0  // every move of the cursor
 
 ## 5. libttsched 변경
 
-모든 변경은 `sample-apps/src/libttsched.c` 안과, §3.3부터 §3.5까지의 기록 프로토콜을 담는 내부 헤더 하나에 있다. 이 헤더는 설치하지 않는다. 본보기는 `sample-apps/src/timpani_evt_shm_proto.h` [Current]이며, 호스트 테스트가 모든 단계를 구동할 수 있도록 시계를 함수로 넘겨받는다. 이 변경은 (proposal)이다(OI-DM-02).
+모든 변경은 `sample-apps/src/libttsched.c` 안과, §3.3부터 §3.5까지의 기록 프로토콜을 담는 내부 헤더 하나에 있다. 이 헤더는 설치하지 않는다. 본보기는 `sample-apps/src/timpani_evt_shm_proto.h` [Current]이며, 호스트 테스트가 모든 단계를 구동할 수 있도록 시계를 함수로 넘겨받는다. 이 변경은 (approved)이다(OI-DM-02).
 
 ```c
 struct tt_job_state {                 /* replaces g_job (struct timpani_tt_completion); one per thread */
@@ -292,7 +292,7 @@ static void tt_job_end(void)          /* the one helper that replaces the three 
 
 ## 6. Timer Master 변경
 
-변경은 `timpani-n/src/timer_master.cpp`와 `timpani-n/src/phase0_handover.cpp`에 있다. 릴리스 경로에 더하는 것, 그리고 로그와 소유자 표를 `TimerMaster`에 넘겨주는 것은 (proposal)이다(OI-DM-03).
+변경은 `timpani-n/src/timer_master.cpp`와 `timpani-n/src/phase0_handover.cpp`에 있다. 릴리스 경로에 더하는 것, 그리고 로그와 소유자 표를 `TimerMaster`에 넘겨주는 것은 (approved)이다(OI-DM-03).
 
 | 위치 | 지금 [Current] | 추가 |
 |:--|:--|:--|
@@ -303,7 +303,7 @@ static void tt_job_end(void)          /* the one helper that replaces the three 
 | `TimerMaster::remove_workload()` (레거시 모드) | 슬롯 테이블에서 그 워크로드의 슬롯을 제거하고 스레드를 다시 시작한다. TT 게시를 시작하지 않으며 태스크 인덱스 맵을 바꾸지 않는다. | 그 워크로드가 소유한 인덱스마다 은퇴 표식을 저장한다(인덱스마다 저장 한 번, `schedule_mutex_` 아래에서, 릴리스 경로 밖에서). |
 
 - 릴리스 경로에는 `log_release()`의 저장들과 TT 게시 세대 로드 한 번이 더해진다. 락, 시스템 콜, 힙 할당은 더해지지 않는다(SRS-013-NFR-003). 로그는 시작할 때 한 번 할당한다. 한 TT 게시 세대의 소유자 표는 그 TT 게시 세대가 `/timpani_ttsched`에서 안정되기 전에 완성된다. 따라서 새 TT 게시의 릴리스는 더 오래된 소유자 표를 만나는 일이 없다. 이 순서는 이 문서의 세부 사항이다. 게시 단계는 테이블을 적용하는 스레드에서 실행된다. 이 스레드는 자체 스케줄링 정책을 설정하지 않으며 [Current], 결코 상주 실시간 스레드가 아니다.
-- `TimerMaster`가 TT 릴리스 로그와 소유자 표를 받는 방법(생성자 인자, 또는 `start()` 전에 호출하는 추가 공개 메서드 하나)은 (proposal)이다(OI-DM-03). 이 문서는 둘 가운데 하나를 고르지 않는다. `TimerMaster`의 기존 공개 메서드는 하나도 삭제하거나 이름을 바꾸지 않는다. LLD-011은 자기 추가 사항에 대해 같은 승인 규칙을 기록한다. §7에는 같은 항목에 속하는 `add_dmiss`와 `DeadlineMonitor`의 생성자가 있다. 이슈 #60의 레거시 경합은 남는다: 옛 테이블의 스레드가 새 TT 게시 세대 아래에서 릴리스를 게시할 수 있다 [Current]. 그런 릴리스도 다른 릴리스와 똑같이 로그에 기록한다(OI-DM-13). 레거시 테이블 게시 전후의 릴리스를 클라이언트가 취득하지 않는 경우는 §11에 있다.
+- `TimerMaster`가 TT 릴리스 로그와 소유자 표를 받는 방법(생성자 인자, 또는 `start()` 전에 호출하는 추가 공개 메서드 하나)은 (approved)이다(OI-DM-03). 이 문서는 둘 가운데 하나를 고르지 않는다. `TimerMaster`의 기존 공개 메서드는 하나도 삭제하거나 이름을 바꾸지 않는다. LLD-011은 자기 추가 사항에 대해 같은 승인 규칙을 기록한다. §7에는 같은 항목에 속하는 `add_dmiss`와 `DeadlineMonitor`의 생성자가 있다. 이슈 #60의 레거시 경합은 남는다: 옛 테이블의 스레드가 새 TT 게시 세대 아래에서 릴리스를 게시할 수 있다 [Current]. 그런 릴리스도 다른 릴리스와 똑같이 로그에 기록한다(OI-DM-13). 레거시 테이블 게시 전후의 릴리스를 클라이언트가 취득하지 않는 경우는 §11에 있다.
 
 ## 7. DeadlineMonitor, 보고 스레드, FaultMonitor
 
@@ -321,10 +321,10 @@ class DeadlineMonitor {                                                         
     bool start(); void stop();                                                   // the list of sources is fixed at start()
     uint64_t scans() const; uint64_t scan_overrun() const; uint64_t marked_total() const;   // marked_total(): kept; the count of the EVT deadline source
 };
-void add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash, uint32_t n);    // the one added public method of FaultMonitor; (proposal), OI-DM-03
+void add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash, uint32_t n);    // the one added public method of FaultMonitor; (approved), OI-DM-03
 ```
 
-**생성자 변경.** `DeadlineMonitor`의 생성자는 Event 객체를 받으며, 객체가 null이면 `start()`는 false를 반환한다 [Current]. 설계에서는 생성자가 마감 소스 목록을 받으며, Event 객체가 없는 것은 오류가 아니다. `marked_total()` [Current]은 `DeadlineMonitor`의 공개 메서드로 남는다. 이 메서드는 표시된 Event 기록의 수를 반환하며, 그 수는 EVT 마감 소스가 유지한다. 추가되는 공개 메서드 `FaultMonitor::add_dmiss`와 `DeadlineMonitor`의 바뀐 생성자(마감 소스 목록)는 OI-DM-03(새 공개 API에 대한 저장소 규칙)의 (proposal) 항목이다. 같은 항목에 로그와 소유자 표를 `TimerMaster`에 넘겨주는 방식(§6)도 들어 있다. 기존 공개 메서드는 삭제되거나 이름이 바뀌지 않는다. 인터페이스 `DeadlineSource`와 `marked_total()` 뒤에 있는 계수의 위치는 이 문서의 세부 사항이다.
+**생성자 변경.** `DeadlineMonitor`의 생성자는 Event 객체를 받으며, 객체가 null이면 `start()`는 false를 반환한다 [Current]. 설계에서는 생성자가 마감 소스 목록을 받으며, Event 객체가 없는 것은 오류가 아니다. `marked_total()` [Current]은 `DeadlineMonitor`의 공개 메서드로 남는다. 이 메서드는 표시된 Event 기록의 수를 반환하며, 그 수는 EVT 마감 소스가 유지한다. 추가되는 공개 메서드 `FaultMonitor::add_dmiss`와 `DeadlineMonitor`의 바뀐 생성자(마감 소스 목록)는 OI-DM-03(새 공개 API에 대한 저장소 규칙)의 (approved) 항목이다. 같은 항목에 로그와 소유자 표를 `TimerMaster`에 넘겨주는 방식(§6)도 들어 있다. 기존 공개 메서드는 삭제되거나 이름이 바뀌지 않는다. 인터페이스 `DeadlineSource`와 `marked_total()` 뒤에 있는 계수의 위치는 이 문서의 세부 사항이다.
 
 **`main`이 하는 시작과 정지.** `EvtRuntime::start_threads_locked()`가 `DeadlineMonitor`를 만들며, `main`은 011 Phase 0 모드에서 Event 런타임을 시작하지 않는다 [Current]. 설계에서는 두 Timer Master 모드 모두에서 `main`이 모니터를 소유한다(D-DM-03):
 
@@ -348,11 +348,11 @@ tt_miss_reporter():                                  // TT miss reporter: report
 
 TT 마감 실패 보고 스레드는 D-DM-10의 보고 스레드다. 감지 경로에 있지 않은 보고 스레드이며, 자체 스케줄링 정책을 설정하지 않고 모니터 우선순위보다 낮게 실행된다. 자신이 아는 소유자 아래에서만 양의 차이를 더한다. 떠난 소유자의 계수는 노드 로그에 쓰고 더하지 않는다(SRS-013-FR-N-014). 은퇴한 소유자에게도 마찬가지다: 은퇴 표식 뒤에 보고 스레드는 그 슬롯에 대해 아무것도 더하지 않으며, 카운터는 다음 TT 게시가 `prev`로 옮길 때 노드 로그에 도달한다. 보고 스레드는 `prev`를, 그 `owner_epoch`가 자신이 그 슬롯에 대해 마지막으로 로그에 남긴 것과 다를 때 로그에 남긴다. 보고 스레드는 노드 로그에 다음도 쓴다: `unbound` 계수가 올라가는 태스크에 대해 소유자당 한 번 한 줄, 그리고 `released`와 `on_time` 이외의 카운터가 바뀌었을 때 그 태스크의 카운터 줄. 어느 줄이 주기적인지는 여기서 정하지 않으며, 로그 줄은 이 문서의 세부 사항이다. Event 경로는 `EvtFaultPoller`를 구현된 그대로 유지한다.
 
-**`FaultMonitor::add_dmiss(workload_id_hash, task_id_hash, n)`.** 이 메서드는 (proposal)이다(OI-DM-03). `dmiss_mutex_`를 잡은 상태에서 키(워크로드 해시, 태스크 해시)의 태스크별 DMISS 계수에 `n`을 더하고 그 키의 한도를 읽는다. 한도가 0보다 크고 계수가 한도보다 크면 보고 게이트에 묻는다. 뮤텍스를 놓은 뒤, 게이트가 이 호출에 보고를 주었으면 두 해시와 `fault_type = FAULT_DMISS`를 담은 `FaultEvent`로 폴트 콜백을 호출한다. 이것은 `FaultMonitor::ring_buf_callback()`이 `FAULT_DMISS` 이벤트 하나에 적용하는 규칙이다 [Current]: 계수를 `current_limit`과 비교하고, `DmissReportGate`를 통해 워크로드당 보고를 한 번 하고, 콜백은 뮤텍스 밖에서 호출한다. 콜백은 호출한 스레드에서 FaultInfo 메시지를 보낸다 [Current]. 여기서는 그 스레드가 보고 스레드이며, 이는 이 문서의 세부 사항이다. protobuf 메시지는 바뀌지 않는다. `clear_state()`는 테이블을 적용할 때마다 계수, 한도, 게이트를 지운다 [Current]. 보고 스레드는 이 규칙을 바꾸지 않는다(OI-DM-09).
+**`FaultMonitor::add_dmiss(workload_id_hash, task_id_hash, n)`.** 이 메서드는 (approved)이다(OI-DM-03). `dmiss_mutex_`를 잡은 상태에서 키(워크로드 해시, 태스크 해시)의 태스크별 DMISS 계수에 `n`을 더하고 그 키의 한도를 읽는다. 한도가 0보다 크고 계수가 한도보다 크면 보고 게이트에 묻는다. 뮤텍스를 놓은 뒤, 게이트가 이 호출에 보고를 주었으면 두 해시와 `fault_type = FAULT_DMISS`를 담은 `FaultEvent`로 폴트 콜백을 호출한다. 이것은 `FaultMonitor::ring_buf_callback()`이 `FAULT_DMISS` 이벤트 하나에 적용하는 규칙이다 [Current]: 계수를 `current_limit`과 비교하고, `DmissReportGate`를 통해 워크로드당 보고를 한 번 하고, 콜백은 뮤텍스 밖에서 호출한다. 콜백은 호출한 스레드에서 FaultInfo 메시지를 보낸다 [Current]. 여기서는 그 스레드가 보고 스레드이며, 이는 이 문서의 세부 사항이다. protobuf 메시지는 바뀌지 않는다. `clear_state()`는 테이블을 적용할 때마다 계수, 한도, 게이트를 지운다 [Current]. 보고 스레드는 이 규칙을 바꾸지 않는다(OI-DM-09).
 
 ## 8. BPF 변경
 
-- D-DM-07 옵션 B (proposal, OI-DM-05)에서는 완료 기록을 도입하는 바로 그 단계에서 프로그램 `tt_job_complete`(`timpani-n/src/bpf/timpani.bpf.c`의 `SEC("fentry/futex_wake")`)를 제거한다. 이것은 `FAULT_DMISS`를 내보내는 유일한 BPF 코드다 [Current]. `timpani.bpf.c`에 있는 `sample-apps/src/tt_completion.h`의 include와 `timpani-n/CMakeLists.txt`의 BPF 빌드 규칙에 있는 그 항목 [Current]은 헤더와 함께 제거한다. 그러면 BPF는 TT 마감 판정을 하지 않으며, 커널 BTF의 `futex_wake`에 대한 의존성도 프로그램과 함께 없어진다.
+- D-DM-07 옵션 B (approved, OI-DM-05)에서는 완료 기록을 도입하는 바로 그 단계에서 프로그램 `tt_job_complete`(`timpani-n/src/bpf/timpani.bpf.c`의 `SEC("fentry/futex_wake")`)를 제거한다. 이것은 `FAULT_DMISS`를 내보내는 유일한 BPF 코드다 [Current]. `timpani.bpf.c`에 있는 `sample-apps/src/tt_completion.h`의 include와 `timpani-n/CMakeLists.txt`의 BPF 빌드 규칙에 있는 그 항목 [Current]은 헤더와 함께 제거한다. 그러면 BPF는 TT 마감 판정을 하지 않으며, 커널 BTF의 `futex_wake`에 대한 의존성도 프로그램과 함께 없어진다.
 - `FAULT_DMISS`는 `timpani-n/src/bpf/maps.h`에서 값 0을 유지하고 예약된 채로 남는다: 이 값은 다른 폴트 유형에 다시 쓰지 않으며, 어떤 BPF 코드도 이 값을 내보내지 않는다. 사용자 공간은 `add_dmiss`가 폴트 콜백에 넘기는 이벤트의 유형으로 이 값을 계속 쓴다(§7). `struct FaultEvent`의 레이아웃은 바뀌지 않는다(SRS-013-FR-B-002). 링 버퍼 경로는 남는다: `fault_ringbuf`, `FAULT_BUDGET_EXCEED`를 쓰는 `emit_l2_fault()`, 그리고 `FaultMonitor`의 폴 루프와 콜백 [Current]. 콜백의 `FAULT_DMISS` 분기는 코드에 남고 BPF로부터 이벤트를 받지 않는다. 분기가 남는다는 것은 이 문서의 세부 사항이다.
 
 ## 9. 상수
@@ -373,7 +373,7 @@ TT 마감 실패 보고 스레드는 D-DM-10의 보고 스레드다. 감지 경�
 
 | 경로 | 허용 | 허용하지 않음 |
 |:--|:--|:--|
-| 모니터 스캔(스레드 `SCHED_FIFO` 97 (candidate), 비격리 CPU에서 실행; 배치를 어떻게 강제하는지는 (open), OI-DM-10) | 스캔당 시계 읽기 두 번과 그 뒤의 full 메모리 배리어 한 번, 절대 시각 수면, 로그·소유자 표·TT 완료 객체의 원자적 로드, 자기 전용 상태의 갱신. compare-and-swap을 쓰는 008의 Event 스캔. | 힙 할당, 락, 블로킹 I/O, gRPC, 로그 출력, TT 마감 소스 안의 재시도 루프, 마감 소스 안의 시스템 콜. |
+| 모니터 스캔(스레드 `SCHED_FIFO` 97 (candidate), 비격리 CPU에서 실행; 배치는 서비스 유닛이 강제한다 (approved), OI-DM-10) | 스캔당 시계 읽기 두 번과 그 뒤의 full 메모리 배리어 한 번, 절대 시각 수면, 로그·소유자 표·TT 완료 객체의 원자적 로드, 자기 전용 상태의 갱신. compare-and-swap을 쓰는 008의 Event 스캔. | 힙 할당, 락, 블로킹 I/O, gRPC, 로그 출력, TT 마감 소스 안의 재시도 루프, 마감 소스 안의 시스템 콜. |
 | Timer Master 릴리스 경로(`wake_task()`, `Phase0RtPort::fire()`) | 게시 호출 옆에서 하는 `log_release()`의 저장들과 TT 게시 세대의 로드 한 번. | 새 락, 시스템 콜, 힙 할당, 소유자 표 쓰기. |
 | 라이브러리 종료 쓰기(애플리케이션 스레드, 다음 `ttsched_wait_*()` 호출에서) | 종료 쓰기 가드의 로드 두 번, `write_end()`의 저장들, full 메모리 배리어 한 번, vDSO를 통한 시계 읽기 한 번. | 블로킹 시스템 콜, 락, 루프. 마커 시스템 콜은 D-DM-07 옵션 B에서 제거된다. |
 | TT 마감 실패 보고 스레드(감지 경로에 있지 않다. 자체 스케줄링 정책을 설정하지 않으며 모니터 우선순위보다 낮게 실행된다) | `FaultMonitor`의 뮤텍스, 폴트 콜백을 통한 gRPC, 로그 출력, 횟수가 제한된 읽기 재시도. | 로그, 소유자 표, TT 완료 객체에 쓰는 것. 모니터가 의존하는 대기. |
@@ -395,11 +395,11 @@ TT 마감 실패 보고 스레드의 "허용하지 않음" 칸은 이 문서의 
 | 소유자 변경 뒤에 이전 소유자의 Job이 종료한다 | 이전 클라이언트: 슬롯이 다른 소유자를 받기 전에 자기 Job을 취득했다. `tt_job_end()`는 그 클라이언트의 다음 wait 호출에서, 그 뒤 어느 시각에든 실행된다. 새 소유자: 그 클라이언트가 슬롯에 자기 바인드 워드를 저장했다. | 이전 클라이언트에게는 종료 쓰기 가드가 실패한다: 슬롯의 `bind_word`가 자신이 마지막으로 저장한 워드가 아니므로 아무것도 쓰지 않는다(§3.4). 새 소유자의 클라이언트가 아직 바인드하지 않은 동안에는 가드가 통과할 수 있다. 그때 기록은 이전 소유자의 TT 게시 세대를 싣고, §3.5의 읽기 규칙은 새 소유자의 Job에 대해 이를 "종료 없음"으로 읽는다. 바인드 워드가 바뀌지 않는 동안 슬롯 하나에는 쓰기 주체가 하나다(§2.3). 남는 구간: 가드는 저장 전의 검사이며, 저장과 하나의 원자적 단계가 아니다. 가드를 통과한 뒤 새 소유자의 클라이언트가 바인드할 때까지 저장이 지연된 이전 클라이언트는 그래도 네 단계를 쓴다. 그 쓰기가 아직 어떤 스캔도 읽지 않은 새 소유자의 완료 기록을 대체하면, 그 Job은 "종료 없음"으로 읽히고(더 오래된 TT 게시 세대) 자기 `t_dl`에서 `expired`로 센다. 이전 클라이언트의 워드가 더 새로운 카운터의 BUSY인 동안에는 커서에 있는 Job이 "덮어쓰임"으로 읽힌다. 영향을 받는 새 소유자의 Job은 많아야 하나다. | 없음; 남는 구간에서는 새 소유자의 Job 하나에 대해 `expired` 또는 `unjudged` |
 | 이전 소유자의 클라이언트가 바인드 워드를 늦게 저장한다 | 이전 클라이언트: 스냅샷과 바인드 저장 사이에서 선점되었고, 그 사이에 소유자가 바뀌었다. 그 뒤 새 소유자의 슬롯에 자기 바인드 워드를 저장한다. 새 소유자: 그 클라이언트가 다음 바인드 때 슬롯의 워드가 자기 것이 아님을 발견하고 자기 바인드 워드를 다시 저장한다(§3.3). | 두 저장 사이에 있는 새 소유자의 종료는 가드에 실패하여 쓰이지 않는다. 그 Job 하나는 종료가 없다: 자기 `t_dl`에서 `expired`로 세거나, 스캔이 아직 새 소유자를 바인드하지 않았으면 `unbound`로 센다. 이후의 모든 Job은 평소대로 판정된다. | 새 소유자의 Job 하나에 대해 `expired` 또는 `unbound` |
 | 유지되는 태스크가 새 TT 게시를 사이에 두고 멈춰 있다 | 모니터: `owner_epoch`가 바뀌지 않는다. 태스크는 바인드된 채로 남고 커서는 이어진다. | 열린 Job은 자기 `t_dl`에서 한 번 만료된다. 이후의 모든 릴리스는 자기 `t_dl`에서 만료된다. `FaultMonitor`의 계수는 테이블 적용으로 지워진다 [Current] (OI-DM-09). | `expired` |
-| 테이블 게시 전후의 릴리스를 클라이언트가 취득하지 않는다 | 라이브러리 [Current]: 레거시 TT 게시는, 클라이언트가 그 때문에 깨워졌지만 아직 읽지 않은 릴리스를 낡은(stale) 것으로 만든다. 또는 두 모드 모두에서, 객체가 유효하지 않은 동안 wait 호출이 -1을 반환하고 클라이언트가 객체를 다시 매핑하는데, 그 사이에 릴리스가 게시된다. 그 릴리스는 결코 시작되지 않는다. 모니터: 유지되고 바인드된 태스크의 로그 항목이 있고 종료가 없다. | 그 항목은 자기 `t_dl`에서 만료된다: 애플리케이션이 일으키지 않았는데도 세는 마감 실패다. 이 설계는 이에 대한 규칙을 추가하지 않는다. (open), OI-DM-13. 라이브러리 동작은 코드에서 읽은 것이며 실행해 보지는 않았다. | `expired` |
+| 테이블 게시 전후의 릴리스를 클라이언트가 취득하지 않는다 | 라이브러리 [Current]: 레거시 TT 게시는, 클라이언트가 그 때문에 깨워졌지만 아직 읽지 않은 릴리스를 낡은(stale) 것으로 만든다. 또는 두 모드 모두에서, 객체가 유효하지 않은 동안 wait 호출이 -1을 반환하고 클라이언트가 객체를 다시 매핑하는데, 그 사이에 릴리스가 게시된다. 그 릴리스는 결코 시작되지 않는다. 모니터: 유지되고 바인드된 태스크의 로그 항목이 있고 종료가 없다. | 그 항목은 자기 `t_dl`에서 만료된다: 애플리케이션이 일으키지 않았는데도 세는 마감 실패다. 이 설계는 이에 대한 규칙을 추가하지 않는다. 이슈 #60과 함께 해결한다(OI-DM-13). 라이브러리 동작은 코드에서 읽은 것이며 실행해 보지는 않았다. | `expired` |
 | 클라이언트가 매핑을 유지한 채 데몬이 재시작한다 | 클라이언트: `/timpani_ttsched`의 `magic`이 0이고, 그 뒤 다음 바인드 때 새 `instance_id`를 본다. 새 데몬: TT 완료 객체는 모든 슬롯이 0으로 채워진 채 초기화되어 있고, 모니터 상태는 비어 있으며, 모든 태스크가 바인드되지 않은 상태다. | 클라이언트가 다시 바인드하고, 판정은 새 바인드 시점 뒤에 시작한다. 데몬이 내려가 있는 동안 열려 있던 Job은 판정하지 않는다(OI-DM-12). 009 wait 함수로만 대기하는 태스크는 애플리케이션이 `ttsched_init()`을 호출한 뒤에야 다시 바인드한다(§3.6). | 바인드할 때까지 `unbound` |
 | 데몬 재시작 전에 취득한 Job의 종료 쓰기 | 클라이언트: `tt_job_end()`는 새 데몬이 객체를 초기화한 뒤, 클라이언트의 다음 wait 호출에서 실행된다. 헤더의 `instance_id`는 바인드 때의 값이 아니고, 자기 슬롯의 `bind_word`는 자신이 마지막으로 저장한 워드가 아니다. | 종료 쓰기 가드가 실패하고 클라이언트는 아무것도 쓰지 않는다(§3.4). 남는 한계, OI-DM-12: 데몬이 슬롯을 초기화하기 전에 가드를 통과하고 초기화한 뒤에 저장하는 종료 쓰기다. 그 저장은 초기화된 객체에 들어갈 수 있다. 정상 재시작 뒤에는 TT 게시 세대 값이 반복되므로 [Current], 그 기록이 새 실행의 어떤 Job의 TT 게시 세대와 카운터를 실을 수 있다. 그 릴리스가 새 바인드 시점 뒤에 오면, 스캔은 종료하지 않은 Job에 대해 유효한 종료를 읽을 수 있다. | 없음; 남는 구간에서는 종료하지 않은 Job 하나에 대해 `on_time` |
 | 카운터 순환(wrap) | 양쪽 모두 `(int32_t)(a - b)`로 비교한다. 두 깊이가 모두 2의 거듭제곱이므로 `c % ring_depth`와 로그 위치는 일관되게 유지된다(§4.3). | 영향 없음. | 없음 |
-| 보고 스레드의 두 읽기 사이에 테이블이 적용된다 | 보고 스레드: `clear_state()` [Current] 전에 세었고 그 뒤에 더해지는 차이. | 그 마감 실패는 `FaultMonitor`의 새 계수에 들어간다. (open), OI-DM-09. | `late`, `expired` |
+| 보고 스레드의 두 읽기 사이에 테이블이 적용된다 | 보고 스레드: `clear_state()` [Current] 전에 세었고 그 뒤에 더해지는 차이. | 그 마감 실패는 `FaultMonitor`의 새 계수에 들어간다. P1에서는 받아들인다(OI-DM-09). | `late`, `expired` |
 
 - **재시작 뒤의 객체.** TIMPANI-N은 데몬이 시작할 때마다 TT 완료 객체를 초기화한다(§3.6): 모든 바인드 워드와 완료 기록을 0으로 채우고, `instance_id`는 새 값이다. 그래서 이전 데몬 실행의 워드는 객체에 하나도 남지 않는다. 정상 정지가 `/timpani_ttsched`를 제거하고 새 객체가 낮은 TT 게시 세대에서 다시 시작하는데도 그렇다 [Current]. 재시작 전에 Job을 취득한 클라이언트는 아무것도 쓰지 않는다. 종료 쓰기 가드가 다른 `instance_id`를 발견하기 때문이다(§3.4). 남는 한계는 데몬이 슬롯을 초기화하기 전에 가드를 통과하고 초기화한 뒤에 저장하는 종료 쓰기다(위의 행, OI-DM-12).
 - **TT 게시를 사이에 두고 덮어쓰인 기록.** 레거시 모드에서 TT 게시는 릴리스 없이 모든 카운터에 1을 더하므로 [Current], 카운터 `c + 16`에는 16번보다 적은 릴리스 뒤에 도달할 수 있다. 그래서 §3.5의 읽기 규칙은 Job 순서를 쓴다: `done[c % 16]`에 있는 더 새로운 TT 게시 세대의 기록은 "덮어쓰임"을 뜻하고, 스캔은 AC-013-09가 요구하는 대로 `unjudged`로 센다. 이 규칙의 한계는 링의 깊이다(§3.5).
@@ -441,7 +441,7 @@ SRS-013의 모든 요구사항은 적어도 한 행에 나온다. 수용 기준�
 
 ## 14. 미결 항목
 
-미결 항목은 REQ-013 §11의 OI-DM-01~OI-DM-14다. 이 문서는 미결 항목을 정의하지 않는다. 이 문서의 일부를 결정하는 항목을 여기에 나열한다.
+항목 OI-DM-01~OI-DM-14와 그 결정은 REQ-013 §11에 있다. 이 문서는 항목을 정의하지 않는다. 이 문서의 일부를 결정하는 항목을 여기에 나열한다.
 
 - OI-DM-02: §2.3, §3.3~§3.6, §5. OI-DM-03: §2.1, §3.2, §6(로그와 소유자 표를 `TimerMaster`에 넘겨주는 방식 포함); §7에서는 011 Phase 0 모드의 모니터 스레드, `FaultMonitor::add_dmiss`, `DeadlineMonitor`의 생성자. OI-DM-04: §4.2의 초과 실행 계수. OI-DM-05: §8과 §5의 마커 행.
 - OI-DM-06: §9의 모든 (candidate) 수치. `REL_LOG_DEPTH`와 `ring_depth`도 여기에 든다. OI-DM-09: §7의 계수 지우기. OI-DM-10: §10의 배치. OI-DM-11: §2.3의 신뢰 경계.
@@ -452,3 +452,4 @@ SRS-013의 모든 요구사항은 적어도 한 행에 나온다. 수용 기준�
 | 버전 | 날짜 | 변경 내용 |
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | 검토용 첫 초안 (이슈 #59). |
+| 0.2 | 2026-12-28 | OI-DM-01~OI-DM-14에 대한 프로젝트 리더 결정을 기록했다(REQ-013 §11). |

@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # REQ-013: Deadline Miss Monitor — Requirements Definition
 
-**Date:** 2026-12-25
-**Version:** 0.1
-**Status:** Draft — design proposal for review. Nothing in this document is implemented unless a sentence carries the marker [Current].
+**Date:** 2026-12-28
+**Version:** 0.2
+**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). Nothing in this document is implemented unless a sentence carries the marker [Current].
 **Author:** Human + AI
 **Related issue:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **Related documents:** [SRS-000](SRS-000-timpani-system.md), [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md), [STATUS-008](STATUS-008-event-driven-workload-support.md), [REQ-009](REQ-009-data-driven-workload.md), [SRS-009](SRS-009-data-driven-workload.md), [DDR-009](DDR-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [REQ-011](REQ-011-runtime-table-update.md), [DDR-011](DDR-011-runtime-table-update.md), [HLD-011](HLD-011-runtime-table-update.md), [LLD-011](LLD-011-runtime-table-update.md), [DDR-012](DDR-012-fault-management.md), [DDR-005](DDR-005-sched-ext-bpf-scheduler.md), [DDR-006](DDR-006-communication-architecture.md), [DDR-007](DDR-007-tt-cbs-integrated-scheduling.md)
@@ -35,8 +35,9 @@ This is the P1 / P2 meaning of REQ-008 §0.1 and DDR-008 D-26. A phase is scope,
 |:--|:--|
 | **[Current]** | The code of `develop_1.0` at `a912c6b` does this today. |
 | **(proposal)** | Needs Project Leader approval before implementation (new shared memory object, library internals, Timer Master release path, BPF, an added public method of a TIMPANI-N class). |
+| **(approved)** | Approved by the Project Leader (§11). The marker states a decision, not that the code has it. |
 | **(candidate)** | A number that is not measured and not approved. |
-| **(open)** | Undecided; listed in §11. |
+| **(open)** | Left to P2 with the 009 owner (OI-DM-08). |
 
 A sentence about TIMPANI code that does not carry the marker [Current] describes the proposed design, not the code.
 
@@ -67,7 +68,7 @@ TIMPANI detects a deadline miss only in part [Current] (§3.1). This document de
 |:--|:--|
 | Cause of a miss, reaction and recovery | The monitor only detects and counts. Cause and reaction are P2 context of DDR-008 D-23 and DDR-012 §4.4. |
 | Policy for an unfinished TT Job (stop, skip, continue) | It stays with DDR-007 §4.3.1 (P2). This document fixes only a counting rule (REQ-013-TT-003). |
-| Redefinition of the TT deadline | Timer Master publishes `deadline_ns` for each release [Current]. This design takes that value as `t_dl` and does not redefine it; its reference point is (open), OI-DM-14. |
+| Redefinition of the TT deadline | Timer Master publishes `deadline_ns` for each release [Current]. This design takes that value as `t_dl`. Its reference point is the period start (approved), OI-DM-14; the change of the value is a separate step in TIMPANI-O and not part of this set. |
 | A missing release of an L1 Pipeline Task | It is the `DATA_TIMEOUT` and backlog topic of 009 Phase 2, not a deadline miss of this design. |
 | CBS budget enforcement, BUDGET_EXCEED, MIT violation | They belong to 008 and are unchanged. |
 | A protobuf change, a change of the 011 object, of a public function or of a 009 object | Excluded in P1 by the constraints of §6. |
@@ -108,7 +109,7 @@ The monitor core calls each deadline source in every scan. Each deadline source 
 
 | Deadline source | Job | Anchor time | Clock of `t_dl` | Records | Phase |
 |:--|:--|:--|:--|:--|:--|
-| TT | one TT release | the reference time from which Timer Master computes `t_dl` ([Current]: planned slot start) | `CLOCK_TAI` | new: TT release log + TT completion object | P1 (proposal) |
+| TT | one TT release | the start of the period of the release (approved), OI-DM-14 ([Current]: planned slot start) | `CLOCK_TAI` | new: TT release log + TT completion object | P1 (approved) |
 | EVT | one accepted Event (008) | arrival `t_arr` | `CLOCK_MONOTONIC` | `/timpani_evt` [Current] | P1, as built |
 | Chain | one chain instance (009) | (open) | `CLOCK_TAI` when the chain crosses nodes | not defined by 009 yet | P2, contract only |
 
@@ -137,7 +138,7 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 
 - DDR-008 D-20 decides expiry detection for L2 Events (monitor thread, periodic scan, one compare-and-swap per Job). Every document keeps TT on end-time judgment in BPF. No document describes the as-built TT path of PR #58.
 - DDR-008 D-25 gives L2 its own library and its own object; `libttsched` and `/timpani_ttsched` "stay as they are and serve TT (L1) only". DDR-008 D-26 sets P1 to detect, count and report; the miss record queue, flags, Job record and measured bounds are P2. DDR-008 D-27 and DDR-012 §4.3 give the DMISS report unit.
-- DDR-011 D-P0-05 preserves the 011 object layout and the indices and job counters of retained tasks; its tests use TIMPANI-N and `libttsched` built together. REQ-011 F-052 (011 Phase 2) says that an update shall not reset the fault-monitoring state of unaffected workloads; the treatment is an open Project Leader decision (DDR-011 §10).
+- DDR-011 D-P0-05 preserves the 011 object layout and the indices and job counters of retained tasks; its tests use TIMPANI-N and `libttsched` built together. REQ-011 F-052 (011 Phase 2) says that an update shall not reset the fault-monitoring state of unaffected workloads; DDR-011 §10 leaves the treatment to the Project Leader; the decision for P1 is in OI-DM-09.
 - The 009 documents leave the common TT/EVT/DAG deadline policy and the chain anchor time to issue #59 (REQ-009 OI-DD-03, SRS-009, LLD-009 §4.4). 009 defines the end-to-end deadline only as an offline check in TIMPANI-O (REQ-009 REQ-DD-010, 009 Phase 1). DDR-009 D-DD-P0-01 (approval pending) keeps the 011 object unchanged.
 - A decision recorded on issue #59 (2026-11-20): absolute times exchanged across components or nodes use `CLOCK_TAI`; applications are not required to read `CLOCK_TAI`; a cached node-wide monotonic-to-TAI offset is the conversion mechanism.
 
@@ -171,7 +172,7 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 | **REQ-013-DET-001** | The monitor SHALL detect expiry without waiting for the end of the Job. This holds for a Job that is queued, running or blocked, and for a Job that never ends. | P1 | D-DM-02, D-DM-03 |
 | **REQ-013-DET-002** | The monitor SHALL detect expiry within one scan period plus the wake delay of the monitor thread after `t_dl`. The bound is 2 ms (candidate). | P1* | D-DM-03; OI-DM-06 |
 | **REQ-013-DET-003** | A late end SHALL be judged with the end time stamp `t_end`, not with the granularity of the scan. | P1 | D-DM-06 |
-| **REQ-013-DET-004** | The monitor SHALL run in every mode and node configuration of TIMPANI-N: in the legacy mode, in the 011 Phase 0 mode, on a node without TT and on a node without the Event object. The monitor thread in the 011 Phase 0 mode is a (proposal), OI-DM-03. | P1 | D-DM-03 |
+| **REQ-013-DET-004** | The monitor SHALL run in every mode and node configuration of TIMPANI-N: in the legacy mode, in the 011 Phase 0 mode, on a node without TT and on a node without the Event object. The monitor thread in the 011 Phase 0 mode is (approved), OI-DM-03. | P1 | D-DM-03 |
 | **REQ-013-DET-005** | A Job that the monitor cannot judge SHALL be closed without verdict and counted. It SHALL NOT be reported as DMISS. | P1 | D-DM-13 |
 | **REQ-013-DET-006** | A wake strategy other than the periodic scan (a timer at the earliest deadline) SHALL be introduced only after the target PoC of REQ-008 OI-22 and a design review. P1 uses the periodic scan. | P2 | D-DM-03; DDR-008 D-20 |
 
@@ -181,11 +182,11 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 |:--|:--|:--|:--|
 | **REQ-013-TT-001** | Each TT release SHALL be one Job. | P1 | D-DM-04 |
 | **REQ-013-TT-002** | A TT Job that never ends SHALL be MISSED at `t_dl`. | P1 | D-DM-02, D-DM-06 |
-| **REQ-013-TT-003** | A TT release that never starts because the previous Job of the task overruns SHALL be MISSED at its own `t_dl`. The count rule for an overrun is (open), OI-DM-04. | P1 | D-DM-08 |
-| **REQ-013-TT-004** | `libttsched` SHALL report the end of a TT Job at job end. No public function of `libttsched` SHALL be added or changed for this; the change inside the library is a (proposal), OI-DM-02. | P1 (proposal) | D-DM-06 |
+| **REQ-013-TT-003** | A TT release that never starts because the previous Job of the task overruns SHALL be MISSED at its own `t_dl`. The count rule for an overrun is (approved), OI-DM-04. | P1 | D-DM-08 |
+| **REQ-013-TT-004** | `libttsched` SHALL report the end of a TT Job at job end. No public function of `libttsched` SHALL be added or changed for this; the change inside the library is (approved), OI-DM-02. | P1 (approved) | D-DM-06 |
 | **REQ-013-TT-005** | The layout, the size, the version and the read-only mapping of `/timpani_ttsched` SHALL stay unchanged. | P1 | D-DM-06; DDR-011 D-P0-05; DDR-009 D-DD-P0-01 |
 | **REQ-013-TT-006** | Each TT Job SHALL have at most one judge. A TT Job without a judge SHALL be counted. | P1 | D-DM-07 |
-| **REQ-013-TT-007** | The `fentry/futex_wake` program and the marker system call SHALL be removed in the same step in which the completion record is introduced. The choice between this and keeping them for P1 is (open), OI-DM-05. | P1 (proposal) | D-DM-07 option B |
+| **REQ-013-TT-007** | The `fentry/futex_wake` program and the marker system call SHALL be removed in the same step in which the completion record is introduced. The Project Leader chose this and not keeping them for P1, OI-DM-05. | P1 (approved) | D-DM-07 option B |
 | **REQ-013-TT-008** | TIMPANI-N SHALL detect a TT task that has no bound client. | P2 | D-DM-07; OI-DM-12 |
 
 ### 4.4 Event Jobs (EVT)
@@ -230,15 +231,15 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 |:--|:--|:--|:--|
 | **REQ-013-RTU-001** | When a table update keeps a task, the open Jobs of that task SHALL be judged as usual, exactly once. | P1 | D-DM-11 |
 | **REQ-013-RTU-002** | When a table update removes a task or gives its slot to another task, the open Jobs of that task SHALL be closed without verdict and counted. | P1 | D-DM-11 |
-| **REQ-013-RTU-003** | The report count of a retained workload across a table update SHALL follow the Project Leader decision on REQ-011 F-052. Until that decision this item is (open), OI-DM-09. | (open) | D-DM-11; REQ-011 F-052 |
+| **REQ-013-RTU-003** | The report count of a retained workload across a table update SHALL follow REQ-011 F-052 (011 Phase 2). In P1 the count is cleared on every table apply, as today [Current] (approved), OI-DM-09. | P2 | D-DM-11; REQ-011 F-052 |
 
 ### 4.9 Non-Functional Requirements (NFR)
 
 | ID | Requirement | Phase | Basis |
 |:--|:--|:--|:--|
 | **REQ-013-NFR-001** | The scan path of the monitor SHALL NOT contain heap allocation, a lock, blocking I/O, gRPC or log output. | P1 | D-DM-14; DDR-006 §4 |
-| **REQ-013-NFR-002** | The monitor thread SHALL be `SCHED_FIFO` with a priority below Timer Master and Replenisher, and SHALL run on a non-isolated CPU. How the placement is enforced is (open), OI-DM-10. | P1 | D-DM-14 |
-| **REQ-013-NFR-003** | The release path of Timer Master SHALL gain wait-free stores only. The addition is a (proposal), OI-DM-03. | P1 (proposal) | D-DM-05, D-DM-14 |
+| **REQ-013-NFR-002** | The monitor thread SHALL be `SCHED_FIFO` with a priority below Timer Master and Replenisher, and SHALL run on a non-isolated CPU. The service unit enforces the placement (approved), OI-DM-10. | P1 | D-DM-14 |
+| **REQ-013-NFR-003** | The release path of Timer Master SHALL gain wait-free stores only. The addition is (approved), OI-DM-03. | P1 (approved) | D-DM-05, D-DM-14 |
 | **REQ-013-NFR-004** | The end write of the library SHALL NOT make a blocking system call. | P1 | D-DM-06, D-DM-14 |
 | **REQ-013-NFR-005** | The monitor SHALL cover 32 TT tasks, and the cost of one scan SHALL be bounded. | P1* | D-DM-05, D-DM-14; `TIMPANI_MAX_TASKS` = 32 [Current]; OI-DM-06 |
 
@@ -261,7 +262,7 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 | **AC-013-02** | An end after `t_dl` gives exactly one miss. | REQ-013-MOD-003, REQ-013-DET-003, REQ-013-TT-004 | P1 | host test, target |
 | **AC-013-03** | An end that arrives after the expiry verdict is not counted again. | REQ-013-MOD-004 | P1 | host test |
 | **AC-013-04** | Jobs that end on time give zero misses, including ends close to `t_dl`. | REQ-013-MOD-003, REQ-013-MOD-004, REQ-013-DET-003 | P1 | host test, target |
-| **AC-013-05** | An overrun of an ordinary TT task that ends after n later releases gives n misses for the releases that never started, plus one if the overrunning Job ended after its `t_dl`. The count rule is (open), OI-DM-04. | REQ-013-TT-003 | P1 | host test, target |
+| **AC-013-05** | An overrun of an ordinary TT task that ends after n later releases gives n misses for the releases that never started, plus one if the overrunning Job ended after its `t_dl`. The count rule is (approved), OI-DM-04. | REQ-013-TT-003 | P1 | host test, target |
 | **AC-013-06** | A killed TT process gives one miss per release after the kill. | REQ-013-TT-002, REQ-013-DET-001 | P1 | target |
 | **AC-013-07** | A table update that keeps a task: a miss of a Job that is open across the update is counted exactly once. A table update that removes a task: its open Jobs appear in `closed_by_update` and give no DMISS. Both hold in both Timer Master modes. Limit in the legacy mode (OI-DM-13): a release around a table publication may not be taken and is then counted as `expired` for a retained task. | REQ-013-RTU-001, REQ-013-RTU-002, REQ-013-DET-005 | P1 | host test, target |
 | **AC-013-08** | A TT task with no bound client is not judged; its releases appear in `unbound`; no miss is reported for it. | REQ-013-TT-006, REQ-013-OBS-001 | P1 | host test, target |
@@ -289,10 +290,10 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 |:--|:--|
 | P1 makes no protobuf change. Miss detail in the report waits for an approved protobuf change (REQ-013-RPT-004). | D-DM-10; REQ-008 C-03 |
 | The 011 object `/timpani_ttsched` is unchanged: layout, size, version and the read-only mapping by applications. | REQ-013-TT-005; DDR-011 D-P0-05; DDR-009 D-DD-P0-01 |
-| No public function of `libttsched` is added, changed or removed. No existing public method of `TimerMaster`, `BpfLoader`, `TaskRegistry`, `FaultMonitor` or `GlobalScheduler` is deleted or renamed. The added public method `FaultMonitor::add_dmiss`, the changed constructor of `DeadlineMonitor` (list of deadline sources), and the way `TimerMaster` gets the TT release log and the owner table (a constructor argument or one added public method) are (proposal) items under OI-DM-03. | D-DM-06, D-DM-10; REQ-011 CON-07 |
+| No public function of `libttsched` is added, changed or removed. No existing public method of `TimerMaster`, `BpfLoader`, `TaskRegistry`, `FaultMonitor` or `GlobalScheduler` is deleted or renamed. The added public method `FaultMonitor::add_dmiss`, the changed constructor of `DeadlineMonitor` (list of deadline sources), and the way `TimerMaster` gets the TT release log and the owner table (a constructor argument or one added public method) are (approved) items under OI-DM-03. | D-DM-06, D-DM-10; REQ-011 CON-07 |
 | The 009 objects are unchanged: no field is added to `/timpani_data`, and no public 009 function changes. | REQ-013-CHN-004; D-DM-12 part (d) |
 | The Event record of 008 (`/timpani_evt`) keeps its rule and its layout. | REQ-013-EVT-001; DDR-008 D-25 |
-| An item marked (proposal) is not implemented before the Project Leader approves it. This covers the new shared memory object, the change inside `libttsched`, the addition to the Timer Master release path, the monitor thread in the 011 Phase 0 mode, the added methods inside TIMPANI-N, and the removal of the BPF program (OI-DM-02, OI-DM-03, OI-DM-05). A protobuf change and a BPF change need explicit approval in either phase (DDR-008 D-26). | §0.2; DDR-008 D-26 |
+| An item that needs approval is not implemented before the Project Leader approves it. The items of this set are (approved): the new shared memory object, the change inside `libttsched`, the addition to the Timer Master release path, the monitor thread in the 011 Phase 0 mode, the added methods inside TIMPANI-N, and the removal of the BPF program (OI-DM-02, OI-DM-03, OI-DM-05). A protobuf change and a BPF change need explicit approval in either phase (DDR-008 D-26). | §0.2; DDR-008 D-26 |
 
 ## 7. Assumptions and Preconditions
 
@@ -302,13 +303,13 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 | The clocks are stepped, and the kernel TAI offset is set, only before scheduling starts. After that they are slewed only. | A clock step or a TAI offset change during operation can give false verdicts in P1. Detection and gating are P2 (REQ-013-CLK-003, OI-DM-07). |
 | The clock read of the library at the end of a Job uses the vDSO on the target kernels, so it is not a blocking system call. | REQ-013-NFR-004 is not met on that target. The clock source is checked on the targets (OI-DM-06). |
 | `libttsched` and TIMPANI-N are built and used together (precedent: DDR-011 D-P0-05). | A client built with an older library gets no deadline judgment. Its task is not bound, and its releases are counted (D-DM-07). |
-| Every application that maps the TT completion object is trusted; REQ-008 C-09 states the same rule for `/timpani_evt`. The boundary is (open), OI-DM-11. | A wrong write by a faulty or hostile application can hide or create a miss of another task. |
+| Every application that maps the TT completion object is trusted; REQ-008 C-09 states the same rule for `/timpani_evt`. This trust is the P1 rule (approved); protection against such a write is P2, OI-DM-11. | A wrong write by a faulty or hostile application can hide or create a miss of another task. |
 
 ## 8. Phase Cut
 
 | Topic | P1 | P2 |
 |:--|:--|:--|
-| TT | Expiry and late end detected, counted, reported; overrun counting; release log; completion object replaces marker and hook, D-DM-07 option B (proposal); bound and unbound tasks | Detection of a task with no bound client; cause flags (never started, running, blocked); daemon down, worker exit |
+| TT | Expiry and late end detected, counted, reported; overrun counting; release log; completion object replaces marker and hook, D-DM-07 option B (approved); bound and unbound tasks | Detection of a task with no bound client; cause flags (never started, running, blocked); daemon down, worker exit |
 | Event | As built by 008, scanned by the same thread | The 008 P2 items stay in 008 |
 | Chain | L1 Pipeline Task as TT Job (specified) | Chain deadline source, anchor time, end-to-end deadline, relation to `DATA_TIMEOUT` |
 | Time | Judge on the clock of `t_dl`; correct with a nonzero TAI offset set before start | Clock step and offset change during operation; node-wide offset; synchronization state; offset consistency with TIMPANI-O; TT sleeps and epochs off `CLOCK_REALTIME` |
@@ -333,26 +334,26 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 
 The list of affected places is in DDR-013 §6. No existing document is edited in this step.
 
-## 11. Open Items
+## 11. Open Items and Their Decisions
 
-Every item is (open). "Blocks" names what cannot be fixed or started before the item is decided.
+The Project Leader decided the items of this table on 2026-12-28; OI-DM-05 had been decided before that date. An item keeps its ID after the decision. "Affects" names what the decision fixes, or what stays unfixed where the decision moves a part to P2. A decision does not say that the code has it.
 
-| ID | Item | Who decides | Blocks |
-|:--|:--|:--|:--|
-| **OI-DM-01** | Number and name of the set (013; 012 is taken by DDR-012). | Project Leader | File names and IDs of the whole set |
-| **OI-DM-02** | Approval of the TT completion object and of the change inside `libttsched` (D-DM-06). (proposal) | Project Leader | REQ-013-TT-002, REQ-013-TT-004, REQ-013-DET-003 |
-| **OI-DM-03** | Approval of the addition to the Timer Master release path in both modes (D-DM-05), of the monitor thread in the 011 Phase 0 mode, and of the added methods inside TIMPANI-N (`FaultMonitor::add_dmiss`, `DeadlineMonitor` constructor, hand-over of the log and the owner table to `TimerMaster`). (proposal) | Project Leader; review by the 011 owner | REQ-013-NFR-003, REQ-013-DET-004; the TT part of REQ-013-RPT-001 (`FaultMonitor::add_dmiss`) |
-| **OI-DM-04** | TT overrun count rule and its two consequences (D-DM-08). With D equal to the period, an overrun of any length gives at least two misses (more when it lasts longer than one period). With D longer than the release spacing, an on-time Job can still make the next release a miss. | Project Leader | REQ-013-TT-003, AC-013-05 |
-| **OI-DM-05** | Option A or option B for the marker and the hook (D-DM-07). Option B is the proposal. | Project Leader | REQ-013-TT-006, REQ-013-TT-007 |
-| **OI-DM-06** | Scan period, priority, detection bound, end-in-progress limit, and the two depths `REL_LOG_DEPTH` (TT release log) and `ring_depth` (TT completion object): target PoC (inherits REQ-008 OI-22). `REL_LOG_DEPTH` and `ring_depth` are powers of two, and `ring_depth` is at least `REL_LOG_DEPTH`. Clock source check of the vDSO precondition. | Project Leader, after the target PoC | REQ-013-DET-002, REQ-013-NFR-004, REQ-013-NFR-005; every (candidate) number |
-| **OI-DM-07** | Clock items of P2: step and offset change during operation, Timer Master offset refresh, node-wide offset, TT sleeps and epochs off `CLOCK_REALTIME`. | Project Leader | REQ-013-CLK-003, REQ-013-CLK-004 |
-| **OI-DM-08** | Chain anchor time, the end-to-end deadline field, Sink write access, relation of a withheld release to `DATA_TIMEOUT`. | Project Leader, with the 009 owner | REQ-013-CHN-002, REQ-013-CHN-003 |
-| **OI-DM-09** | Report count of retained workloads across a table update (inherited from REQ-011 F-052). [Current] The count is cleared on every table apply. In the Phase 0 mode the reset runs after the switch, so a miss that is counted between the switch and the reset is cleared as well. | Project Leader | REQ-013-RTU-003 |
-| **OI-DM-10** | How the non-isolated placement of the monitor thread is enforced: thread affinity set by TIMPANI-N, or the service unit. | Project Leader | REQ-013-NFR-002 |
-| **OI-DM-11** | Trust boundary of the TT completion object: a wrong write by a faulty or hostile application. | Project Leader | The trust assumption of §7 |
-| **OI-DM-12** | Task with no bound client, daemon down, worker exit; relation to FaultType WATCHDOG, which no TIMPANI-N code produces [Current]. The item also holds two limits of a daemon restart. An end write can pass the end write guard of the library (SRS-013-FR-L-004) before the daemon initializes the slot of the TT completion object and store after it. A task that waits only through the 009 wait functions binds again only after the application calls `ttsched_init()`. | Project Leader | REQ-013-TT-008 |
-| **OI-DM-13** | Legacy replacement race of issue #60: an old-table thread can publish into the new TT publication generation [Current]. In the legacy mode a release around a table publication may not be taken and is then counted as `expired` for a retained task (§3.1 item 5). | Project Leader, with the 011 owner | REQ-013-RTU-001 in the legacy mode; AC-013-07 |
-| **OI-DM-14** | Reference point of the TT deadline: slot start + D, as TIMPANI-N publishes it [Current], or period start + D, as TIMPANI-O admits it [Current]. | Project Leader | The value of the TT `t_dl`; the model does not depend on the answer (D-DM-04) |
+| ID | Item | Decision | Who decides | Affects |
+|:--|:--|:--|:--|:--|
+| **OI-DM-01** | Number and name of the set (013; 012 is taken by DDR-012). | **Approved.** The set is 013, Deadline Miss Monitor. | Project Leader | File names and IDs of the whole set |
+| **OI-DM-02** | Approval of the TT completion object and of the change inside `libttsched` (D-DM-06). | **Approved.** | Project Leader | REQ-013-TT-002, REQ-013-TT-004, REQ-013-DET-003 |
+| **OI-DM-03** | Approval of the addition to the Timer Master release path in both modes (D-DM-05), of the monitor thread in the 011 Phase 0 mode, and of the added methods inside TIMPANI-N (`FaultMonitor::add_dmiss`, `DeadlineMonitor` constructor, hand-over of the log and the owner table to `TimerMaster`). | **Approved.** The review by the 011 owner is still needed. | Project Leader; review by the 011 owner | REQ-013-NFR-003, REQ-013-DET-004; the TT part of REQ-013-RPT-001 (`FaultMonitor::add_dmiss`) |
+| **OI-DM-04** | TT overrun count rule and its two consequences (D-DM-08). With `t_dl` = slot start + D [Current] and D equal to the period, an overrun of any length gives at least two misses (more when it lasts longer than one period); with D longer than the release spacing, an on-time Job can still make the next release a miss. OI-DM-14 narrows both (D-DM-08). | **Approved.** Every release counts. So `max_dmiss` is compared with the number of releases that have no on-time end, and not with the number of overruns. | Project Leader | REQ-013-TT-003, AC-013-05 |
+| **OI-DM-05** | Option A or option B for the marker and the hook (D-DM-07). Option A keeps both in P1; option B removes both. | **Option B.** | Project Leader | REQ-013-TT-006, REQ-013-TT-007 |
+| **OI-DM-06** | Scan period, priority, detection bound, end-in-progress limit, and the two depths `REL_LOG_DEPTH` (TT release log) and `ring_depth` (TT completion object): target PoC (inherits REQ-008 OI-22). `REL_LOG_DEPTH` and `ring_depth` are powers of two, and `ring_depth` is at least `REL_LOG_DEPTH`. Clock source check of the vDSO precondition. | **P1 uses the values of this set.** They stay (candidate); the final values follow a measurement under load on the targets (P2). | Project Leader, after the target PoC | REQ-013-DET-002, REQ-013-NFR-004, REQ-013-NFR-005; every (candidate) number |
+| **OI-DM-07** | Clock items of P2: step and offset change during operation, Timer Master offset refresh, node-wide offset, TT sleeps and epochs off `CLOCK_REALTIME`. | **P2.** P1 keeps the clock precondition of §7. | Project Leader | REQ-013-CLK-003, REQ-013-CLK-004 |
+| **OI-DM-08** | Chain anchor time, the end-to-end deadline field, Sink write access, relation of a withheld release to `DATA_TIMEOUT`. | **P2**, with the 009 owner. The chain parts stay (open) until then. | Project Leader, with the 009 owner | REQ-013-CHN-002, REQ-013-CHN-003 |
+| **OI-DM-09** | Report count of retained workloads across a table update (inherited from REQ-011 F-052). [Current] The count is cleared on every table apply. In the Phase 0 mode the reset runs after the switch, so a miss that is counted between the switch and the reset is cleared as well. | **P1 keeps the rule of today:** the count is cleared on every table apply. Keeping the count of an unaffected workload is 011 Phase 2 work (REQ-011 F-052). | Project Leader | REQ-013-RTU-003 |
+| **OI-DM-10** | How the non-isolated placement of the monitor thread is enforced: thread affinity set by TIMPANI-N, or the service unit. | **The service unit.** TIMPANI-N sets no thread affinity for this. The CPU list depends on the node; the unit file has none today [Current]. | Project Leader | REQ-013-NFR-002 |
+| **OI-DM-11** | Trust boundary of the TT completion object: a wrong write by a faulty or hostile application. | **P1 trusts every application that maps the object** (§7). Protection is P2. | Project Leader | The trust assumption of §7 |
+| **OI-DM-12** | Task with no bound client, daemon down, worker exit; relation to FaultType WATCHDOG, which no TIMPANI-N code produces [Current]. The item also holds two limits of a daemon restart. An end write can pass the end write guard of the library (SRS-013-FR-L-004) before the daemon initializes the slot of the TT completion object and store after it. A task that waits only through the 009 wait functions binds again only after the application calls `ttsched_init()`. | **P2.** The two limits of a daemon restart stay known limits of P1. | Project Leader | REQ-013-TT-008 |
+| **OI-DM-13** | Legacy replacement race of issue #60: an old-table thread can publish into the new TT publication generation [Current]. In the legacy mode a release around a table publication may not be taken and is then counted as `expired` for a retained task (§3.1 item 5). | **Solved together with issue #60.** The limit stays in the legacy mode until then. | Project Leader, with the 011 owner | REQ-013-RTU-001 in the legacy mode; AC-013-07 |
+| **OI-DM-14** | Reference point of the TT deadline: slot start + D, as TIMPANI-N publishes it [Current], or period start + D, as TIMPANI-O admits it [Current]. | **Period start + D.** The change is a separate step after the first implementation of this set; until then `t_dl` is slot start + D (D-DM-04). | Project Leader | The value of the TT `t_dl`; the model does not depend on the answer (D-DM-04) |
 
 ## 12. References
 
@@ -369,3 +370,4 @@ Every item is (open). "Blocks" names what cannot be fixed or started before the 
 | Version | Date | Change |
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | First draft for review (issue #59). |
+| 0.2 | 2026-12-28 | Project Leader decisions on OI-DM-01 to OI-DM-14 recorded (REQ-013 §11). |
