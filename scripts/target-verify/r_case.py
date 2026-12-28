@@ -20,7 +20,7 @@ Usage (as the user who owns $HOME/t26s2, through sudo):
         [--series S] [--tree pr|dev]
 
 Files: the run directory $HOME/t26s2/out/r/<device>_<commit7>_<case>_<rep>
-(runner.md 6.9), commit7 = 2b75c7e (tree pr) or 2487a60 (tree dev);
+(runner.md 6.9), commit7 = 44ef9fe (tree pr) or 2487a60 (tree dev);
 result.txt ends with result=<word>. --series S (r_series.py passes it)
 allows rep 1..20 of B-share, takes the scheduler trace in every even rep
 and writes the stall keys (r_case_trace.py); --tree dev (series S only)
@@ -56,7 +56,7 @@ from r_case_ctx import (Interrupted, RunContext, RunFiles, SetupFailed,
                         SignalGate)
 from r_case_deps import Deps, real_deps
 from r_case_record import fmt3
-from r_case_steps import run_setup, timeline
+from r_case_steps import run_setup, window_plan
 from r_case_stop import run_stop_path
 from r_case_window import run_window
 from r_config import (DEFAULT_CONFIG, DEFAULT_TREE, RUNNER_VERSION,
@@ -177,9 +177,7 @@ def execute(ctx: RunContext) -> int:
     try:
         with ctx.gate.section():
             run_setup(ctx)
-            run_window(ctx, timeline(ctx.t0, ctx.limits.settle_s,
-                                     ctx.case.window_s,
-                                     ctx.limits.s2_offset_s))
+            run_window(ctx, window_plan(ctx, ctx.t0))
     except SetupFailed as failed:
         ctx.result, ctx.reason = "setup_failed", failed.label
         ctx.note("setup_failed_detail", failed.detail)

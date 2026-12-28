@@ -24,9 +24,9 @@ yet is applied with the lines of main.cpp apply_table_from_o
 tasks that appeared ("Late binding: found ", the registration lines,
 "Late binding done: unresolved=<names or ->"), with no second
 TableApplied, as run_late_binding_scan does. With mode l2_check (the
-source at 2b75c7e) every table goes that way, tasks that exist are bound
+source at 44ef9fe) every table goes that way, tasks that exist are bound
 at once, and cbs_task only when it may run on its CPU (fake_l2_check.py,
-which has the modes l2_*).
+which has the modes l2_*). Mode olost: fake_olost.py.
 Modes: n_ignores_sigint, n_ignores_sigterm, n_no_enable, n_bpf_fails,
 task_not_found, two_tables, n_no_gpdata_file, n_exits_on_recovery,
 evt_object, late_binding, l2_check.
@@ -38,6 +38,7 @@ import sys
 import time
 
 import fake_l2_check
+import fake_olost
 import fakelib as fk
 
 N_ALLOWED = "0-1"
@@ -203,6 +204,8 @@ def late_scan(state):
         return
     fk.say(f"[main] Late binding: found {','.join(found)}; applying the "
            "stored table again")
+    if fk.has("olost"):       # main.cpp apply_full_table, every apply
+        fk.say(fake_olost.RECEIVED)
     if fk.has("l2_apply_error"):
         fk.say("[main] Late binding apply error: CBS state update failed: "
                "cbs_task", sys.stderr)
@@ -225,6 +228,7 @@ def main():
                          (signal.SIGTERM, "n_ignores_sigterm")):
         if not fk.has(mode):
             fk.on_signals(lambda num: detach_and_exit(0), [number])
+    fk.say_memory_locked("[main]")
     if fk.has("n_bpf_fails"):
         # The runner answers the line with its stop signal: the status
         # stays 1 also when the signal arrives before the exit.
@@ -257,6 +261,8 @@ def main():
                 (fk.shared() / "recovery").exists():
             detach_and_exit(0)
         late_scan(state)
+        if fk.has("olost"):
+            fake_olost.n_tick(state)
 
     fk.sleep_forever(tick)
 

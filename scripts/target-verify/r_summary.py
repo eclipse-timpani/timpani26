@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import (Callable, Dict, List, Mapping, Optional, Sequence,
                     Tuple)
 
+import r_summary_olost
 import r_summary_p1
 import r_summary_s
 from r_config import (ALL_SERIES, CODE_COMMIT7, DEFAULT_CONFIG, DEFAULT_TREE,
@@ -152,8 +153,9 @@ def read_cpu_tt(path: Path) -> Optional[Dict[int, int]]:
 
 
 def read_run(run_dir: Path, case: str, rep: int) -> Run:
+    files = {**SOURCES, **r_summary_olost.sources(case)}
     data = {source: read_keys(run_dir / name)
-            for source, name in SOURCES.items()}
+            for source, name in files.items()}
     data["S"] = read_sink(run_dir / "sink.txt")
     return Run(run_dir.name, case, rep, data,
                read_cpu_tt(run_dir / "gp_stats.txt"))

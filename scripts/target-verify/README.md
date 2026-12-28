@@ -7,12 +7,16 @@ SPDX-License-Identifier: MIT
 
 Tools and rules for verifying TIMPANI on a target machine (x86 RT Linux, Raspberry Pi 5).
 
-**State (2026-12-25).** The baseline is `develop_1.0` at `a912c6b`. This branch of the tools pins
-one commit on top of it as the source under test, `2b75c7e`, the head of PR #122 (the allowed-CPU
-check before an L2 task is bound), for the target order of that pull request (sections 9.3 and
-15). The host unit tests of the tools (`scripts/tests`) pass on macOS. The last target run was on
-source `6d81e41` (2026-12-14, three devices, all pass). Not yet run on a target against
-`develop_1.0` or `2b75c7e`. Section 14 lists what differs between the sources and what the commit
+**State (2026-12-28).** The baseline is `develop_1.0` at `a912c6b`. This branch of the tools
+pins `44ef9fe` as the source under test: `a912c6b` with three pull
+requests merged, PR #121 (`25716fa`, a DMISS report that could not be sent is reported again),
+PR #122 (`2b75c7e`, the allowed-CPU check before an L2 task is bound) and PR #128 (`3191a5a`,
+timpani-n, `evttask` and the two SOME/IP examples lock their memory at start). It is for the
+target order of these three (sections 9.3, 15 and 16). Device `b1` is expected on kernel
+`6.12.115-rt-timpani-rpi5` (before: `6.12.87-rt-timpani-rpi5`). The host unit tests of the tools
+(`scripts/tests`) run on macOS. The last target run with these tools was on source `6d81e41`
+(2026-12-14, three devices, all pass). Not yet run on a target with these tools against
+`develop_1.0` or `44ef9fe`. Section 14 lists what differs between the sources and what the commit
 names in this file mean.
 
 The person who writes a verification request usually cannot see the target, and the person who
@@ -44,6 +48,7 @@ cannot be compared or reproduced. The rules below remove those gaps:
 | `evt_stats.py` | Series E: reads the evttask summary line, the Event lines of timpani-n and timpani-o, the fault sink record and the slot counters of one run (`evt_log_parse.py`, `evt_slot.py` are its modules) | No |
 | `p_reject.py` | P1: starts timpani-o and sends the reject workloads one after the other; one line per file with the sender status and the reason code (section 12) | **Yes**: it starts timpani-o. Use it only where a request says so |
 | `p_rt_syscalls.py` | P1: counts every system call of `tt_task` and `cbs_task` with strace for 10 s and judges the output and network calls; keeps the strace outputs (section 13.1) | **Yes**: strace attaches to the two threads. Use it only where a request says so |
+| `svc_check.py` | Runs timpani-n under a runtime copy of its systemd unit with a timpani-o of its own and watches memory and tasks against the limits of the unit (section 17; `svc_unit.py` and `svc_precheck.py` are its modules) | **Yes**: a runtime unit, `/opt/t26svc`, scheduler, processes. Use it only where a request says so |
 
 The tools need `bash`, the usual Linux tools (`ps`, `ss`, `find`, `awk`, `git`, `dmesg`) and
 Python 3.9 or later. `recovery_stop.py` and `fault_sink.py` also need the Python environment of
@@ -264,8 +269,10 @@ and no other file of this directory.
 | `cbs_budget_us_last`, `cbs_period_us_last` | Budget and period of the last CBS registration line. `n/a` without one |
 | `replenisher_watches_last` | CBS servers that the replenisher watches after the last table |
 | `faults_forwarded`, `faults_forwarded_without_dmiss` | Faults sent to timpani-o. A `BUDGET_EXCEED` has `dmiss_count=0`, so the second line counts it; the log does not name the fault type. Only lines that also carry `dmiss_count=` are counted |
+| `tt_dmiss_not_reported` | Lines `[FaultMonitor] Dmiss not reported: `: TT misses over the limit whose workload was already reported. Not part of the two window keys below. 0 for a source before PR #121 |
+| `fault_reports_not_sent` | Lines `[main] Fault report not sent: `, every fault type. 0 for a source before PR #121 |
 | `fault_lines` | Lines with `Fault threshold exceeded!`, also a line that was cut before `dmiss_count=`. A value above `faults_forwarded` shows such a cut line |
-| `tt_dmiss_within_limit`, `tt_dmiss_no_limit`, `tt_dmiss_threshold` | The three DMISS lines of FaultMonitor (`Dmiss within limit:`, `Dmiss (no limit configured):`, `Threshold exceeded:`), counted over the whole log. After `Threshold exceeded` a workload prints no more DMISS line until its state is cleared |
+| `tt_dmiss_within_limit`, `tt_dmiss_no_limit`, `tt_dmiss_threshold` | The three DMISS lines of FaultMonitor (`Dmiss within limit:`, `Dmiss (no limit configured):`, `Threshold exceeded:`), counted over the whole log. After a `Threshold exceeded` whose report was sent, a workload prints none of the three until its state is cleared (from PR #121 on it prints `Dmiss not reported:` instead); after one that was not sent the next miss prints `Threshold exceeded` again |
 | `tt_dmiss_lines_in_window`, `tt_dmiss_threshold_before_window` | Only with `--window START END` (unix seconds), otherwise `n/a`. The first counts the three DMISS lines stamped in [START, END], both ends included; the second counts the `Threshold exceeded` lines stamped before START and not before the last `Received table` line stamped before START (a table apply clears the DMISS state of FaultMonitor, so an earlier crossing hides nothing in the window). The stamp is the one the runner writes in front of each line (section 8); lines without it are not used. A window that is not two numbers with START <= END is a usage error (exit status 2) |
 | `kick_runs_failed_last`, `slowed_down_last` | The count of the last matching message, `-` if there is none |
 | `stats_<key>` | Every value of the last line `Backup replenisher stats:`. `stats_final=1` only if it is the line printed at shutdown |
@@ -624,21 +631,21 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 | Device | Kernel release | Isolated CPUs |
 |:--|:--|:--|
 | `a` | `6.12.77-rt-timpani` | 24-31 |
-| `b1` | `6.12.87-rt-timpani-rpi5` | 2-3 |
+| `b1` | `6.12.115-rt-timpani-rpi5` | 2-3 |
 | `b2` | `6.18.50-rt-timpani-rpi5` | 2-3 |
 
 ### 9.3 Directory tree
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at 2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b
-                    (head of PR #122: git fetch origin pull/122/head)
+  src/              sources: a git clone (.git is a directory), detached at 44ef9fe0567f857fa29de90f51afa47c833ee51d
+                    (develop_1.0 a912c6b with PR #121, #122 and #128 merged)
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
   build/ex/         examples/someip: radar_based_fcw/fcw_consumer, radar_based_fcw/mock_radar_producer, libtimpani_rt.so
   tools/            a second clone of this repository, detached at the tools commit that the request names
-                    (the pin of the tools must be the commit of src/, so for 2b75c7e a commit of this branch:
+                    (the pin of the tools must be the commit of src/, so for 44ef9fe a commit of this branch:
                     the tools of develop_1.0 pin another source and refuse src/ with source_commit);
                     the runner runs from tools/scripts/target-verify
   out/r/            the run directories; it must exist before the series starts
@@ -723,7 +730,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_2b75c7e_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_44ef9fe_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -734,6 +741,7 @@ Files in `$HOME/t26s2/out/r/<device>_2b75c7e_<case>_<rep>`:
 | `env_{before,running,end,after}.txt`, `ss_running.txt`, `irq_{start,end}.txt` | Environment reports, the peers of the timpani-o ports, interrupt snapshots |
 | `placement.txt` | Snapshots S0 to S3 per thread on a task CPU and per timpani-n thread: policy, priority, allowed CPUs, last CPU, migrations, context switches, schedstat; deltas S1 to S3 |
 | `{n,o,app,irq,kmsg}_stats.txt` | Output of the statistics tools |
+| `o2.log`, `o2_stats.txt` | Only `E-olost`: the second timpani-o (section 16) |
 
 A B run has no `clock.txt`, `clock.log`, `.gpdata`, `gp_stats.txt` or `gpev_*.txt`.
 
@@ -814,7 +822,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_2b75c7e_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_44ef9fe_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -951,8 +959,8 @@ process of TIMPANI was used, so the first run on a target is `B-smoke`.
 consumer each case starts `build/sa/evttask --name cbs_task ...` (sample-apps), whose worker thread
 `cbs_task` runs one Job per Event that its thread `evt_poster` posts. The TT producer runs as in
 `B-lone-on`. Build `n-on-norm`, layout `L-C`, one run per case, window 30 s. (The P1 case
-`E-l2only`, run alone, uses layout L-1: section 13.3. The case `E-cpuset`, also run alone, is in
-section 15.)
+`E-l2only`, run alone, uses layout L-1: section 13.3. The cases `E-cpuset` and `E-olost`, also
+run alone, are in sections 15 and 16.)
 
 | Case | evttask options after `--name cbs_task --drain-ms 5000` | What it shows |
 |:--|:--|:--|
@@ -1024,7 +1032,7 @@ Source trees (`r_config.SOURCE_TREES`, option `--tree`, default `pr`):
 
 | Tree | Commit | Source | Builds |
 |:--|:--|:--|:--|
-| `pr` | `2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b` (head of PR #122, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
+| `pr` | `44ef9fe0567f857fa29de90f51afa47c833ee51d` (the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
 | `dev` | `2487a6009725f7a22ecfbb4412e76690c7b2727c` (develop_1.0 before PR #87) | `$HOME/t26s2/src-dev` | `$HOME/t26s2/build-dev` (`o`, `n-off-norm`) |
 
 Both trees take the example programs from `$HOME/t26s2/build/ex`. That was right for the run of
@@ -1042,12 +1050,12 @@ setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-v
   --device <d> --series S --tree dev > $HOME/t26s2/out/series_<d>_S_2487a60.log 2>&1 < /dev/null &
 # after series_done exit=0 of the first one:
 setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
-  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_2b75c7e.log 2>&1 < /dev/null &
+  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_44ef9fe.log 2>&1 < /dev/null &
 ```
 
 `r_series.py` calls `r_case.py ... --case B-share --rep <k> --series S --tree <t>` and at the end
 `r_summary.py --device <d> --series S --tree <t>`. Run names carry the short commit of the tree:
-`<d>_2b75c7e_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
+`<d>_44ef9fe_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
 `B-share_1` run of series B, so series S needs an `out/r` without a series B run. To repeat a
 series, move `out/r` and `out/trace` aside together: the pre-check refuses a run whose saved
 trace is still in `out/trace` (`trace_file_exists`).
@@ -1257,7 +1265,7 @@ The first run of the P1 order (source `e15c350`, tools `f1ecfe7`) showed four er
 of these tools (verdict sections 3.1 to 3.4). The source under test was the same
 (`r_config.CODE_COMMIT` stayed `e15c350` for that re-run; the run of 2026-12-14 used `6d81e41`,
 which is `e15c350` plus the commit `50cbfd7`, one DMISS report per workload; the pin is now
-`2b75c7e`, section 14). The series B, E and S and the other cases do not
+`44ef9fe`, section 14). The series B, E and S and the other cases do not
 change, except for the key `cbs_task_expected_cpus_S0` to `_S3` that every run with `cbs_task`
 now writes into `result.txt` (no other case judges it).
 
@@ -1317,7 +1325,7 @@ uses L-1 (`nodes_x86_one.yaml` `[31]`, `nodes_rpi_one.yaml` `[3]`): timpani-o ca
 31 / 3, the runner pins `cbs_task` there, and the other threads of evttask (`evttask`,
 `evt_poster`) are on 30 / 2. timpani-o is ready on `Available CPUs: [31]` / `[3]`.
 
-`check_cbs_cpu_is_table_cpu` (only `E-l2only` and `B-late-t`) passes when R `n_cbs_cpu` (the
+`check_cbs_cpu_is_table_cpu` (only `E-l2only`, `B-late-t` and `E-olost`) passes when R `n_cbs_cpu` (the
 CPU of timpani-n's line `Registered CBS task in BPF: cbs_task ... cpu=<n>`) is one CPU and
 equals each of R `cbs_task_expected_cpus_S0` to `_S3` (the CPU list the runner expects for
 `cbs_task` in that snapshot, `n/a` for a snapshot not taken). A missing key fails it. With
@@ -1392,11 +1400,15 @@ What only a target run on `develop_1.0` can show:
   and not in the wait of a running task, so `tt_task` and `cbs_task` should still show no `openat`
   and no `close` in the 10 s; no device has confirmed it.
 
-The pinned source `2b75c7e` is one commit on top of `a912c6b`: `timpani-n/src/main.cpp`, the new
-header `timpani-n/src/l2_cpu_check.h` and one more unit test program of timpani-n
-(`test_l2_cpu_check`, so 19 in `tests/`). timpani-o, the proto files, the BPF programs, the
-libraries and the sample programs are the same. What the table above says about `a912c6b` holds
-for it too. What the new commit means for the cases is in section 15.
+The pinned source `44ef9fe` is `a912c6b` with three pull requests merged. timpani-o, the proto
+files, the BPF programs and the libraries are the same. What the table above says about `a912c6b`
+holds for it too. timpani-n has 21 test programs in `tests/` (18 in `a912c6b`). New for a run:
+
+| Pull request | What a log of a run can show | What it means for the cases |
+|:--|:--|:--|
+| #121 (`25716fa`) | `[main] Fault report not sent: type=<T> task=<t> workload_hash=0x<h> task_hash=0x<h> reason=<NOT_CONNECTED, WRITE_FAILED or NO_STREAM>`: a report did not go out. `[FaultMonitor] Dmiss not reported: ...: workload already reported a deadline miss`: a TT miss over the limit after the report of its workload; before, such a miss wrote no line | No rule of the runner reads either line as a failure. They are counted (`fault_reports_not_sent`, `tt_dmiss_not_reported`, section 4). `E-olost` is for the first one (section 16) |
+| #122 (`2b75c7e`) | `[main] L2 task not bound: ...` | Section 15 |
+| #128 (`3191a5a`) | `memory locked: mlockall(MCL_CURRENT \| MCL_FUTURE)` after the prefix `[main]` (timpani-n), `[mock_radar_producer]`, `[fcw]` or `evttask:`. A program that cannot lock its memory ends at start; the runner starts all of them as root | Counted per program in `result.txt`: `memory_locked_lines_n`, `memory_locked_lines_producer`, `memory_locked_lines_consumer`. 1 is expected for each started program, `n/a` for one that was not started. A record of every B and E case, not judged |
 
 ### 14.2 Commit names
 
@@ -1406,7 +1418,10 @@ the commit they name.
 | Name | What it is | In `develop_1.0` |
 |:--|:--|:--|
 | `a912c6b` | The baseline | yes |
-| `2b75c7e` | `a912c6b` plus the allowed-CPU check, head of PR #122. The pinned source | not yet |
+| `44ef9fe` | `a912c6b` plus PR #121, PR #122 and PR #128. The pinned source | no, it is a merge for this order |
+| `25716fa` | `a912c6b` plus the retry of an unsent DMISS report, head of PR #121 | not yet |
+| `2b75c7e` | `a912c6b` plus the allowed-CPU check, head of PR #122 | not yet |
+| `3191a5a` | `a912c6b` plus the memory lock, head of PR #128 | not yet |
 | `ac9ba39` | timpani-n with the backup replenisher (PR #85). Line references of the runner | yes |
 | `1678138` | The Event core on top of `ac9ba39`. Line references of the series E tools | no. Its changes came with PR #87, where some line numbers differ |
 | `581bb2e` | Head of PR #87. The `pr` tree of the series S run | yes |
@@ -1422,10 +1437,10 @@ verdict comment on issue #53.
 
 ## 15. Case `E-cpuset`: allowed-CPU check before an L2 task is bound
 
-The pinned source `2b75c7e` binds an L2 task only when its thread may run on the CPU of the table
-(SRS-008 FR-N-033, AC-008-19). If not, timpani-n writes one error line per task and cause,
-leaves the thread as it is, and binds it by the late binding scan (1 s) once the thread may run
-there. `E-cpuset` shows both halves. It is `E-norm` with one difference: evttask starts outside
+Since PR #122 (`2b75c7e`, part of the pinned source) timpani-n binds an L2 task only when its
+thread may run on the CPU of the table (SRS-008 FR-N-033, AC-008-19). If not, it writes one error
+line per task and cause, leaves the thread as it is, and binds it by the late binding scan (1 s)
+once the thread may run there. `E-cpuset` shows both halves. It is `E-norm` with one difference: evttask starts outside
 the isolated cpuset, and the runner moves it in later. Build `n-on-norm`, layout L-C,
 `wl_both.yaml`, window 30 s. Build as in section 10. It is not in the run order of a series:
 
@@ -1467,8 +1482,8 @@ After the move: `cpuset_move_start_unix`, `cpuset_move_end_unix`,
 |:--|:--|:--|
 | `check_l2_blocked` | `E-cpuset` | One "not bound" line with the CBS CPU and `CPU_NOT_ALLOWED`; only `cbs_task` unresolved; no `Late binding: found` line; no CBS registration line; no activation line of its Event source; `cbs_task` not SCHED_EXT (policy 7); its CPU list equals the one in the line and does not have the CBS CPU; `tt_task` registered and SCHED_EXT |
 | `check_l2_bound_after_move` | `E-cpuset` | No found line before the move; found, registered and done in this order after the move began; done at most 3 s after the last pin |
-| `check_l2_not_bound` | every B and E case | N `l2_not_bound_lines` is 0 in `E-norm` and `B-late-t` and 1 in `E-cpuset`; `record` in the others. In `B-late` (L-C) `cbs_task` is on the TT CPU until the runner pins it, so the line can appear there |
-| `check_late_found_count` | every B and E case | N `late_binding_found_lines` is 0 in `E-norm`, 1 in `E-cpuset`, 1 or 2 in `B-late-t` (one scan can find both applications, or two scans one each); `record` in the others. More lines mean that timpani-n goes on applying the table after the binding |
+| `check_l2_not_bound` | every B and E case | N `l2_not_bound_lines` is 0 in `E-norm`, `B-late-t` and `E-olost` and 1 in `E-cpuset`; `record` in the others. In `B-late` (L-C) `cbs_task` is on the TT CPU until the runner pins it, so the line can appear there |
+| `check_late_found_count` | every B and E case | N `late_binding_found_lines` is 0 in `E-norm`, 1 in `E-cpuset`, 1 or 2 in `B-late-t` and `E-olost` (one scan can find both applications, or two scans one each); `record` in the others. More lines mean that timpani-n goes on applying the table after the binding |
 
 The cgroup move alone already allows `cbs_task` on every isolated CPU, so a scan between the
 move and the last pin binds it a moment earlier. That is a good run.
@@ -1478,7 +1493,8 @@ also names CPUs that are not online), and the DMISS lines of `tt_task` in the 3 
 after the found line, `cpuset_tt_dmiss_3s_before` and `cpuset_tt_dmiss_3s_after`. The late
 binding applies the whole table again, so the TT slots are written again too; these two numbers
 record what that does to `tt_task`. They are not judged. After a `Threshold exceeded` line a
-workload prints no more DMISS lines until the next apply.
+workload prints no more of these DMISS lines until the next apply (`Dmiss not reported:` is not
+counted here).
 
 ### 15.3 The checks of `E-norm` in this case
 
@@ -1518,3 +1534,198 @@ refuses an existing directory), keep it, and report both runs.
   `cgroup.procs` gives all three threads the isolated CPUs.
 - That the found line comes within 3 s of the move, and what the second apply does to `tt_task`.
 - That the first Events after the binding cause no DMISS or MIT violation.
+
+## 16. Case `E-olost`: a DMISS report while timpani-o is gone
+
+timpani-n reports a deadline miss once per workload. Before PR #121 a report that could not be
+sent still counted as the one report: when timpani-o was gone at that moment, the workload was never
+reported until a new table. Now an unsent report writes a line and the next miss over the limit
+reports again. `E-olost` shows it: timpani-o is ended, both tasks miss their deadlines without it,
+a second timpani-o starts, and each workload must then be reported exactly once.
+
+The process must end. A second timpani-o has no schedule and sends no table; one that lived on
+would send its table again, which resets the miss counts and would bring the report by itself.
+
+Build `n-on-norm`, layout L-T, `wl_both.yaml`, window 15 s. evttask has the options of `E-miss`
+(every 10th Job burns 8 ms, D = 5 ms); the producer has `--tt-overrun-ms 25`, so every Job of
+`tt_task` ends after its 20 ms deadline. Layout L-T as in `B-late-t`: `cbs_task` starts on its own
+CPU, so the late binding writes no `L2 task not bound` line. It needs the builds of section 10 and
+`build/ex`, and is not in the run order of a series:
+
+```bash
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <d> --case E-olost --rep 1
+python3 $HOME/t26s2/tools/scripts/target-verify/r_summary.py --device <d> --series E
+```
+
+### 16.1 Steps
+
+A missed step gives `result=setup_failed` with the step name as `reason`; the stop path always
+runs. The time in brackets is the limit.
+
+| Step | What |
+|:--|:--|
+| `sink`, `o`, `scx`, `n`, `mock` | As in `B-late`: no application runs yet |
+| `olost_table` (20 s) | Waits for `[main] Table applied with unresolved task(s): cbs_task,tt_task` and one `TableApplied ... success=1` for each table timpani-n has received |
+| `olost_kill` (10 s) | SIGKILL to timpani-o no. 1 (`o.log` ends here), then waits for `[NodeClient] Connection lost` in `n.log` |
+| `consumer`, `producer`, `placement_move`, `placement_S0` | evttask starts on the CPU of `cbs_task`, the producer on the CPU of `tt_task`; then the main thread and `radar_tx` of the producer move to the CPU of `cbs_task` (L-T) |
+| `olost_binding` (10 s) | Waits for the registration lines of both tasks and `[main] Late binding done: unresolved=-` |
+| `olost_unsent` (20 s) | Waits for one `[main] Fault report not sent: type=DMISS task=<task>` line of `tt_task` and one of `cbs_task` |
+| `olost_hold` | Until 5 s after the later one of the two |
+| `olost_restart` (20 s) | Starts timpani-o no. 2 with the same command, log `o2.log`, and waits until it listens |
+| `olost_reconnect` (150 s) | Waits for `[Orchestrator] Node connected: t26s2` in `o2.log`. Its stamp is T0. timpani-n tries at about 1, 3, 7, 15, 31 s after the kill and then every 30 s, and the gRPC channel has its own growing pause, so about 15 s, 31 s or 61 s after the kill is expected. `r_case_olost.py` derives the limit |
+
+The producer starts on the CPU of `tt_task`, other than in `B-late-t`, because timpani-n already has
+the table and its 1 s scan can bind a task before the runner has placed it. Bound while it may only
+run on the other CPU, `tt_task` can end the scheduler (timpani-n checks the allowed CPUs of an L2
+task only). And the start of the producer (libraries, memory lock) would hold the CPU of a
+`cbs_task` that is already bound and throttled, which can fail `check_n_kick_slowed`.
+
+The window starts at T0, not 10 s later: the reports come right after the connection. Then S1, S2
+(middle of the window), S3 and the stop path of series E, which stops timpani-o no. 2 (`o2_*` keys).
+timpani-n can need up to 30 s for SIGINT while it is not connected: its connection thread sleeps
+between two tries.
+
+### 16.2 Keys and checks
+
+Keys of `result.txt`, written by the stop path from the complete logs (`r_olost_facts.py`).
+`<p>` is `tt` or `cbs`; an attempt is a report that timpani-n wanted to send.
+
+| Key | Meaning |
+|:--|:--|
+| `olost_kill_unix`, `olost_lost_unix`, `olost_restart_unix`, `olost_connected_unix` | Times of the kill, the first `Connection lost`, the second start, the connection. `olost_connected_after_kill_s`, `olost_connected_after_restart_s`: spans. `olost_lost_lines`: tries that ended |
+| `olost_kill_signal`, `olost_kill_exit_status` | `SIGKILL`, `-9`. There is no `o_exit_status` in this case |
+| `olost_<p>_unsent`, `olost_<p>_unsent_in_outage` | Unsent DMISS reports of the task: all, and those between kill and restart. `olost_<p>_unsent_not_connected`, `_write_failed`, `_no_stream`: by reason. `_first_unix`, `_last_unix`: stamps |
+| `olost_<p>_attempts`, `olost_<p>_attempts_after_report` | Attempts of the task: all, and those with a higher miss count than the report that arrived |
+| `olost_<p>_o2_dmiss`, `olost_<p>_sink_dmiss` (`_counts`) | DMISS of the task at timpani-o no. 2 and at the sink (there with its workload), and their miss counts. `olost_<p>_report_unix`, `_report_after_connect_s`, `_sink_after_connect_s`: times |
+| `olost_o2_dmiss_all`, `olost_sink_dmiss_all`, `olost_sink_dmiss_before_restart` | Every DMISS there, and those at the sink before the second start |
+| `olost_tables_before_kill`, `olost_tables_after_kill` | Tables from timpani-o: `Received table` lines without those of the late binding, which applies the stored table again |
+| `olost_o2_push_lines`, `olost_o2_table_applied_lines` | Table lines in `o2.log` |
+| `olost_unsent_lines`, `olost_budget_unsent`, `olost_mit_unsent` | Unsent reports of every type, and of BUDGET_EXCEED and MIT_VIOLATION |
+
+| Check | Passes when |
+|:--|:--|
+| `check_olost_unsent` | Both tasks have an unsent DMISS report between kill and restart, and each has one of the three reasons |
+| `check_olost_none_before_restart` | No DMISS at the sink before timpani-o no. 2 was started |
+| `check_olost_reported_once` | Exactly one DMISS of `tt_task` (`fcw_producer_tt`) and one of `cbs_task` (`verify_wl_cbs`), at timpani-o no. 2 and at the sink, with the same miss count, and no other DMISS |
+| `check_olost_unsent_ended` | No attempt after the report of the workload (so no unsent line either), and 0 <= unsent + 1 - attempts <= 3. More attempts than unsent + 1 never pass; up to 3 fewer are allowed, because two threads of timpani-n write the attempt lines in pieces and two lines of the same moment can be mixed |
+| `check_olost_no_new_table` | No table after the kill, no table line in `o2.log`, and 1 or 2 tables before the kill. `mock_pullpiri.py` sends the two workloads in two calls, so timpani-o can send the first one alone and then both |
+
+The other checks are those of `E-miss`, with these differences. Every `O` key is read from
+`o2_stats.txt`, and `evt_stats.txt` from `o2.log`: the first timpani-o ended before an application
+ran, so it has no fault line.
+
+| Check | Difference |
+|:--|:--|
+| `check_sink_faults` | The unsent reports are taken off, and up to 3 mixed lines are allowed: -3 <= N `faults_forwarded` + E `n_l2_reports` - R `olost_unsent_lines` - E `sink_faults_all` <= 3 |
+| `check_evt_dmiss_count` | Without the lines of timpani-n, which list every attempt |
+| `check_tt_dmiss_window` | record: every Job of `tt_task` misses on purpose |
+| `check_evt_dmiss_once`, `check_evt_o_reports` | record: the reports of the outage are not sent; the `check_olost_` checks judge them |
+| `check_evt_no_mit` | record: MIT reports are not the subject of this case (`n_mit_reports`, `o_l2_mit`) |
+| `check_evt_posts_min` | record: its tolerance is made for 30 s, and here the source is active for the outage too. `evt_posts_margin` shows the number |
+| `check_l2_not_bound`, `check_late_found_count`, `check_cbs_cpu_is_table_cpu` | As in `B-late-t` |
+
+On `b2` the throttling checks are records, as for `E-miss`.
+
+### 16.3 What only a device run shows
+
+- That the closed connection is seen at once, how long the connection to timpani-o no. 2 takes, and
+  that timpani-o no. 2 can listen on the ports right after the kill.
+- Which reasons other than `NOT_CONNECTED` appear: a report during a try can meet `WRITE_FAILED`.
+- That a report that gRPC accepted for sending really arrives. No report is made before the kill (the
+  applications start after it), so this can only concern a report made during one of the tries. Then
+  timpani-n sees it as sent: `check_olost_reported_once` fails, the attempts of the task stop before
+  `olost_connected_unix`, and there is one attempt more than unsent lines.
+- That `tt_task` with 25 ms more work per Job and the event-driven task on the other CPU keep the
+  placement checks and the scheduler checks clean over the whole outage.
+
+## 17. `svc_check.py`: timpani-n under its systemd unit
+
+PR #128 locks all memory of timpani-n at start (`mlockall(MCL_CURRENT | MCL_FUTURE)`) and adds
+`CAP_IPC_LOCK` to `timpani-n/timpani-n.service`. The runner starts timpani-n as a plain root
+process, so it does not show whether the daemon starts with the capability set and the hardening
+of the unit, and whether `MemoryMax=512M` and `TasksMax=64` still fit when every thread stack is
+locked. This tool shows that. It is not a case of the runner and has no row in `r_summary.py`.
+
+```bash
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/svc_check.py --device <d> --out $HOME/t26s2/out/svc
+```
+
+It needs `build/n-on-norm/timpani-n`, `build/o/timpani-o` and the source tree. `--out` must not
+exist; its parent must. A refused start (exit 3) leaves only `svc_result.txt` there, and the same
+command can then be given again. The tool takes the lock of the runner, so no case runs beside it.
+
+### 17.1 Steps
+
+| Step | What |
+|:--|:--|
+| pre-checks | From section 9.4: `not_root`, `kernel_release`, `isolated_set`, `lock_held`, `sched_ext_state`, `our_process_running`, `task_thread_name_in_use`, `port_in_use`, `shm_exists`, `source_commit`, `tools_location`, `venv`, `runner_on_isolated_cpu`. With a content of its own: `missing_file`, `missing_program` (`systemctl`, `journalctl`, `ldd`, `stdbuf`), `build_config` (`n-on-norm`). New: `out_dir`, `no_systemd`, `left_over` |
+| `install` | Makes `/opt/t26svc` with the binary and a copy of `timpani-n.conf` (`NODE_ID=t26s2`), and `/run/systemd/system/t26-timpani-n.service`: the unit of the source with only the `ExecStart` and the `EnvironmentFile` path changed. The place is `/opt` because `ProtectHome` hides `$HOME`, `PrivateTmp` hides `/tmp`, and `/run` can be mounted `noexec` |
+| `copy` | Runs `ldd` on the copy and `/opt/t26svc/timpani-n -V` (prints the version only). A copy that does not run, or a library of it under `$HOME`, would fail in the unit for a reason that is not the unit: `setup_failed` |
+| `o` | Starts timpani-o as the runner does, without a fault sink |
+| `daemon_reload` | `systemctl daemon-reload`, then the isolated CPUs must still be those of the device |
+| start | `systemctl start`, then at most 30 s until the unit is `active`/`running`, sched_ext is `enabled` with ops `timpani`, and timpani-o has printed `Node connected`. If the unit is not ready, the isolated CPUs are looked at again: lost ones give `setup_failed reason=isolation` |
+| `mock` | Sends `wl_both.yaml` with `mock_pullpiri.py`. No application runs, so both tasks stay unresolved; then at most 20 s until `TableApplied ... success=1` |
+| window | 30 s, one sample per second |
+| clean-up | In every ending, also after SIGINT, SIGTERM or SIGHUP: `systemctl stop`, journal, runtime unit, `daemon-reload`, `reset-failed`, `/opt/t26svc`, timpani-o, `/dev/shm` objects that a killed timpani-n left (named in `svc_shm_left_by_unit`) |
+
+The tool writes nothing under `/etc` and never names a unit `timpani-n.service`. The unit wants
+`network-online.target`: if that target is not active yet, systemd starts it, and `svc_start_s` is
+long.
+
+### 17.2 Results
+
+| Last line | Exit | Meaning |
+|:--|:--|:--|
+| `result=completed` | 0 | The unit was started and watched. **The checks can still say `fail`**: a unit that does not start, starts again and again, or is killed for memory is a result, not an error of the tool |
+| `result=setup_failed reason=<step>` | 1 | The question was not reached: `install`, `copy`, `o` (also when timpani-o ends later), `daemon_reload`, `isolation`, `mock`, `interrupted`, `error`, `judge`. The checks are `n/a`, the numbers are kept |
+| `result=not_started` | 3 | A pre-check refused; each reason is a line `precheck_failed=<id> <message>` |
+
+Exit 1 with `result=completed` means that something is left: see `svc_left` and `svc_cleanup`.
+`cpu_isolation` in `svc_left` means that `/sys/fs/cgroup/cpuset.cpus.isolated` is not the set of the
+device any more: restore the isolation before anything else runs. No run has shown this; the tool
+looks because systemd manages the same cgroup tree.
+
+To end the tool early: `sudo -n pkill -TERM -f 'target-verify/svc_chec[k][.]py --device <d>'` (it runs as root). It
+then stops the unit and cleans up, which can take some minutes.
+
+| Check | `pass` when |
+|:--|:--|
+| `check_svc_started` | `systemctl start` gave 0 and the unit became ready within 30 s |
+| `check_svc_lock` | The journal has `[main] memory locked: mlockall(MCL_CURRENT \| MCL_FUTURE)`, no `... failed:` line, and, for a unit that became ready, `VmLck` was above 0. A daemon that locks its memory and then ends for another reason passes here and fails `check_svc_started`. `n/a` without a readable journal |
+| `check_svc_no_restart` | `NRestarts` stayed 0, one main process, running in every sample after the start |
+| `check_svc_no_oom` | No `oom-kill` result in the journal or in a sample, and `oom_kill` stayed 0. `n/a` without `memory.events` or without a readable journal |
+| `check_svc_table_applied` | At least one `TableApplied` with `success=1`, none with `success=0`. `n/a` if no table was sent |
+| `check_svc_memory_fits` | The highest `memory.peak` is below `memory.max`, the limit was never hit (`max` in `memory.events`), no OOM kill. `n/a` without a limit in force, and instead of `pass` when the unit never became ready |
+| `check_svc_tasks_fit` | The highest `pids.current` is below `pids.max`, and `max` in `pids.events` stayed 0. `n/a` instead of `pass` when the unit never became ready |
+| `check_svc_stop` | `systemctl stop` gave 0, the unit is `inactive` with `Result=success` and exit status 0, and the daemon printed `Shutting down...`. `n/a` if the unit was not running before the stop, or if neither the journal nor `ExecMainCode` shows how it ended |
+
+Read these too; they are not checks. `svc_trouble_lines` counts journal lines about a part of the
+daemon that does not work while the daemon runs on (for example `[TimerMaster] shm_open failed`,
+`[EvtRuntime] ... not created`); above 0, read those lines in `svc_journal.txt`: the checks can all
+say `pass`. `svc_shm_while_running` should name `timpani_ttsched` and `timpani_evt`.
+`svc_samples_without_answer` counts looks at which `systemctl show` gave no answer; they are not
+judged. `svc_program_commit` is the commit the copied program prints.
+
+`memory.peak` counts everything charged to the unit, also page cache and kernel memory such as BPF
+maps; `VmLck` and `VmRSS` are the process alone. After a clean stop systemd can drop the unit and
+then shows `ExecMainCode=0`; that is why the shutdown line is part of the check.
+
+`n/a` in both memory checks means that the memory controller is off on that kernel (for example
+`cgroup_disable=memory` on its command line), so `MemoryMax` was not in force. Compare
+`svc_vmrss_peak_kb` with 524288 (512 MiB) by hand then.
+
+### 17.3 Files
+
+`svc_result.txt`, `svc_samples.txt` (one line per second), `svc_journal.txt`, `svc_threads.txt`
+(policy 1 is `SCHED_FIFO`), `svc_limits.txt`, `svc_ldd.txt`, `svc_commands.txt`, `o.log`,
+`mock.log`, the unit and conf as used, `unit.diff`, `conf.diff`.
+
+### 17.4 After a SIGKILL of the tool
+
+Only then something stays, and the next start is refused (`our_process_running`, `left_over`):
+
+```bash
+sudo -n systemctl stop t26-timpani-n.service; sudo -n rm -f /run/systemd/system/t26-timpani-n.service; sudo -n systemctl daemon-reload; sudo -n systemctl reset-failed t26-timpani-n.service; sudo -n rm -f /opt/t26svc/timpani-n /opt/t26svc/timpani-n.conf; sudo -n rmdir /opt/t26svc; sudo -n pkill -TERM -x timpani-o
+```
+
+`reset-failed` may say that the unit is not loaded; that is fine.

@@ -3,12 +3,14 @@
 # SPDX-License-Identifier: MIT
 """Fake fault_sink.py (misc.md 1.6): LISTEN row for --port, the stdout line
 "listening port=<p> address=127.0.0.1 t=<unix>", a summary line in --out on
-SIGTERM. Mode: sink_never_listens."""
+SIGTERM; in mode olost the fault lines of fake_olost.py. Mode:
+sink_never_listens."""
 import os
 import signal
 import sys
 import time
 
+import fake_olost
 import fakelib as fk
 
 
@@ -31,7 +33,8 @@ def main():
         fk.sleep_forever()
     fk.add_net_row("tcp", port, "0A")
     fk.say(f"listening port={port} address=127.0.0.1 t={time.time():.3f}")
-    fk.sleep_forever()
+    state = {}
+    fk.sleep_forever(lambda: fake_olost.sink_tick(out, state))
 
 
 if __name__ == "__main__":

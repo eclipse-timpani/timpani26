@@ -75,6 +75,10 @@ COUNTED_LINES = (
     ("tt_dmiss_no_limit", "[FaultMonitor] Dmiss (no limit configured): "),
     ("tt_dmiss_threshold", "[FaultMonitor] Threshold exceeded: "),
     ("fault_lines", "Fault threshold exceeded!"),
+    # tt_dmiss_decision.h tt_dmiss_not_reported_line and fault_send_result.h
+    # fault_not_sent_line (PR #121); not part of the DMISS keys below
+    ("tt_dmiss_not_reported", "[FaultMonitor] Dmiss not reported: "),
+    ("fault_reports_not_sent", "[main] Fault report not sent: "),
 )
 # The DMISS lines counted in the window, and the one that ends the reports
 # of a workload (fault_monitor.cpp:83-98).

@@ -40,6 +40,7 @@ def main():
         threads.append((pid * 10 + 2, "radar_tx", allowed))
         if not fk.has("late_header"):
             lines.append((NEW_HEADER, None))
+    fk.say_memory_locked("[mock_radar_producer]")
     fake_apps.create_shm("timpani_ttsched")
     fake_apps.run(threads, lines, "[radar]", frame_text=frame_text())
 

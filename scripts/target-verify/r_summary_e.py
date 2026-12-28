@@ -29,7 +29,8 @@ import dataclasses
 from typing import Callable, List, Sequence, Tuple
 
 import r_summary_e_rules as rules
-from r_config import CPUSET_CASE, L2ONLY_CASE
+import r_summary_olost
+from r_config import CPUSET_CASE, L2ONLY_CASE, OLOST_CASE
 from r_summary_b import (ENQ_LAST_RECORD_CHECKS, ENQ_LAST_RECORD_DEVICES,
                          b_common_checks)
 from r_summary_core import NA, RECORD, Check, Run, device_of, value
@@ -63,7 +64,12 @@ def records_on_device(run: Run, checks: Sequence[Check]) -> List[Check]:
 def e_checks(run: Run, common: Sequence[Check]) -> Tuple[Check, ...]:
     """The common checks without the B sink check (fault_checks has the
     series E one), the B-common ones, then the series E checks. E-l2only
-    and E-cpuset have the options of E-norm and are judged as E-norm."""
+    and E-cpuset have the options of E-norm and are judged as E-norm;
+    E-olost has those of E-miss and is judged as E-miss, except for the
+    checks that r_summary_olost.py replaces or turns into records."""
+    if run.case == OLOST_CASE:
+        checks = e_checks(dataclasses.replace(run, case=MISS), common)
+        return r_summary_olost.adjust(run, checks)
     if run.case in NORM_LIKE_CASES:
         run = dataclasses.replace(run, case=NORM)
     base = [c for c in common if c.name != SINK_CHECK]

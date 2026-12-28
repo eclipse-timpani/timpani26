@@ -7,8 +7,8 @@ bound (SRS-008 FR-N-033, AC-008-19), added by r_summary_p1.adjust.
 - check_l2_not_bound: the number of "[main] L2 task not bound: " lines of
   the whole run (N l2_not_bound_lines). 0 where cbs_task may run on its
   CPU from the first moment timpani-n can find it (E-norm: placed before
-  timpani-n starts; B-late-t: every application thread starts on the CBS
-  CPU), 1 in E-cpuset. A record in the other B and E cases: in B-late
+  timpani-n starts; B-late-t and E-olost: every application thread starts
+  on the CBS CPU), 1 in E-cpuset. A record in the other B and E cases: in B-late
   (layout L-C) cbs_task is on the TT CPU until the runner pins it, so a
   scan in between writes the line and is right to do so. The R cases have
   the key alone, no check.
@@ -16,8 +16,8 @@ bound (SRS-008 FR-N-033, AC-008-19), added by r_summary_p1.adjust.
   of the whole run (N late_binding_found_lines). Each one applies the
   stored table again, so a daemon that goes on after the binding shows
   more: 0 in E-norm (every task is bound at the first apply), 1 in
-  E-cpuset, 1 or 2 in B-late-t (the two applications can be found by one
-  scan or by two). A record in the other B and E cases.
+  E-cpuset, 1 or 2 in B-late-t and E-olost (the two applications can be
+  found by one scan or by two). A record in the other B and E cases.
 - check_l2_blocked and check_l2_bound_after_move (E-cpuset only): the
   rules of r_cpuset_rules.py over the keys of result.txt.
 
@@ -31,7 +31,8 @@ from __future__ import annotations
 import types
 from typing import Callable, List, Mapping, Tuple
 
-from r_config import CPUSET_CASE, DEFAULT_CONFIG, LATE_T_CASE
+from r_config import (CPUSET_CASE, DEFAULT_CONFIG, LATE_T_CASE,
+                      OLOST_CASE)
 from r_cpuset_rules import (BLOCKED_KEYS, BOUND_AFTER_KEY, BOUND_KEYS,
                             DMISS_KEYS, blocked_problems,
                             is_bound_after_move)
@@ -44,11 +45,12 @@ Key = Tuple[str, str]
 NOT_BOUND_CHECK = "check_l2_not_bound"
 NOT_BOUND_LINES: Key = ("N", "l2_not_bound_lines")
 NOT_BOUND_EXPECTED: Mapping[str, str] = types.MappingProxyType({
-    "E-norm": "0", LATE_T_CASE: "0", CPUSET_CASE: "1"})
+    "E-norm": "0", LATE_T_CASE: "0", CPUSET_CASE: "1", OLOST_CASE: "0"})
 FOUND_CHECK = "check_late_found_count"
 FOUND_LINES: Key = ("N", "late_binding_found_lines")
 FOUND_RANGE: Mapping[str, Tuple[int, int]] = types.MappingProxyType({
-    "E-norm": (0, 0), LATE_T_CASE: (1, 2), CPUSET_CASE: (1, 1)})
+    "E-norm": (0, 0), LATE_T_CASE: (1, 2), CPUSET_CASE: (1, 1),
+    OLOST_CASE: (1, 2)})
 
 
 def has_cbs_task(case_name: str) -> bool:

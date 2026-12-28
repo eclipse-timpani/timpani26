@@ -15,7 +15,9 @@ mock_pullpiri first, waits for the applied table and late_app_delay_s,
 then starts and places the applications and waits for the late binding
 (r_case_late.py). E-cpuset (consumer_outside=True) starts evttask outside
 the run cgroup, waits until timpani-n has refused to bind cbs_task, then
-moves evttask in and waits for the late binding (r_case_cpuset.py). The
+moves evttask in and waits for the late binding (r_case_cpuset.py).
+E-olost (o_restart=True) ends timpani-o after the table, starts the
+applications without it and then a second timpani-o (r_case_olost.py). The
 tree kind of the application logs (tree_kind,
 r_case_ready.tree_kind) is noted by the stop path, when the logs are
 complete (a header line can come after readiness).
@@ -33,6 +35,7 @@ from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 import r_case_cpuset
 import r_case_late
+import r_case_olost
 import r_case_ready as ready
 import r_case_trace
 from r_case_ctx import RunContext, SetupFailed
@@ -52,7 +55,7 @@ from r_place_report import parse_registrations
 from r_place_types import ROLE_TT
 from r_proc import read_stamped, run_tool, wait_until
 
-__all__ = ("run_setup", "timeline", "sent_unix", "exit_reason",
+__all__ = ("run_setup", "timeline", "window_plan", "sent_unix", "exit_reason",
            "run_env", "Timeline", "env_processes", "clock_cpus_text")
 
 UNBUFFERED = (("PYTHONUNBUFFERED", "1"),)
@@ -62,6 +65,10 @@ ENV_PROCESSES = ("fault_sink.py", CLOCK_SAMPLER, "scx_watch.py",
                  "recovery_stop.py")
 UNREGISTERED_ROLE = "producer_main"
 STAGE_S0 = "S0"
+# timpani-n main.cpp, memory_lock.h of the SOME/IP examples and evttask.c,
+# each with its own prefix in front.
+MEMORY_LOCK_TEXT = "memory locked: mlockall("
+MEMORY_LOCK_LABELS = ("n", "producer", "consumer")
 
 
 @dataclass(frozen=True)
@@ -77,6 +84,13 @@ def timeline(t0: float, settle_s: float, window_s: float,
     start = t0 + settle_s
     end = start + window_s
     return Timeline(start, end, min(t0 + s2_offset_s, (start + end) / 2))
+
+
+def window_plan(ctx: RunContext, t0: float) -> Timeline:
+    """The window of the case; that of E-olost begins at T0 (the stamp of
+    "Node connected"), because the reports to judge come right after it."""
+    settle_s = 0.0 if ctx.case.o_restart else ctx.limits.settle_s
+    return timeline(t0, settle_s, ctx.case.window_s, ctx.limits.s2_offset_s)
 
 
 def sent_unix(lines: Sequence[Tuple[float, str]]) -> Optional[float]:
@@ -251,25 +265,29 @@ def start_sink(ctx: RunContext) -> Optional[str]:
                     ctx.limits.sink_ready_s)
 
 
-def start_o(ctx: RunContext) -> Optional[str]:
+def start_o(ctx: RunContext, label: str = "o") -> Optional[str]:
     argv = ctx.deps.stdbuf + (
         str(ctx.paths.build / BUILD_O / "timpani-o"), "-c",
         _data(ctx, ctx.device.node_file), "-f", LOCAL_HOST, "-p",
         str(PORT_SINK))
-    return _start_or_detail(ctx, "o", argv, ctx.run_dir) or \
-        await_ready(ctx, "o", lambda: ready.o_ready(ctx),
-                    ctx.limits.o_ready_s, (("o.log", ready.O_FAILURES),))
+    return _start_or_detail(ctx, label, argv, ctx.run_dir) or \
+        await_ready(ctx, label, lambda: ready.o_ready(ctx, label),
+                    ctx.limits.o_ready_s,
+                    ((f"{label}.log", ready.O_FAILURES),))
 
 
 def _app_argv(ctx: RunContext, rel: str, args: Tuple[str, ...],
-              outside: bool) -> Tuple[str, ...]:
+              outside: bool, label: str) -> Tuple[str, ...]:
     """Through the exec wrapper (run cgroup and CPUs of the unregistered
-    threads), or as a plain child that keeps the CPUs of the runner."""
+    threads; the TT CPU for the producer of E-olost), or as a plain child
+    that keeps the CPUs of the runner."""
     if outside:
         return ctx.deps.stdbuf + (f"./{rel}",) + args
     procs = _cgroup_dir(ctx) / "cgroup.procs"
     cpus = expected_allowed(ctx.device, ctx.layout, ctx.case.name, STAGE_S0,
                             UNREGISTERED_ROLE, ctx.open2)
+    if ctx.case.o_restart and label == "producer":
+        cpus = r_case_olost.producer_start_cpus(ctx)
     return ctx.deps.place_prefix(procs, cpus) + ctx.deps.stdbuf + \
         (f"./{rel}",) + args
 
@@ -294,7 +312,8 @@ def start_app(ctx: RunContext, label: str) -> Optional[str]:
                                  ctx.paths.example)
     args = ctx.case.consumer_args if consumer else ctx.case.producer_args
     outside = consumer and ctx.case.consumer_outside
-    detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args, outside),
+    detail = _start_or_detail(ctx, label, _app_argv(ctx, rel, args, outside,
+                                                    label),
                               directory,
                               (("LD_LIBRARY_PATH", str(directory)),))
     if detail is not None:
@@ -334,7 +353,10 @@ def _move(ctx: RunContext, roles: Mapping[str, int]) -> Optional[str]:
 
 
 def place_tasks(ctx: RunContext) -> Optional[str]:
-    return find_roles(ctx) or _move(ctx, ctx.roles)
+    detail = find_roles(ctx) or _move(ctx, ctx.roles)
+    if detail is None and ctx.case.o_restart:
+        return r_case_olost.move_producer_rest(ctx)
+    return detail
 
 
 def place_tt_task(ctx: RunContext) -> Optional[str]:
@@ -423,8 +445,7 @@ def wait_table(ctx: RunContext) -> Optional[str]:
 
 
 def set_t0(ctx: RunContext, t0: float) -> None:
-    plan = timeline(t0, ctx.limits.settle_s, ctx.case.window_s,
-                    ctx.limits.s2_offset_s)
+    plan = window_plan(ctx, t0)
     ctx.t0 = t0
     ctx.window = (plan.window_start, plan.window_end)
     ctx.note("t0_unix", fmt6(t0))
@@ -439,6 +460,16 @@ def note_tree_kind(ctx: RunContext) -> None:
     ctx.note("tree_kind", ready.tree_kind(
         ready.texts_of(ctx.run_file("producer.log")),
         ready.texts_of(ctx.run_file("consumer.log"))))
+
+
+def note_memory_lock(ctx: RunContext) -> None:
+    """How often each program printed that its memory is locked (n/a: the
+    program was not started); a source without the lock gives 0."""
+    for label in MEMORY_LOCK_LABELS:
+        lines = sum(1 for text in ready.texts_of(
+            ctx.run_file(f"{label}.log")) if MEMORY_LOCK_TEXT in text)
+        ctx.note(f"memory_locked_lines_{label}",
+                 lines if label in ctx.children else "n/a")
 
 
 def start_apps(ctx: RunContext) -> None:
@@ -505,6 +536,41 @@ def cpuset_setup(ctx: RunContext) -> None:
         ctx, *r_case_cpuset.wait_binding(ctx)))
 
 
+def olost_binding(ctx: RunContext) -> Optional[str]:
+    """Both tasks bound by the late binding; its done line is not T0."""
+    detail, done = r_case_late.wait_late_binding(ctx, *_with(ctx))
+    if detail is None and done is None:
+        return "no late binding done line"
+    return detail
+
+
+def olost_restart(ctx: RunContext) -> Optional[str]:
+    ctx.note("olost_restart_unix", fmt6(ctx.wall()))
+    return start_o(ctx, r_case_olost.SECOND_O)
+
+
+def olost_reconnect(ctx: RunContext) -> Optional[str]:
+    """T0 is the stamp of "Node connected" at the second timpani-o."""
+    detail, connected = r_case_olost.wait_reconnect(ctx)
+    if detail is None and connected is not None:
+        set_t0(ctx, connected)
+    return detail
+
+
+def olost_setup(ctx: RunContext) -> None:
+    """E-olost: the table, the end of timpani-o, the applications and
+    their unsent reports, then the second timpani-o."""
+    core_steps(ctx)
+    step(ctx, "olost_table", lambda: r_case_olost.wait_table(ctx))
+    step(ctx, "olost_kill", lambda: r_case_olost.kill_o(ctx))
+    app_steps(ctx)
+    step(ctx, "olost_binding", lambda: olost_binding(ctx))
+    step(ctx, "olost_unsent", lambda: r_case_olost.wait_unsent(ctx))
+    step(ctx, "olost_hold", lambda: r_case_olost.hold(ctx))
+    step(ctx, "olost_restart", lambda: olost_restart(ctx))
+    step(ctx, "olost_reconnect", lambda: olost_reconnect(ctx))
+
+
 def run_setup(ctx: RunContext) -> None:
     """Settings to S1 (runner.md 6.5 steps 1-15)."""
     record_settings(ctx)
@@ -520,6 +586,8 @@ def run_setup(ctx: RunContext) -> None:
         late_setup(ctx)
     elif ctx.case.consumer_outside:
         cpuset_setup(ctx)
+    elif ctx.case.o_restart:
+        olost_setup(ctx)
     else:
         app_steps(ctx)
         core_steps(ctx)

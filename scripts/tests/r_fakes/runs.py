@@ -22,8 +22,8 @@ import world as fw
 import r_case  # noqa: E402  (path set by world)
 import r_config  # noqa: E402
 
-PROCESS_LABELS = ("clock", "sink", "o", "consumer", "producer", "scx", "n",
-                  "mock", "recovery")
+PROCESS_LABELS = ("clock", "sink", "o", "o2", "consumer", "producer", "scx",
+                  "n", "mock", "recovery")
 ALWAYS_KEYS = (
     "runner_version", "device", "case", "rep", "build", "layout",
     "workload", "gpdata", "window_s", "run_dir", "code_head", "tools_head",

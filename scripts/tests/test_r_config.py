@@ -131,13 +131,13 @@ def test_paths_for_puts_everything_under_home_t26s2():
 
 
 def test_run_name_matches_readme_format():
-    assert r_config.run_name("b1", "R1-a", 1) == "b1_2b75c7e_R1-a_1"
+    assert r_config.run_name("b1", "R1-a", 1) == "b1_44ef9fe_R1-a_1"
 
 
-def test_code_commit_is_the_pin_of_pr_122():
-    # The head of PR #122 (allowed-CPU check); the short form is its prefix.
-    assert r_config.CODE_COMMIT == "2b75c7eb08e61310a5e3ae0f63030e57e1fa3a8b"
-    assert r_config.CODE_COMMIT7 == "2b75c7e"
+def test_code_commit_is_the_pin_of_the_bundle():
+    # PR #121, #122 and #128 on develop_1.0; the short form is its prefix.
+    assert r_config.CODE_COMMIT == "44ef9fe0567f857fa29de90f51afa47c833ee51d"
+    assert r_config.CODE_COMMIT7 == "44ef9fe"
     assert r_config.CODE_COMMIT.startswith(r_config.CODE_COMMIT7)
 
 
@@ -332,7 +332,17 @@ def test_cases_match_the_spec_table():
     assert cases["R6-T"].workload == "wl_tt.yaml"
     assert cases["R6-S"].layout == "L-S"
     assert cases["R6-X"].devices == frozenset({"a"})
-    assert all(case.producer_args == () for case in cases.values())
+    # E-olost: every Job of tt_task ends after its 20 ms deadline
+    assert {name: case.producer_args for name, case in cases.items()
+            if case.producer_args} == {"E-olost": ("--tt-overrun-ms", "25")}
+
+
+def test_kernel_releases_of_the_three_devices():
+    releases = {name: device.kernel_release for name, device
+                in r_config.DEFAULT_CONFIG.devices.items()}
+
+    assert releases["b1"] == "6.12.115-rt-timpani-rpi5"
+    assert set(releases) == {"a", "b1", "b2"}
 
 
 def test_b_cases_match_the_spec_table():

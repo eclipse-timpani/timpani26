@@ -65,6 +65,14 @@ def say(text: str, stream=None) -> None:
     out.flush()
 
 
+def say_memory_locked(prefix: str, stream=None) -> None:
+    """Mode mem_lock: the line of the source with PR #128 (main.cpp of
+    timpani-n, memory_lock.h, evttask.c)."""
+    if has("mem_lock"):
+        say(f"{prefix} memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)",
+            stream)
+
+
 def stat_text(tid: int, comm: str, last_cpu: int, policy: int = 0,
               rt_priority: int = 0) -> str:
     fields = ["0"] * FIELDS_AFTER_COMM
