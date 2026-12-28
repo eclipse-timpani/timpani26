@@ -4,12 +4,13 @@
 The run loop of the bundle R case runner (runner.md 6.5.1): from T0 to the
 end of the window, on the monotonic clock, with three events in time order:
 
-- window start: irq_start.txt;
+- window start: irq_start.txt, n_threads_start.txt (r_case_threads.py);
 - S2: series E reads the Event slot (evt_slot_mid.txt), snapshot,
   env_running, ss_running.txt; R5 and E-stop also send the recovery
-  STOP for verify_wl_cbs and record stop_sent_unix;
+  STOP for verify_wl_cbs and record stop_sent_unix; D-hang sends
+  SIGSTOP to the producer, freeze_sent_unix (r_case_freeze.py);
 - window end: snapshot S3, the end of a series S trace, irq_end.txt,
-  env_end; result "completed".
+  n_threads_end.txt, env_end; result "completed".
 
 Between events, and once more after the window-end work, the loop checks
 the started processes: one of EARLY_WATCH that ends gives "exited_early"
@@ -25,10 +26,12 @@ from typing import Callable, List, Tuple
 import r_case_trace
 from r_case_ctx import RunContext
 from r_case_evt import write_mid_slot
+from r_case_freeze import freeze_producer
 from r_case_ready import EARLY_WATCH
 from r_case_record import fmt3
 from r_case_steps import (Timeline, UNBUFFERED, recovery_lines, run_env,
                           sent_unix, snapshot, tool, write_irq_file)
+from r_case_threads import THREADS_END, THREADS_START, write_threads
 from r_config import CBS_WORKLOAD_ID, LOCAL_HOST, PORT_SCHEDINFO, Case
 from r_proc import wait_until
 
@@ -48,6 +51,7 @@ class WindowEvent:
 
 def at_window_start(ctx: RunContext) -> None:
     write_irq_file(ctx, "irq_start.txt")
+    write_threads(ctx, THREADS_START)
     ctx.events.event("window_start")
 
 
@@ -82,12 +86,14 @@ def at_s2(ctx: RunContext) -> None:
     tool(ctx, "ss", (ss, "-tnp"), "ss_running.txt")
     if ctx.case.stop_offset_s is not None:
         send_recovery(ctx)
+    freeze_producer(ctx)
 
 
 def at_window_end(ctx: RunContext) -> None:
     snapshot(ctx, "S3")
     r_case_trace.end(ctx)
     write_irq_file(ctx, "irq_end.txt")
+    write_threads(ctx, THREADS_END)
     run_env(ctx, "end")
     ctx.events.event("window_end")
     ctx.result = RESULT_COMPLETED

@@ -44,7 +44,7 @@ cannot be compared or reproduced. The rules below remove those gaps:
 | `fault_sink.py` | Answers and records the faults that timpani-o forwards, in place of Pullpiri | No. It listens on one local port |
 | `mask_out.py` | Makes a masked copy of the results of one device for a public place | No. It writes only the new directory |
 | `r_case.py` | Runner: one run of one case (bundle B, or an old bundle R case), from the checks to the statistics | **Yes**: cgroup, scheduler, processes. Use it only where a request says so |
-| `r_series.py` | Runner: the four bundle B runs (or with `--series E` the five series E runs, section 10) of one device in a fixed order, with the stop rules | **Yes**, through `r_case.py` |
+| `r_series.py` | Runner: the four bundle B runs (or with `--series E` the five series E runs, section 10) of one device in a fixed order, with the stop rules (`--series D`: section 15) | **Yes**, through `r_case.py` |
 | `r_summary.py` | Runner: one row per run with the checks | No |
 | `evt_stats.py` | Series E: reads the evttask summary line, the Event lines of timpani-n and timpani-o, the fault sink record and the slot counters of one run (`evt_log_parse.py`, `evt_slot.py` are its modules) | No |
 | `p_reject.py` | P1: starts timpani-o and sends the reject workloads one after the other; one line per file with the sender status and the reason code (section 12) | **Yes**: it starts timpani-o. Use it only where a request says so |
@@ -270,6 +270,12 @@ and no other file of this directory.
 | `fault_lines` | Lines with `Fault threshold exceeded!`, also a line that was cut before `dmiss_count=`. A value above `faults_forwarded` shows such a cut line |
 | `tt_dmiss_within_limit`, `tt_dmiss_no_limit`, `tt_dmiss_threshold` | The three DMISS lines of FaultMonitor (`Dmiss within limit:`, `Dmiss (no limit configured):`, `Threshold exceeded:`), counted over the whole log. After `Threshold exceeded` a workload prints no more DMISS line until its state is cleared |
 | `tt_dmiss_lines_in_window`, `tt_dmiss_threshold_before_window` | Only with `--window START END` (unix seconds), otherwise `n/a`. The first counts the three DMISS lines stamped in [START, END], both ends included; the second counts the `Threshold exceeded` lines stamped before START and not before the last `Received table` line stamped before START (a table apply clears the DMISS state of FaultMonitor, so an earlier crossing hides nothing in the window). The stamp is the one the runner writes in front of each line (section 8); lines without it are not used. A window that is not two numbers with START <= END is a usage error (exit status 2) |
+| `tt_final_lines`, `tt_released`, `tt_on_time`, `tt_late`, `tt_expired`, `tt_unjudged`, `tt_closed_by_update`, `tt_unbound` | Deadline Miss Monitor (feature 013): the number of `TT final counters:` lines (one per task, printed at stop) and the sums of their counters. The sums are `-` without such a line |
+| `tt_missed`, `tt_open` | `tt_late` + `tt_expired`; `tt_released` minus every other counter, so the releases without a verdict at the stop. `-` without a final line |
+| `tt_scans`, `tt_scan_overrun` | Scans of the monitor and scans that came late, from the line `TT monitor:`. `-` without it |
+| `tt_counter_lines` | Lines `TT counters:` printed during the run (at most one per second and task) |
+| `memory_locked` | Number of lines `memory locked: mlockall(`: 1 in a normal run, 0 if timpani-n did not lock its memory |
+| `tt_dmiss_first_unix`, `tt_dmiss_threshold_first_unix` | The runner's stamp of the first of the three DMISS lines, and of the first `Threshold exceeded` line, over the whole log (no `--window` needed). `n/a` without a stamped line |
 | `kick_runs_failed_last`, `slowed_down_last` | The count of the last matching message, `-` if there is none |
 | `stats_<key>` | Every value of the last line `Backup replenisher stats:`. `stats_final=1` only if it is the line printed at shutdown |
 | `late_within_100us_pct`, `late_within_1000us_pct` | Share of the refills at a window end that came at most 100 µs and 1,000 µs after that end: `late_le_100us` and `late_le_1000us` over `refills`. `-` without a refill or without that key |
@@ -703,13 +709,14 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `mock_pullpiri.py`, the table. T0 is the stamp of the table line of timpani-o. A missed limit
    gives `result=setup_failed` and the stop path. (An R case starts `clock_sampler.py` after the
    cgroup; a B case does not.)
-3. **Window**: it starts at T0+10 s with `irq_start.txt`. Snapshot S2, `env_running.txt` and
-   `ss_running.txt` come at T0+60 s or at the middle of the window if that is earlier: T0+20 s
-   for `B-smoke`, T0+40 s for the other B cases. At the window end come snapshot S3,
-   `irq_end.txt` and `env_end.txt`, and the result becomes `completed`. If the fault sink,
-   timpani-o, the consumer, the producer or timpani-n ends before that, the result is
-   `exited_early`. If `scx_watch.py` ends, or an irq snapshot cannot be written, the run goes on
-   and the event counts as a tool error (`scx_exited_unix`, `irq_start_error`, `irq_end_error`).
+3. **Window**: it starts at T0+10 s with `irq_start.txt` and `n_threads_start.txt`. Snapshot S2,
+   `env_running.txt` and `ss_running.txt` come at T0+60 s or at the middle of the window if that is
+   earlier: T0+20 s for `B-smoke`, T0+40 s for the other B cases. At the window end come snapshot
+   S3, `irq_end.txt`, `n_threads_end.txt` and `env_end.txt`, and the result becomes `completed`. If
+   the fault sink, timpani-o, the consumer, the producer or timpani-n ends before that, the result
+   is `exited_early`. If `scx_watch.py` ends, or an irq snapshot or a thread record cannot be
+   written, the run goes on and the event counts as a tool error (`scx_exited_unix`,
+   `irq_start_error`, `irq_end_error`, `n_threads_start_error`, `n_threads_end_error`).
 4. **Stop path**, always, only what was started: timpani-n (`SIGINT` 60 s, `SIGTERM` 30 s, then
    `SIGKILL`), wait for `disabled`, producer and consumer (`SIGINT` 15 s, `SIGTERM` 10 s,
    `SIGKILL`), the other processes (`SIGTERM`, `SIGKILL`), `env_after.txt`, cgroup, `/dev/shm`
@@ -734,6 +741,7 @@ Files in `$HOME/t26s2/out/r/<device>_4ae62c2_<case>_<rep>`:
 | `sink.txt`, `scx.txt` | Records of `fault_sink.py` and `scx_watch.py` |
 | `env_{before,running,end,after}.txt`, `ss_running.txt`, `irq_{start,end}.txt` | Environment reports, the peers of the timpani-o ports, interrupt snapshots |
 | `placement.txt` | Snapshots S0 to S3 per thread on a task CPU and per timpani-n thread: policy, priority, allowed CPUs, last CPU, migrations, context switches, schedstat; deltas S1 to S3 |
+| `n_threads_{start,end}.txt` | The threads of timpani-n at the window start and end: a first line `unix= clk_tck= pid=`, then per thread `tid= comm= policy= rt_priority= run_ns= wait_ns= slices= utime_ticks= stime_ticks= last_cpu=`; `n/a` for a value that could not be read or is not measured; one line `error=<reason>` without the process |
 | `{n,o,app,irq,kmsg}_stats.txt` | Output of the statistics tools |
 
 A B run has no `clock.txt`, `clock.log`, `.gpdata`, `gp_stats.txt` or `gpev_*.txt`.
@@ -744,6 +752,19 @@ Important keys of `result.txt`: `placement_S0_ok` to `placement_S3_ok`, `registe
 `foreign_run_ms_S1_S3`, `<process>_stop_signal`, `<process>_exit_status`, `timpani_n_sigkill`,
 `left_running`, `cgroup_removed`, `shm_left`, `sched_ext_state_final`, `<tool>_exit_status`,
 `tool_errors`, `cleanup`, `reason`, `result`.
+
+Keys from the two `n_threads_*.txt` files, in every run (records, no check; `n/a` if a value they
+need is missing). The monitor thread of timpani-n has no name of its own: it is the one thread with
+`SCHED_FIFO` and priority 97, and with two such threads its keys are `n/a`.
+
+| Key | Meaning |
+|:--|:--|
+| `n_mon_tid`, `n_mon_last_cpu` | The monitor thread, and its last CPU at the window end |
+| `n_mon_interval_s` | Seconds between the two files; also the base of `n_all_cpu_pct` |
+| `n_mon_run_ns_delta`, `n_mon_slices_delta` | CPU time and number of times on a CPU (schedstat) in that interval |
+| `n_mon_cpu_pct`, `n_mon_run_ns_per_slice` | CPU time in percent of one CPU; CPU time per slice |
+| `n_all_run_ns_delta`, `n_all_cpu_pct` | The same for all threads of timpani-n that are in both files |
+| `n_threads_unmatched` | Threads that are in one file only, left out of `n_all_*` |
 
 | `result` | Exit status | Meaning |
 |:--|:--|:--|
@@ -914,8 +935,8 @@ again inside its 18 ms window, so it is rarer there.)
   `BUDGET_EXCEED` per throttle is judged through the promotions, with the tolerance above.
 - **Lost `BUDGET_EXCEED` events.** Ring buffer drops are counted in BPF, but nothing prints them.
   FaultMonitor does not drain the ring buffer when it stops.
-- **A TT job that never completes.** A DMISS is reported only when the job completes. A
-  `p_frames` value below the expected one is the only visible sign (recorded).
+- **A TT job that never completes.** No case of the series has one. With feature 013 timpani-n
+  counts such a job as expired; case `D-hang` checks it (section 15).
 - **The backup kick path alone.** Any CPU that enters dispatch can promote a throttled task.
   `stats_kicks` is recorded, not judged, and may be near 0.
 - **The fault type at Pullpiri.** timpani-o forwards a `BUDGET_EXCEED` as `UNKNOWN`.
@@ -1197,7 +1218,8 @@ cases is bound. `record` on an old tree, and when there is no such line. With `t
 (`E-l2only`) it is judged when a judged line has a node time (only the P1 timpani-o prints it);
 without any judged line the reason is `no_fault_line_of_a_judged_type` (section 13.2).
 A hash line after the STOP of `E-stop` (task unbound) fails the check: read it by hand. Recorded per type 1, 2
-and 4: `o_fault_type_<t>_tasks` and `o_fault_type_<t>_node_time_ns_last`.
+and 4: `o_fault_type_<t>_tasks` and `o_fault_type_<t>_node_time_ns_last`. `o_stats.txt` also has
+`o_fault_type_<t>_task_counts`, the lines of each task as `<task>:<n>` (`none` without one).
 
 **New cases.** They are not in the run order of a series, so series B, E and S run as before on
 the old trees. Run each with `r_case.py` (section 9.5), then the summary of its series lists it:
@@ -1413,3 +1435,84 @@ the commit they name.
 `runner.md`, `NOTES`, "design" with a letter, `D-<n>`, `C-<n>` and `OPEN-<n>` in the comments
 name the design notes of the tools. They are not files of this repository. "Verdict" names a
 verdict comment on issue #53.
+
+## 15. Series D: Deadline Miss Monitor, faults made on purpose (feature 013)
+
+Two cases make `tt_task` miss its deadline and check that timpani-n detects, counts and reports
+the misses. The source stays the pinned one; only the TT producer is disturbed. Both cases: build
+`n-off-norm`, layout L-C, workload `r_data/wl_both.yaml` (`tt_task` period and deadline 20,000 us,
+`max_dmiss` 2), FCW consumer without options, window 30 s (T0+10 s to T0+40 s), one run on each
+device.
+
+| Case | Fault | What must be seen |
+|:--|:--|:--|
+| `D-late` | the producer runs with `--tt-overrun-ms 25` from its start: every TT job needs more CPU time than its deadline allows | no release on time, every release counted as missed, one report |
+| `D-hang` | normal start; at the end of the S2 work (S2 is T0+25 s, the work before it takes about 3 s) the runner sends `SIGSTOP` to the producer, so no TT job ends any more while timpani-n goes on with its releases | on time until the freeze, missed after it, one report within 1 s of the freeze |
+
+In `D-hang` the stop path sends `SIGCONT` to the producer after timpani-n has stopped and before
+the applications get `SIGINT`, also when the run was interrupted or failed. Keys of `result.txt`:
+`freeze_sent_unix`, `resume_sent_unix` (wall clock right before the signal call), or `freeze_error`,
+`resume_error` with the reason when a signal could not be sent.
+
+Run the cases one by one, then the summary:
+
+```bash
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <d> --case D-late --rep 1
+sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_case.py --device <d> --case D-hang --rep 1
+python3 $HOME/t26s2/tools/scripts/target-verify/r_summary.py --device <d> --series D
+```
+
+`r_series.py --series D` runs the same two commands in this order and writes
+`out/summary_<d>_D.txt`. It has no smoke case, so no smoke rule stops it.
+
+The row has the checks of every B case (section 9.7) without `check_sink_faults`,
+`check_cbs_registered` and `check_tt_dmiss_window`, and the checks below. T0 is R `t0_unix`, 10 s
+before the window start; the first release comes about 0.5 s after it. A check with a missing key
+or an empty interval fails.
+
+| Check | Case | Passes when |
+|:--|:--|:--|
+| `check_tt_final` | both | N `tt_final_lines=1` |
+| `check_tt_identity` | both | 0 <= N `tt_open` <= 2, `tt_closed_by_update` and `tt_unbound` are 0, and `tt_unjudged` is 0 (`D-hang`: at most 1) |
+| `check_dmiss_reported_once` | both | one `Threshold exceeded` line, one forwarded fault with a DMISS count, one DMISS line of `tt_task` at timpani-o (O `o_fault_type_1_task_counts`), one DMISS of `fcw_producer_tt` at the sink (`sink_tt_dmiss_reports`) and its count (`sink_tt_dmiss_count`) above `max_dmiss` 2 |
+| `check_scan` | both | N `tt_scans` >= 0.9 x 1000 scans/s x (window end - T0) |
+| `check_memory_locked` | both | N `memory_locked=1` |
+| `check_tt_none_on_time` | `D-late` | N `tt_on_time=0` |
+| `check_tt_missed_rate` | `D-late` | N `tt_missed` >= 50 jobs/s x (window end - T0 - 1 s) |
+| `check_report_delay` | `D-late` | the `Threshold exceeded` line comes more than 0 s and at most 2 s after T0 |
+| `check_freeze` | `D-hang` | both signal times are there, the resume after the freeze |
+| `check_tt_on_time_before` | `D-hang` | 50 jobs/s x (freeze - T0 - 1 s) <= N `tt_on_time` <= 50 jobs/s x (freeze - T0) |
+| `check_tt_missed_after` | `D-hang` | 50 jobs/s x (window end - freeze) - 2 <= N `tt_missed` <= 50 jobs/s x (resume - freeze) + 4. A freeze after the window end fails |
+| `check_no_miss_before_freeze` | `D-hang` | N `tt_dmiss_first_unix` is not before the freeze; otherwise `record` |
+| `check_report_delay` | `D-hang` | the `Threshold exceeded` line comes more than 0 s and at most 1 s after the freeze |
+
+How to read it:
+
+- The `tt_*` counters are totals of the whole run, from the first release to the stop of timpani-n.
+- After the report further misses are counted on the node and not reported again. A large
+  `tt_missed` with one report is the expected result. The count in the report is normally 3 to 7,
+  because the misses are handed on every 100 ms; `tt_dmiss_within_limit` is 0 or 1 for that reason.
+- **`D-late` does not test the `late` counter.** A job ends about 5 ms or more after its deadline,
+  and the monitor scans every 1 ms, so it counts the release as expired before the job ends. Expect
+  `tt_late` of about 0. The late path is covered by the unit tests only. The report is sent before
+  the window starts.
+- `tt_unjudged=1` in `D-hang`: the stop signal hit `tt_task` while it wrote an end record. The
+  monitor counts that release as unjudged by design.
+- `tt_scan_overrun` is a record. A late scan is a finding about the platform; it changes no count
+  of these cases. Stage 1 had 0.
+- `check_no_miss_before_freeze=record`: a TT job missed its deadline before the fault. That does not
+  show a monitor defect; read `n.log` and `producer.log`. If the limit was passed before the freeze,
+  `check_report_delay` fails and the run does not show the case. Report it; whoever ordered the
+  run decides whether it is run again.
+- `tables_received` above 1: timpani-n got the table again, which clears the miss counts, so a
+  second report is correct.
+- `sink_minus_dmiss` counts the other reports at the sink, for example MIT_VIOLATION reports of
+  `cbs_task`. A DMISS of `cbs_task` is a report of another workload; it is in `sink_type_DMISS` and
+  `o_fault_type_1_task_counts` and changes no check.
+- If the runner itself was killed, the producer can stay stopped. Continue it with `SIGCONT`
+  first, then stop it with `SIGINT`; while it is stopped, only `SIGKILL` ends it.
+- `dmiss_report_after_t0_s` (`D-late`) is the time from T0 to the `Threshold exceeded` line.
+- `dmiss_first_after_freeze_s` and `dmiss_report_after_freeze_s` (`D-hang`) are the delays from the
+  freeze to the two lines of timpani-n, by the runner's stamps.
+- `n_mon_*` and `n_all_*` are records of the CPU time that the monitor thread, and timpani-n as a
+  whole, used in the window (section 9.5); no check reads them.

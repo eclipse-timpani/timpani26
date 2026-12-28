@@ -26,7 +26,9 @@ tasks that appeared ("Late binding: found ", the registration lines,
 TableApplied, as run_late_binding_scan does.
 Modes: n_ignores_sigint, n_ignores_sigterm, n_no_enable, n_bpf_fails,
 task_not_found, two_tables, n_no_gpdata_file, n_exits_on_recovery,
-evt_object, late_binding.
+evt_object, late_binding, tt_monitor (the memory lock line of main.cpp:75
+at start, a SCHED_FIFO 97 thread that uses CPU time, and the final lines
+of the Deadline Miss Monitor at stop, tt_miss_reporter.cpp:141-180).
 """
 import os
 import signal
@@ -46,6 +48,13 @@ FINAL_STATS = ("[main] Backup replenisher stats: running=1 runs=3 kicks=0 "
                "late_le_100us=0 late_le_500us=0 late_le_1000us=0 "
                "late_le_5000us=0 late_gt_5000us=0 final=1")
 EARLY_DMISS = "[FaultMonitor] Dmiss within limit: task_hash=0x1 dmiss=1/2"
+MEMORY_LOCKED = "[main] memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)"
+TT_FINAL = ("[TtMissReporter] TT final counters: idx=0 workload_hash=0x1 "
+            "task_hash=0x2 owner_epoch=1 released=100 on_time=60 late=1 "
+            "expired=38 unjudged=0 closed_by_update=0 unbound=0")
+TT_SCANS = "[TtMissReporter] TT monitor: scans=2000 scan_overrun=0"
+MONITOR_POLICY, MONITOR_PRIORITY = 1, 97    # deadline_monitor.h
+MONITOR_SLICE_NS = 5000
 EVT_SLOT = 3
 # arrivals, accepted, overflow, revoked, started, completed, discarded,
 # cancelled, abandoned, missed, mit_viol: the counts of the fake evttask.
@@ -80,6 +89,9 @@ def remove_evt_object():
 def detach_and_exit(status):
     fk.say("Shutting down...")
     fk.say(FINAL_STATS)
+    if fk.has("tt_monitor"):
+        fk.say(TT_FINAL, sys.stderr)
+        fk.say(TT_SCANS, sys.stderr)
     remove_evt_object()
     fk.exit_cleanly(status, lambda: fk.set_sched_ext("disabled", None))
 
@@ -159,6 +171,12 @@ def late_scan(state):
            (",".join(state["unresolved"]) or "-"))
 
 
+def start_monitor(pid, tid):
+    if fk.has("tt_monitor"):
+        fk.say(MEMORY_LOCKED)
+        fk.set_policy(pid, tid, MONITOR_POLICY, MONITOR_PRIORITY)
+
+
 def main():
     pid = os.getpid()
     fk.write_process(sys.argv, [(pid, "timpani-n", N_ALLOWED),
@@ -185,6 +203,8 @@ def main():
         if not fk.has("n_no_gpdata_file"):
             open("t26s2.gpdata", "w").write(
                 "tt_task          0 0 t26s2-C3 0 1 2 3 0\n")
+    monitor = pid * 10 + 2
+    start_monitor(pid, monitor)
     fk.say(EARLY_DMISS)
     if fk.has("evt_object"):
         write_evt_object()
@@ -202,6 +222,8 @@ def main():
                 (fk.shared() / "recovery").exists():
             detach_and_exit(0)
         late_scan(state)
+        if fk.has("tt_monitor"):
+            fk.add_run_time(pid, monitor, MONITOR_SLICE_NS)
 
     fk.sleep_forever(tick)
 

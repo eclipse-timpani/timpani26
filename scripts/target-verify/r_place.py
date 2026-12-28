@@ -31,7 +31,7 @@ from r_config import (APP_FCW, CONSUMER_SPECS, POLICY_SCHED_EXT,
                       STOP_CASES, Case, Device, Layout, task_cpus)
 from r_place_cpus import format_cpu_list, join_and_pin, parse_cpu_list
 from r_place_proc import (list_pids, list_tids, read_comm,
-                          read_nr_migrations, read_schedstat,
+                          read_measured_schedstat, read_nr_migrations,
                           read_stat_fields, read_status_fields)
 from r_place_report import deltas
 from r_place_types import (CONSUMER_ROLES, PRODUCER_ROLES, ROLE_CBS,
@@ -179,10 +179,8 @@ def _sample(proc: Path, role: str, pid: int, tid: int
     status = read_status_fields(task_dir)
     if comm is None or stat is None or status is None:
         return None
-    schedstat = read_schedstat(task_dir)
-    switches = status.nvcsw + status.nivcsw
-    if schedstat == (0, 0, 0) and switches > 0:
-        schedstat = None            # sched_info accounting off: not measured
+    schedstat = read_measured_schedstat(task_dir,
+                                        status.nvcsw + status.nivcsw)
     run_ns, wait_ns, slices = schedstat if schedstat else (None, None, None)
     return ThreadSample(
         role=role, pid=pid, tid=tid, comm=comm, policy=stat.policy,

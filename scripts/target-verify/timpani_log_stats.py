@@ -12,8 +12,9 @@ report is plain text, one fact per line, so that two runs can be compared
 with diff. A request states which value it expects.
 
 The matched strings are the ones in timpani-n/src (main.cpp, bpf_loader.cpp,
-replenisher.cpp, replenish_report.cpp, fault_monitor.cpp). A log of a build
-that does not print a line gives 0 or "-" for it.
+replenisher.cpp, replenish_report.cpp, fault_monitor.cpp,
+tt_miss_reporter.cpp). A log of a build that does not print a line gives 0
+or "-" for it.
 
 With --window START END (unix seconds) the DMISS lines of FaultMonitor are
 also counted by the case runner's stamp ("<unix seconds> <line>", r_proc):
@@ -28,6 +29,15 @@ Unstamped lines are not used for these keys. Without the option all three
 are n/a. cbs_budget_us_last / cbs_period_us_last come from the last CBS
 registration line, n/a without one.
 
+The lines of the Deadline Miss Monitor (feature 013, tt_miss_reporter.cpp
+at 4ae62c2) give the tt_* keys: the sums over the "TT final counters:"
+lines printed at stop (one per task), tt_missed = late + expired, tt_open =
+released minus every counter that closes a release (releases that had no
+verdict yet at the stop), and the scan counters of the monitor. They are
+"-" without the line. tt_dmiss_first_unix and tt_dmiss_threshold_first_unix
+are the runner's stamps of the first DMISS line and of the first "Threshold
+exceeded" line of FaultMonitor in the whole log, n/a without a stamped one.
+
 Usage:
     timpani_log_stats.py <log file> [--window START END]
 """
@@ -35,6 +45,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import math
 import re
 import sys
@@ -71,6 +82,9 @@ COUNTED_LINES = (
     ("tt_dmiss_no_limit", "[FaultMonitor] Dmiss (no limit configured): "),
     ("tt_dmiss_threshold", "[FaultMonitor] Threshold exceeded: "),
     ("fault_lines", "Fault threshold exceeded!"),
+    # tt_miss_reporter.cpp:138 and main.cpp:75 at 4ae62c2 (feature 013)
+    ("tt_counter_lines", "[TtMissReporter] TT counters: "),
+    ("memory_locked", "[main] memory locked: mlockall("),
 )
 # The DMISS lines counted in the window, and the one that ends the reports
 # of a workload (fault_monitor.cpp:83-98).
@@ -95,6 +109,13 @@ SLOWED_DOWN = re.compile(
     r"Backup replenisher: (\d+) time\(s\) since start a throttled CBS server")
 STATS = re.compile(r"Backup replenisher stats: (.*)$")
 STATS_PAIR = re.compile(r"(\w+)=(\S+)")
+# tt_miss_reporter.cpp:141-180 at 4ae62c2 (log_counters, log_final).
+TT_FINAL = re.compile(
+    r"\[TtMissReporter\] TT final counters: .*released=(\d+) on_time=(\d+) "
+    r"late=(\d+) expired=(\d+) unjudged=(\d+) closed_by_update=(\d+) "
+    r"unbound=(\d+)")
+TT_SCANS = re.compile(
+    r"\[TtMissReporter\] TT monitor: scans=(\d+) scan_overrun=(\d+)")
 # Key of the stats line that counts the refills at most <limit> us late.
 LATE_LE_KEY = "late_le_{limit_us}us"
 
@@ -105,6 +126,37 @@ class CbsTask:
     cpu: int
     budget_us: int
     period_us: int
+
+
+@dataclass(frozen=True)
+class TtCounters:
+    """The counters of one "TT final counters:" line, or their sums."""
+    released: int
+    on_time: int
+    late: int
+    expired: int
+    unjudged: int
+    closed_by_update: int
+    unbound: int
+
+    @property
+    def missed(self) -> int:
+        return self.late + self.expired
+
+    @property
+    def open(self) -> int:
+        return self.released - (self.on_time + self.missed + self.unjudged
+                                + self.closed_by_update + self.unbound)
+
+
+@dataclass(frozen=True)
+class TtFacts:
+    final_lines: int
+    counters: Optional[TtCounters]    # sums of the final lines, None: none
+    scans: str
+    scan_overrun: str
+    dmiss_first_unix: str
+    threshold_first_unix: str
 
 
 @dataclass(frozen=True)
@@ -122,6 +174,7 @@ class LogFacts:
     slowed_down_last: str
     stats_lines: int
     stats: tuple                  # of (key, value) of the last stats line
+    tt: TtFacts
 
 
 @dataclass(frozen=True)
@@ -138,6 +191,30 @@ def _last_group(pattern: "re.Pattern[str]", line: str,
                 previous: str) -> str:
     match = pattern.search(line)
     return match.group(1) if match else previous
+
+
+def _first_stamp(lines: Sequence[str], texts: Sequence[str]) -> str:
+    """Stamp of the first stamped line with one of the texts, n/a without
+    one."""
+    for line in lines:
+        stamped = parse_stamped(line)
+        if stamped is not None and any(text in stamped[1] for text in texts):
+            return f"{stamped[0]:.6f}"
+    return NA
+
+
+def tt_facts(lines: Sequence[str]) -> TtFacts:
+    """The facts of the Deadline Miss Monitor; the last scan line wins."""
+    finals = [tuple(map(int, match.groups()))
+              for match in map(TT_FINAL.search, lines) if match]
+    scans = [match.groups() for match in map(TT_SCANS.search, lines) if match]
+    counters = TtCounters(*map(sum, zip(*finals))) if finals else None
+    last = scans[-1] if scans else (MISSING, MISSING)
+    return TtFacts(
+        final_lines=len(finals), counters=counters, scans=last[0],
+        scan_overrun=last[1], dmiss_first_unix=_first_stamp(lines,
+                                                            DMISS_TEXTS),
+        threshold_first_unix=_first_stamp(lines, (THRESHOLD_TEXT,)))
 
 
 def collect(lines: Sequence[str]) -> LogFacts:
@@ -184,7 +261,7 @@ def collect(lines: Sequence[str]) -> LogFacts:
         watches_last=watches,
         faults_forwarded=faults, faults_without_dmiss=faults_without_dmiss,
         kick_runs_failed_last=kick_failed, slowed_down_last=slowed,
-        stats_lines=stats_lines, stats=stats)
+        stats_lines=stats_lines, stats=stats, tt=tt_facts(lines))
 
 
 def parse_stamped(line: str) -> Optional[Tuple[float, str]]:
@@ -245,6 +322,17 @@ def _cbs_last_lines(task: Optional[CbsTask]) -> Tuple[str, str]:
             f"cbs_period_us_last={task.period_us}")
 
 
+def _tt_lines(tt: TtFacts) -> Tuple[str, ...]:
+    keys = tuple(field.name for field in dataclasses.fields(TtCounters)) + (
+        "missed", "open")
+    counters = tuple(f"tt_{key}={getattr(tt.counters, key, MISSING)}"
+                     for key in keys)
+    return (f"tt_final_lines={tt.final_lines}",) + counters + (
+        f"tt_scans={tt.scans}", f"tt_scan_overrun={tt.scan_overrun}",
+        f"tt_dmiss_first_unix={tt.dmiss_first_unix}",
+        f"tt_dmiss_threshold_first_unix={tt.threshold_first_unix}")
+
+
 def late_within_pct(stats: Sequence[tuple], limit_us: int) -> Optional[float]:
     """Share of the refills that were at most limit_us late, in percent.
 
@@ -290,6 +378,7 @@ def format_report(path: str, facts: LogFacts,
         f"tt_dmiss_threshold_before_window={window.threshold_before_window}",
         f"be_gap_ms_max_in_window={window.be_gap_ms_max}",
     ]
+    out += _tt_lines(facts.tt)
     out += [f"stats_{key}={value}" for key, value in facts.stats]
     out += [
         "late_within_100us_pct="

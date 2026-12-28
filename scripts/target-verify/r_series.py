@@ -17,18 +17,22 @@ C9).
    unless it completed with every placement_S<k>_ok=1,
    registered_tids_ok=1 and scx_changes_before_stop=0.
 4. r_summary.py into $HOME/t26s2/out/summary_<device>.txt (series B),
-   summary_<device>_E.txt (series E) or summary_<device>_S_<commit7>.txt
-   (series S).
+   summary_<device>_E.txt (series E), summary_<device>_D.txt (series D)
+   or summary_<device>_S_<commit7>.txt (series S).
 
 Series S (B-share rep 1..20, no smoke case, every even rep traced) runs
 on one source tree: --tree pr (default) or dev; r_case.py and r_summary.py
 get "--series S --tree <tree>". Series B and E run only on tree pr and
 their command lines are unchanged.
 
+Series D (D-late, D-hang) has no smoke case either. Its cases are meant to
+be run one by one with r_case.py; "--series D" runs the same two commands
+in the same order, with rule 3 but without the smoke rule.
+
 Launch (detached, design H):
     setsid nohup sudo -n env "PATH=$PATH" python3 \\
         $HOME/t26s2/tools/scripts/target-verify/r_series.py --device <d> \\
-        [--series E] > $HOME/t26s2/out/series_<d>.log 2>&1 < /dev/null &
+        [--series D|E] > $HOME/t26s2/out/series_<d>.log 2>&1 < /dev/null &
     (series S: --series S --tree <pr|dev>, log series_<d>_S_<commit7>.log)
 The last line is always "series_done exit=<n>".
 
@@ -387,7 +391,7 @@ def run_list(series: Series) -> int:
 def summary_name(device: str, series_name: str,
                  commit7: str = SOURCE_TREES[DEFAULT_TREE].commit7) -> str:
     """summary_<d>.txt for series B (as before), summary_<d>_<S>.txt for
-    series E, so that it does not meet the B summary, and
+    series D and E, so that it does not meet the B summary, and
     summary_<d>_S_<commit7>.txt for series S, one per source tree."""
     if series_name == SERIES_B:
         return f"summary_{device}.txt"
@@ -493,7 +497,7 @@ def real_series_deps(home: Path, environ: Mapping[str, str],
 def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     """The arguments; SystemExit on a usage error."""
     parser = argparse.ArgumentParser(
-        description="Run series B (default), E or S of one device.")
+        description="Run series B (default), D, E or S of one device.")
     parser.add_argument("--device", required=True)
     parser.add_argument("--series", default=SERIES_B,
                         choices=sorted(ALL_SERIES))

@@ -21,6 +21,10 @@ default of every tool; it was the PR head when the series was run) or
 "dev" (DEV_COMMIT, develop_1.0 before PR #87, with its own source and
 build directories); every even rep records a scheduler trace
 (r_trace.py).
+
+Series D (Deadline Miss Monitor, feature 013, faults made on purpose):
+D-late and D-hang, run one by one with r_case.py. Their code references
+are to commit 4ae62c2.
 """
 
 from __future__ import annotations
@@ -151,6 +155,12 @@ EVT_BURST = EVT_BASE + ("--period-us", "40000", "--work-us", "500",
                         "--burst", "3", "--burst-gap-us", "1000")
 EVT_FULL = EVT_BASE + ("--period-us", "40000", "--work-us", "10000",
                        "--burst", "12", "--burst-gap-us", "0")
+# Series D (feature 013, stage 2). Every TT Job of D-late needs more CPU
+# time than the 20 ms period and deadline of tt_task (r_data/wl_both.yaml):
+# mock_radar_producer.cpp:255, the option adds CPU time to every TT Job.
+TT_OVERRUN = ("--tt-overrun-ms", "25")
+D_WINDOW_S = 30                           # as series E; S2 = T0+25 s
+D_REPS = 1
 RUN_R6_0 = False                          # bundle B C7: R6-0 not in series
 # Series S: B-share repeated on one source tree, every even rep traced.
 S_REPS = 20
@@ -265,6 +275,8 @@ class Case:
     app: str = APP_FCW        # consumer program: FCW consumer or evttask
     producer: bool = True     # start the TT producer (E-l2only: no)
     late_apps: bool = False   # start the applications after the table
+    # SIGSTOP to the producer at S2, SIGCONT in the stop path (D-hang)
+    freeze_producer: bool = False
 
 
 @dataclass(frozen=True)
@@ -394,13 +406,16 @@ def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
           consumer: bool = True, stop_offset_s: Optional[int] = None,
           devices: FrozenSet[str] = ALL_DEVICES, pin_exact: bool = False,
           sampler: bool = True, app: str = APP_FCW,
-          producer: bool = True, late_apps: bool = False) -> Case:
+          producer: bool = True, late_apps: bool = False,
+          producer_args: Tuple[str, ...] = (),
+          freeze_producer: bool = False) -> Case:
     return Case(name=name, build=build, layout=layout, workload=workload,
                 consumer=consumer, consumer_args=consumer_args,
-                producer_args=(), window_s=window_s, reps=reps,
+                producer_args=producer_args, window_s=window_s, reps=reps,
                 stop_offset_s=stop_offset_s, devices=devices,
                 pin_exact=pin_exact, sampler=sampler, app=app,
-                producer=producer, late_apps=late_apps)
+                producer=producer, late_apps=late_apps,
+                freeze_producer=freeze_producer)
 
 
 def _b_case(name: str, build: str, layout: str,
@@ -465,6 +480,24 @@ P1_CASES: Tuple[Case, ...] = (
 )
 
 
+def _d_case(name: str, producer_args: Tuple[str, ...] = (),
+            freeze_producer: bool = False) -> Case:
+    """A D case: the default build and the layout of B-smoke, the FCW
+    consumer without options; only the TT producer is disturbed."""
+    return _case(name, "n-off-norm", "L-C", (), D_WINDOW_S, D_REPS,
+                 pin_exact=True, sampler=False, producer_args=producer_args,
+                 freeze_producer=freeze_producer)
+
+
+# D-late: no TT Job ends in time. D-hang: from S2 on no TT Job ends.
+D_LATE_CASE = "D-late"
+D_HANG_CASE = "D-hang"
+D_CASES: Tuple[Case, ...] = (
+    _d_case(D_LATE_CASE, producer_args=TT_OVERRUN),
+    _d_case(D_HANG_CASE, freeze_producer=True),
+)
+
+
 def make_cases(r6_s_control: bool) -> Mapping[str, Case]:
     """The cases of runner.md 2.6; R6-S only with the OPEN-6 control run."""
     default = OPEN_5_DEFAULT_LAYOUT
@@ -486,7 +519,8 @@ def make_cases(r6_s_control: bool) -> Mapping[str, Case]:
     )
     if r6_s_control:
         cases += (_case("R6-S", "n-off", "L-S", (), WINDOW_S, R6_REPS),)
-    return _read_only(cases + B_CASES + E_CASES + P1_CASES, "name")
+    return _read_only(cases + B_CASES + E_CASES + P1_CASES + D_CASES,
+                      "name")
 
 
 def make_config(r6_s_control: bool = OPEN_6_R6_S_CONTROL,
@@ -508,15 +542,18 @@ def _series_of(cases: Tuple[Case, ...]) -> Tuple[Tuple[str, int], ...]:
 SERIES_B = "B"
 SERIES_E = "E"
 SERIES_S = "S"
+SERIES_D = "D"
 SERIES: Tuple[Tuple[str, int], ...] = _series_of(B_CASES)
 # The series that start with a smoke case (r_series.SMOKE_CASES).
 SERIES_BY_NAME: Mapping[str, Tuple[Tuple[str, int], ...]] = \
     types.MappingProxyType({SERIES_B: SERIES, SERIES_E: _series_of(E_CASES)})
 SERIES_S_RUNS: Tuple[Tuple[str, int], ...] = tuple(
     (S_CASE, rep) for rep in range(1, S_REPS + 1))
-# Every series the runner can run: series S has no smoke case.
+SERIES_D_RUNS: Tuple[Tuple[str, int], ...] = _series_of(D_CASES)
+# Every series the runner can run: series S and D have no smoke case.
 ALL_SERIES: Mapping[str, Tuple[Tuple[str, int], ...]] = \
-    types.MappingProxyType({**SERIES_BY_NAME, SERIES_S: SERIES_S_RUNS})
+    types.MappingProxyType({**SERIES_BY_NAME, SERIES_S: SERIES_S_RUNS,
+                            SERIES_D: SERIES_D_RUNS})
 
 
 def paths_for(home: Path, tree: str = DEFAULT_TREE) -> Paths:
@@ -611,6 +648,8 @@ def series_of_case(case_name: str) -> Optional[str]:
     it in its summary), None for an R case."""
     if case_name in P1_CASE_SERIES:
         return P1_CASE_SERIES[case_name]
+    if any(case_name == case for case, _ in SERIES_D_RUNS):
+        return SERIES_D
     return next((name for name, runs in SERIES_BY_NAME.items()
                  if any(case == case_name for case, _ in runs)), None)
 

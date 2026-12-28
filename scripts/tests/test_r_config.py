@@ -332,7 +332,8 @@ def test_cases_match_the_spec_table():
     assert cases["R6-T"].workload == "wl_tt.yaml"
     assert cases["R6-S"].layout == "L-S"
     assert cases["R6-X"].devices == frozenset({"a"})
-    assert all(case.producer_args == () for case in cases.values())
+    assert all(case.producer_args == () for name, case in cases.items()
+               if name != "D-late")
 
 
 def test_b_cases_match_the_spec_table():
@@ -367,6 +368,57 @@ def test_b_cases_pin_exact_and_start_no_clock_sampler():
     for name in B_ORDER:
         assert cases[name].pin_exact is True, name
         assert cases[name].sampler is False, name
+
+
+D_ORDER = ("D-late", "D-hang")
+
+
+def test_d_cases_are_the_smoke_set_up_with_a_30_s_window():
+    cases = r_config.DEFAULT_CONFIG.cases
+
+    for name in D_ORDER:
+        case = cases[name]
+        smoke = dataclasses.replace(
+            cases["B-smoke"], name=name, window_s=30,
+            producer_args=case.producer_args,
+            freeze_producer=case.freeze_producer)
+        assert case == smoke, name
+
+
+def test_each_d_case_disturbs_the_producer_in_its_own_way():
+    late, hang = (r_config.DEFAULT_CONFIG.cases[name] for name in D_ORDER)
+
+    assert (late.producer_args, late.freeze_producer) == (
+        ("--tt-overrun-ms", "25"), False)
+    assert (hang.producer_args, hang.freeze_producer) == ((), True)
+
+
+def test_only_d_hang_freezes_the_producer():
+    cases = r_config.DEFAULT_CONFIG.cases
+
+    assert [name for name, case in cases.items()
+            if case.freeze_producer] == ["D-hang"]
+
+
+def test_tt_overrun_is_longer_than_the_deadline_of_tt_task():
+    text = (DATA_DIR / "wl_both.yaml").read_text()
+    first = next(line for line in content_lines(text)
+                 if line.strip().startswith("deadline:"))
+
+    assert int(r_config.TT_OVERRUN[1]) * 1000 > int(first.split(":")[1])
+
+
+@pytest.mark.parametrize("device", ["a", "b1", "b2"])
+def test_series_d_lists_the_two_d_cases_in_order(device):
+    config = r_config.DEFAULT_CONFIG
+
+    assert r_config.series_for(config, device, "D") == tuple(
+        (name, 1) for name in D_ORDER)
+    assert [r_config.series_of_case(name) for name in D_ORDER] == ["D", "D"]
+
+
+def test_series_d_is_not_one_of_the_series_with_a_smoke_case():
+    assert "D" not in r_config.SERIES_BY_NAME
 
 
 def test_r_cases_keep_the_pair_and_the_clock_sampler():

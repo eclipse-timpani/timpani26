@@ -529,3 +529,23 @@ def test_r_series_started_as_a_script_writes_no_bytecode(tmp_path):
     ours = {path.stem for path in copy.glob("*.py")}
     assert not [path for path in tmp_path.rglob("*.pyc")
                 if path.name.split(".")[0] in ours]
+
+
+# --------------------------------------------------------------- series D
+
+def test_series_d_runs_its_two_cases_without_series_options(tmp_path):
+    deps, lines, _ = sw.deps(tmp_path, series="D")
+    sw.build(tmp_path)
+
+    code = r_series.run_series("b1", deps)
+
+    assert code == 0
+    assert sw.cases_run(tmp_path) == ["D-late 1", "D-hang 1"]
+    assert deps.case_options() == ()
+    assert (deps.home / "t26s2/out/summary_b1_D.txt").exists()
+
+
+def test_series_d_has_no_smoke_rule():
+    bad = r_series.RunEnd(0, "completed", "none", "1101", "1", "0")
+
+    assert r_series.rule("D-late", bad, 0) == (None, 0)

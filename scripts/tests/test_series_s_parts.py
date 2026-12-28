@@ -99,7 +99,7 @@ def test_series_b_and_e_and_series_of_case_stay_as_they_are():
         ("B-smoke", 1), ("B-share", 1), ("B-norm-on", 1), ("B-lone-on", 1))
     assert "S" not in r_config.SERIES_BY_NAME
     assert r_config.series_of_case("B-share") == "B"
-    assert sorted(r_config.ALL_SERIES) == ["B", "E", "S"]
+    assert sorted(r_config.ALL_SERIES) == ["B", "D", "E", "S"]
 
 
 @pytest.mark.parametrize("rep", [1, 2, 20])

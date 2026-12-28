@@ -50,7 +50,7 @@ EXIT_USAGE = 2
 
 NA = "n/a"
 TOOL_NAME = "o_log_stats"
-TOOL_VERSION = "3"
+TOOL_VERSION = "4"            # 4: o_fault_type_<t>_task_counts
 
 # Placement lines; "\S+" accepts the arrow U+2192 and its replacement form.
 TT_TRIGGER_RE = re.compile(r"TT workload '[^']*' \S+ CPU")
@@ -347,16 +347,19 @@ def _type_keys(faults: Sequence[FaultSeen], type_value: int
     of_type = [f for f in faults if f.type_value == type_value]
     tasks = sorted({f.task or EMPTY_TASK for f in of_type})
     last = of_type[-1].node_time_ns if of_type else None
+    counts = [f"{task}:{sum((f.task or EMPTY_TASK) == task for f in of_type)}"
+              for task in tasks]
     prefix = f"o_fault_type_{type_value}"
     return ((f"{prefix}_tasks", ",".join(tasks) or NO_TASKS),
+            (f"{prefix}_task_counts", ",".join(counts) or NO_TASKS),
             (f"{prefix}_node_time_ns_last", NA if last is None
              else str(last)))
 
 
 def identity_keys(facts: OFacts) -> Tuple[Tuple[str, str], ...]:
     """The fault identity of the P1 tree: lines of the judged types, those
-    that name the task and carry a node time, and per type the tasks and
-    the last node time."""
+    that name the task and carry a node time, and per type the tasks, the
+    lines of each task (<task>:<n>) and the last node time."""
     judged = [f for f in facts.faults if f.type_value in IDENTITY_TYPES]
     pairs: Tuple[Tuple[str, str], ...] = (
         ("o_fault_identity_lines", str(len(judged))),

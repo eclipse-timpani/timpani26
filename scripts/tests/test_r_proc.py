@@ -521,3 +521,40 @@ def _alive(pid):
     except ProcessLookupError:
         return False
     return True
+
+
+# ------------------------------------------------------------ signal_child
+
+class FakeProcess:
+    def __init__(self, status=None, error=None):
+        self.status, self.error, self.sent = status, error, []
+
+    def poll(self):
+        return self.status
+
+    def send_signal(self, sig):
+        if self.error is not None:
+            raise self.error
+        self.sent.append(sig)
+
+
+def fake_child(tmp_path, **kwargs):
+    return r_proc.Child("app", FakeProcess(**kwargs), tmp_path / "a.log", 1.0)
+
+
+def test_signal_child_sends_the_signal_to_a_running_child(tmp_path):
+    child = fake_child(tmp_path)
+
+    assert r_proc.signal_child(child, signal.SIGSTOP) is None
+    assert child.popen.sent == [signal.SIGSTOP]
+
+
+def test_signal_child_gives_the_reason_when_nothing_was_sent(tmp_path):
+    ended = fake_child(tmp_path, status=3)
+    refused = fake_child(tmp_path, error=PermissionError(1, "not allowed"))
+
+    assert r_proc.signal_child(None, signal.SIGCONT) == "not_started"
+    assert r_proc.signal_child(ended, signal.SIGCONT) == "exited_status_3"
+    assert ended.popen.sent == []
+    assert r_proc.signal_child(refused, signal.SIGCONT) == \
+        "PermissionError: not allowed"

@@ -47,7 +47,7 @@ EXAMPLE_LOG = f"""\
 
 EXPECTED_REPORT = """\
 tool=o_log_stats
-tool_version=3
+tool_version=4
 o_file=o.log
 o_lines_total=13
 o_unstamped_lines=1
@@ -104,10 +104,13 @@ o_recovery_commands=0
 o_fault_identity_lines=1
 o_fault_identity_ok=0
 o_fault_type_1_tasks=none
+o_fault_type_1_task_counts=none
 o_fault_type_1_node_time_ns_last=n/a
 o_fault_type_2_tasks=cbs_task
+o_fault_type_2_task_counts=cbs_task:1
 o_fault_type_2_node_time_ns_last=n/a
 o_fault_type_4_tasks=none
+o_fault_type_4_task_counts=none
 o_fault_type_4_node_time_ns_last=n/a
 """
 

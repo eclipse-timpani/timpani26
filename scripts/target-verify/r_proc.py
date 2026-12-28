@@ -3,8 +3,8 @@
 """
 Processes of the bundle R case runner (runner.md 6.2): start a child with
 its two pipes, stamp every line it writes into its log, wait for a
-condition with a limit, stop a child with a signal ladder, and run a short
-tool with a limit.
+condition with a limit, stop a child with a signal ladder, send a child
+one signal, and run a short tool with a limit.
 
 Log line format (runner.md 1.2, the stage-1 format of run_cases.sh:16):
     <unix seconds, 6 decimals><space><the line as received>\\n
@@ -346,6 +346,21 @@ def stop_child(child: Child, ladder: Sequence[StopStep], clock: Clock,
         stop_s = clock.mono() - first_sent
     return StopOutcome(sent[-1] if sent else SIGNAL_NONE, stop_s, status,
                        tuple(sent))
+
+
+def signal_child(child: Optional[Child], sig: int) -> Optional[str]:
+    """Send one signal to a child that runs; None when it was sent, else
+    the reason. Never raises for a child that is not there."""
+    if child is None:
+        return "not_started"
+    status = child.popen.poll()
+    if status is not None:
+        return f"exited_status_{status}"
+    try:
+        child.popen.send_signal(sig)
+    except OSError as exc:
+        return f"{type(exc).__name__}: {exc.strerror or exc}"
+    return None
 
 
 @dataclass(frozen=True)

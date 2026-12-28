@@ -7,11 +7,12 @@ G with C-1; runner.md section 9; bundle B spec section 2): one row per run
 with check_<name>=pass|fail|record and the recorded keys, one reading line
 per R6 case, the R6-0 lines (only with r_config.RUN_R6_0, off for bundle
 B) and a summary line. The checks of B cases are in r_summary_b.py, those
-of E cases (series E, the Event core) in r_summary_e.py. Only reads;
+of E cases (series E, the Event core) in r_summary_e.py, those of D cases
+(series D, the Deadline Miss Monitor) in r_summary_d.py. Only reads;
 output on stdout.
 
 Usage:
-    r_summary.py --device <a|b1|b2> [--series B|E|S] [--tree pr|dev]
+    r_summary.py --device <a|b1|b2> [--series B|D|E|S] [--tree pr|dev]
                  [--runs-dir DIR] [--r6-0-dir DIR]
 With --series only the runs of the cases of that series are rows, in its
 order; without it every run of the code commit is a row. --series S gives
@@ -51,6 +52,8 @@ from r_summary_b import (B_DERIVED, B_RECORDS, KICK_SLOWED_RECORD_CASES,
 from r_summary_core import (FAIL, NA, PASS, RECORD, UNKNOWN_VALUES, Check,
                             Run, check_keys, device_of, equals, positive,
                             read_keys, value)
+from r_summary_d import (D_DERIVED, D_RECORDS, d_checks, is_d_case,
+                         tt_dmiss_keys)
 from r_summary_e import E_DERIVED, E_RECORDS, e_checks, is_e_case
 
 EXIT_OK = 0
@@ -82,7 +85,7 @@ C1_RECORDS = ("published_not_processed", "backlog_at_window_end",
     for q in ("p50", "p99", "max"))
 RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Tuple[str, str], ...]],
                ...] = (
-    (lambda c: not is_b_case(c) and not is_e_case(c),
+    (lambda c: not (is_b_case(c) or is_e_case(c) or is_d_case(c)),
      (("N", "faults_forwarded"),
                       ("N", "faults_forwarded_without_dmiss"),
                       ("O", "o_retry_queued"),
@@ -104,9 +107,9 @@ RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Tuple[str, str], ...]],
     (lambda c: c.startswith("R6-"), tuple(("ET", k) for k in TT_KEYS)),
     (lambda c: c.startswith("R6-") and c != "R6-T",
      tuple(("EC", k) for k in CBS_KEYS)),
-) + B_RECORDS + E_RECORDS + r_summary_p1.P1_RECORDS
+) + B_RECORDS + E_RECORDS + D_RECORDS + r_summary_p1.P1_RECORDS
 # Records computed from two keys: (applies to case, name, run -> text).
-DERIVED = B_DERIVED + E_DERIVED
+DERIVED = B_DERIVED + E_DERIVED + D_DERIVED
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,8 @@ def parse_cpu_line(line: str) -> Optional[Tuple[str, Dict[int, int]]]:
 
 
 def read_sink(path: Path) -> Dict[str, str]:
+    """The last summary line and the DMISS reports of the TT workload; {}
+    without a summary line (the sink did not end normally)."""
     try:
         lines = path.read_text(errors="replace").splitlines()
     except OSError:
@@ -136,7 +141,8 @@ def read_sink(path: Path) -> Dict[str, str]:
         return {}
     fields = dict(part.split("=", 1) for part in summaries[-1].split()[1:]
                   if "=" in part)
-    return {f"sink_{key}": value for key, value in fields.items()}
+    return {**{f"sink_{key}": value for key, value in fields.items()},
+            **tt_dmiss_keys(lines)}
 
 
 def read_cpu_tt(path: Path) -> Optional[Dict[int, int]]:
@@ -282,11 +288,14 @@ def common_checks(run: Run) -> List[Check]:
 
 def run_checks(run: Run) -> Tuple[Check, ...]:
     """Every check of a run; B cases get theirs from r_summary_b, E cases
-    from r_summary_e, and r_summary_p1 adds the P1 changes."""
+    from r_summary_e, D cases from r_summary_d, and r_summary_p1 adds the
+    P1 changes."""
     if is_b_case(run.case):
         checks = b_checks(run, common_checks(run))
     elif is_e_case(run.case):
         checks = e_checks(run, common_checks(run))
+    elif is_d_case(run.case):
+        checks = d_checks(run, common_checks(run))
     else:
         checks = tuple(common_checks(run) + case_checks(run))
     return r_summary_p1.adjust(run, checks)

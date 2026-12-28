@@ -14,7 +14,11 @@ runs, stops only what was started, in a fixed order:
  8 final scan of our processes -> left_running
  9 /dev/shm timpani files: recorded, then removed (only if no example
    process is left)   9b final state
-10 placement keys and placement.txt, statistics, scheduler keys, chown
+10 placement keys and placement.txt, statistics, scheduler keys,
+   keys of the timpani-n threads (r_case_threads.py), chown
+
+D-hang has one more step after step 2: resume, SIGCONT to the producer
+that S2 stopped (r_case_freeze.py), so that it can end on SIGINT in step 3.
 
 A series S run has three more steps (r_case_trace.py): trace_off first,
 trace_save (save the trace, remove the instances) after the final state
@@ -35,12 +39,14 @@ from typing import (Callable, FrozenSet, List, Mapping, Optional, Sequence,
 import r_case_trace
 from r_case_ctx import RunContext
 from r_case_evt import is_evt_case, stop_evt_app
+from r_case_freeze import resume_producer
 from r_case_ready import sched_ext_state, texts_of
 from r_case_record import (NA, StatInputs, fmt3, parse_scx,
                            scx_changes_before_stop,
                            scx_disabled_after_stop_s, scx_enabled_until_stop,
                            stat_calls)
 from r_case_steps import note_tree_kind, run_env
+from r_case_threads import note_thread_keys
 from r_config import (APP_FCW, RT_CGROUP, RUN_CGROUP, SHM_FILES,
                       SHM_MAGIC_BYTES, STATE_DISABLED, Limits,
                       ordered_task_cpus)
@@ -362,6 +368,8 @@ def run_stop_path(ctx: RunContext) -> None:
     first: Steps = (
         (("evt_app", lambda: stop_evt_app(ctx, app_ladder(ctx.limits))),)
         if is_evt_case(ctx) else ())
+    resume: Steps = ((("resume", lambda: resume_producer(ctx)),)
+                     if ctx.case.freeze_producer else ())
     trace_first: Steps = ()
     trace_save: Steps = ()
     stall: Steps = ()
@@ -369,7 +377,8 @@ def run_stop_path(ctx: RunContext) -> None:
         off, save, keys = r_case_trace.stop_steps(ctx)
         trace_first, trace_save, stall = (off,), (save,), (keys,)
     steps: Steps = trace_first + first + (
-        ("n", lambda: stop_n(ctx)), ("detach", lambda: wait_detach(ctx)),
+        ("n", lambda: stop_n(ctx)), ("detach", lambda: wait_detach(ctx))
+        ) + resume + (
         ("apps", lambda: stop_apps(ctx)), ("tools", lambda: stop_tools(ctx)),
         ("reader", lambda: stop_reader(ctx)),
         ("env_after", lambda: env_after(ctx)),
@@ -379,7 +388,9 @@ def run_stop_path(ctx: RunContext) -> None:
         ("placement", lambda: write_placement(ctx)),
         ("statistics", lambda: statistics(ctx))) + stall + (
         ("scx", lambda: scx_keys(ctx, stop_started)),
-        ("r5", lambda: r5_keys(ctx)), ("chown", lambda: chown_all(ctx)))
+        ("r5", lambda: r5_keys(ctx)),
+        ("threads", lambda: note_thread_keys(ctx)),
+        ("chown", lambda: chown_all(ctx)))
     for name, action in steps:
         try:
             action()

@@ -8,8 +8,12 @@ lines in the format of mock_radar_producer.cpp, period 20.00 ms, which
 app_log_stats.py and the series S trace cut read); new_tree (the P1 sample:
 the helper thread radar_tx, the init line without the SHM part and the
 header of print_banner); late_header (new_tree, but the header comes
-LATE_HEADER_FRAME frames after the ready lines)."""
+LATE_HEADER_FRAME frames after the ready lines). With --tt-overrun-ms <ms>
+it prints the line of mock_radar_producer.cpp:257. It handles no SIGSTOP or
+SIGCONT: a stop shows as a gap in its frame lines, and it can end on
+SIGINT only after a SIGCONT."""
 import os
+import sys
 
 import fake_apps
 import fakelib as fk
@@ -40,6 +44,10 @@ def main():
         threads.append((pid * 10 + 2, "radar_tx", allowed))
         if not fk.has("late_header"):
             lines.append((NEW_HEADER, None))
+    overrun = fk.option(sys.argv, "--tt-overrun-ms")
+    if overrun:
+        lines.insert(0, (f"[mock_radar_producer] Injected TT overrun: "
+                         f"+{overrun} ms CPU per period", None))
     fake_apps.create_shm("timpani_ttsched")
     fake_apps.run(threads, lines, "[radar]", frame_text=frame_text())
 

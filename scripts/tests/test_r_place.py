@@ -48,16 +48,16 @@ POLICY_EXT = 7
 
 def make_thread(proc, pid, tid, comm, allowed=PAIR_A, policy=0,
                 rt_priority=0, processor=30, nvcsw=10, nivcsw=1,
-                schedstat=(1500000, 20000, 130), nr_migrations=3):
+                schedstat=(1500000, 20000, 130), nr_migrations=3,
+                cpu_ticks=(0, 0)):
     """One /proc/<pid>/task/<tid> directory in the Linux formats."""
     task = Path(proc) / str(pid) / "task" / str(tid)
     task.mkdir(parents=True, exist_ok=True)
     (task / "comm").write_text(comm + "\n")
     fields = ["0"] * STAT_FIELDS_AFTER_COMM
     fields[0] = "S"
-    fields[36] = str(processor)
-    fields[37] = str(rt_priority)
-    fields[38] = str(policy)
+    fields[11:13] = map(str, cpu_ticks)
+    fields[36:39] = map(str, (processor, rt_priority, policy))
     (task / "stat").write_text(f"{tid} ({comm}) " + " ".join(fields) + "\n")
     (task / "status").write_text(
         f"Name:\t{comm}\nState:\tS (sleeping)\nTgid:\t{pid}\nPid:\t{tid}\n"
@@ -228,12 +228,12 @@ def test_read_stat_fields_handles_comm_with_spaces_and_parentheses(tmp_path):
 
 def test_read_stat_fields_returns_processor_rt_priority_and_policy(tmp_path):
     task = make_thread(tmp_path, 9, 10, "tt_task", processor=31,
-                       rt_priority=0, policy=7)
+                       rt_priority=0, policy=7, cpu_ticks=(12, 34))
 
     fields = r_place_proc.read_stat_fields(task)
 
-    assert fields == r_place_proc.StatFields(last_cpu=31, rt_priority=0,
-                                             policy=7)
+    assert fields == r_place_proc.StatFields(
+        last_cpu=31, rt_priority=0, policy=7, utime_ticks=12, stime_ticks=34)
     assert r_place_proc.read_stat_fields(tmp_path / "gone") is None
 
 

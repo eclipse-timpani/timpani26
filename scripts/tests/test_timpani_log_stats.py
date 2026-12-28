@@ -500,3 +500,96 @@ def test_be_gap_skips_unstamped_lines():
     report = windowed_report(lines, (10.0, 20.0))
 
     assert value_of(report, "be_gap_ms_max_in_window") == "20.000"
+
+
+# ----------------------------------- Deadline Miss Monitor (feature 013)
+
+def final_line(idx=0, released=100, on_time=60, late=1, expired=37,
+               unjudged=0, closed=0, unbound=0):
+    return (f"[TtMissReporter] TT final counters: idx={idx} "
+            f"workload_hash=0x1f task_hash=0x2f owner_epoch=1 "
+            f"released={released} on_time={on_time} late={late} "
+            f"expired={expired} unjudged={unjudged} "
+            f"closed_by_update={closed} unbound={unbound}")
+
+
+SCANS = "[TtMissReporter] TT monitor: scans=41234 scan_overrun=2"
+COUNTERS = final_line().replace("TT final counters:", "TT counters:")
+TT_SUM_KEYS = ("tt_released", "tt_on_time", "tt_late", "tt_expired",
+               "tt_unjudged", "tt_closed_by_update", "tt_unbound",
+               "tt_missed", "tt_open")
+
+
+def test_tt_final_line_gives_every_counter_and_the_open_releases():
+    report = report_of([final_line(), SCANS])
+
+    assert value_of(report, "tt_final_lines") == "1"
+    assert [value_of(report, key) for key in TT_SUM_KEYS] == [
+        "100", "60", "1", "37", "0", "0", "0", "38", "2"]
+    assert value_of(report, "tt_scans") == "41234"
+    assert value_of(report, "tt_scan_overrun") == "2"
+
+
+def test_tt_final_lines_of_several_tasks_are_added_up():
+    report = report_of([final_line(), final_line(
+        idx=1, released=20, on_time=3, late=4, expired=5, unjudged=1,
+        closed=2, unbound=3)])
+
+    assert value_of(report, "tt_final_lines") == "2"
+    assert [value_of(report, key) for key in TT_SUM_KEYS] == [
+        "120", "63", "5", "42", "1", "2", "3", "47", "4"]
+
+
+def test_tt_final_line_without_hashes_is_read_too():
+    # Arrange: log_counters leaves the hashes out for an unknown owner
+    line = final_line().replace("workload_hash=0x1f task_hash=0x2f ", "")
+
+    # Act / Assert
+    assert value_of(report_of([line]), "tt_released") == "100"
+
+
+def test_log_without_the_monitor_gives_missing_values():
+    report = report_of(NORMAL_LOG)
+
+    assert value_of(report, "tt_final_lines") == "0"
+    for key in TT_SUM_KEYS + ("tt_scans", "tt_scan_overrun"):
+        assert value_of(report, key) == "-", key
+    assert value_of(report, "tt_counter_lines") == "0"
+    assert value_of(report, "memory_locked") == "0"
+
+
+def test_running_and_unreadable_counter_lines_are_not_final_lines():
+    report = report_of([
+        COUNTERS, COUNTERS,
+        "[TtMissReporter] TT counters of the owner that left: idx=0 "
+        "owner_epoch=1 released=5",
+        "[TtMissReporter] TT final counters not readable: idx=3"])
+
+    assert value_of(report, "tt_counter_lines") == "2"
+    assert value_of(report, "tt_final_lines") == "0"
+    assert value_of(report, "tt_released") == "-"
+
+
+def test_memory_lock_line_is_counted_and_its_failure_is_not():
+    locked = "[main] memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)"
+    failed = ("[main] mlockall(MCL_CURRENT | MCL_FUTURE) failed: Operation "
+              "not permitted")
+
+    assert value_of(report_of([locked]), "memory_locked") == "1"
+    assert value_of(report_of([failed]), "memory_locked") == "0"
+
+
+def test_first_dmiss_stamps_need_no_window():
+    report = report_of([
+        WITHIN, stamped(4.0, FAULT_LINE), stamped(5.25, WITHIN),
+        stamped(5.5, THRESHOLD), stamped(6.0, THRESHOLD)])
+
+    assert value_of(report, "tt_dmiss_first_unix") == "5.250000"
+    assert value_of(report, "tt_dmiss_threshold_first_unix") == "5.500000"
+
+
+def test_first_dmiss_stamps_are_not_available_without_a_stamped_line():
+    report = report_of([WITHIN, THRESHOLD])
+
+    assert value_of(report, "tt_dmiss_first_unix") == "n/a"
+    assert value_of(report, "tt_dmiss_threshold_first_unix") == "n/a"

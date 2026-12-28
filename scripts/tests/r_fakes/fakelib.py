@@ -135,13 +135,22 @@ def find_tid(comm: str) -> Optional[Tuple[int, int]]:
     return None
 
 
-def set_policy(pid: int, tid: int, policy: int) -> None:
+def set_policy(pid: int, tid: int, policy: int,
+               rt_priority: int = 0) -> None:
     task = proc() / str(pid) / "task" / str(tid)
     text = (task / "stat").read_text()
     head, _, rest = text.rpartition(")")
     fields = rest.split()
     fields[FIELD_POLICY - FIRST_FIELD] = str(policy)
+    fields[FIELD_RT_PRIORITY - FIRST_FIELD] = str(rt_priority)
     atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
+
+
+def add_run_time(pid: int, tid: int, run_ns: int) -> None:
+    """One more slice of run_ns in the schedstat of a thread."""
+    path = proc() / str(pid) / "task" / str(tid) / "schedstat"
+    run, wait, slices = map(int, path.read_text().split())
+    atomic_write(path, f"{run + run_ns} {wait} {slices + 1}\n")
 
 
 def wait_file(path: Path, timeout_s: float) -> bool:
