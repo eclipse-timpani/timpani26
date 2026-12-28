@@ -32,10 +32,11 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-# The source under test: develop_1.0 at the merge of PR #112. The tools
-# are checked out apart from it (Paths.tools_tree), at their own commit.
-CODE_COMMIT = "b7e6770d390341fabf9bce208e318cf09379d8ca"
-CODE_COMMIT7 = "b7e6770"
+# The source under test: branch verify/59-dm-lock, the head of PR #127
+# (b7e6770) merged with the memory lock (3191a5a). The tools are checked
+# out apart from it (Paths.tools_tree), at their own commit.
+CODE_COMMIT = "4ae62c268b5609dea0d08afa5601bc981b5d2468"
+CODE_COMMIT7 = "4ae62c2"
 # develop_1.0 before PR #87 (the "dev" tree of series S).
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"
 COMMIT7_LEN = 7
@@ -362,7 +363,7 @@ DEVICES: Mapping[str, Device] = _read_only((
     Device("a", "6.12.77-rt-timpani", frozenset(range(24, 32)), 31, 30, 29,
            "nodes_x86.yaml", "x86",
            ("x86-s9-tt", "x86-s9-both", OLD_BPFSTATS_SET)),
-    Device("b1", "6.12.87-rt-timpani-rpi5", frozenset({2, 3}), 3, 2, None,
+    Device("b1", "6.12.115-rt-timpani-rpi5", frozenset({2, 3}), 3, 2, None,
            "nodes_rpi.yaml", "b1", ("b1-s9-tt", "b1-s9-both")),
     Device("b2", "6.18.50-rt-timpani-rpi5", frozenset({2, 3}), 3, 2, None,
            "nodes_rpi.yaml", "b2", ("b2-s9-tt", "b2-s9-both")),

@@ -7,15 +7,18 @@ SPDX-License-Identifier: MIT
 
 Tools and rules for verifying TIMPANI on a target machine (x86 RT Linux, Raspberry Pi 5).
 
-**State (2026-12-25).** This branch (`chore/59-verify-tools`) is for the verification of
-feature 013 (issue #59). The runner pins `b7e6770` as the source under test (section 9.3): branch
-`feat/59-deadline-monitor`, PR #127, the Deadline Miss Monitor on top of `develop_1.0` at
-`a912c6b`. It treats `/dev/shm/timpani_ttjob` like the other TIMPANI objects: a case does not
+**State (2026-12-28).** This branch (`chore/59-verify-tools`) is for the verification of
+feature 013 (issue #59). The runner pins `4ae62c2` as the source under test (section 9.3): branch
+`verify/59-dm-lock`, the head of PR #127 (`feat/59-deadline-monitor`, `b7e6770`, the Deadline
+Miss Monitor on top of `develop_1.0` at `a912c6b`) merged with `perf/59-lock-memory` (`3191a5a`:
+timpani-n, `evttask` and the two SOME/IP examples lock their memory with `mlockall` at start).
+Device `b1` is expected on kernel `6.12.115-rt-timpani-rpi5` (before: `6.12.87-rt-timpani-rpi5`).
+The runner treats `/dev/shm/timpani_ttjob` like the other TIMPANI objects: a case does not
 start while one exists, and at the end of a case its size, mode and magic are recorded and it is
 removed. The host unit tests of the tools (`scripts/tests`) pass on macOS. The last target run
-was on source `6d81e41` (2026-12-14, three devices, all pass). Not yet run on a target against
-`b7e6770` or `develop_1.0`. Section 14 lists what differs between `6d81e41` and `develop_1.0`
-and what the commit names in this file mean.
+with these tools was on source `6d81e41` (2026-12-14, three devices, all pass). Not yet run with
+these tools against `4ae62c2` or `develop_1.0`. Section 14 lists what differs between `6d81e41`
+and `develop_1.0` and what the commit names in this file mean.
 
 The person who writes a verification request usually cannot see the target, and the person who
 runs it did not write the code. Each side then fills gaps with its own reading, and the results
@@ -624,15 +627,15 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 | Device | Kernel release | Isolated CPUs |
 |:--|:--|:--|
 | `a` | `6.12.77-rt-timpani` | 24-31 |
-| `b1` | `6.12.87-rt-timpani-rpi5` | 2-3 |
+| `b1` | `6.12.115-rt-timpani-rpi5` | 2-3 |
 | `b2` | `6.18.50-rt-timpani-rpi5` | 2-3 |
 
 ### 9.3 Directory tree
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at b7e6770d390341fabf9bce208e318cf09379d8ca
-                    (develop_1.0)
+  src/              sources: a git clone (.git is a directory), detached at 4ae62c268b5609dea0d08afa5601bc981b5d2468
+                    (branch verify/59-dm-lock)
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
@@ -673,7 +676,7 @@ not start (`result=not_started`, exit status 3), and every refusal is printed as
 | `our_process_running` | timpani-n, timpani-o, `fcw_consumer` or `mock_radar_producer` runs, or Python runs `mock_pullpiri.py`, `fault_sink.py`, `recovery_stop.py`, `clock_sampler.py` or `scx_watch.py` |
 | `task_thread_name_in_use` | A thread named `tt_task` or `cbs_task` exists |
 | `port_in_use` | TCP 50052, 50060, 50071 or UDP 30490 is in use |
-| `shm_exists` | `/dev/shm/timpani_rt` or `/dev/shm/timpani_ttsched` exists |
+| `shm_exists` | `/dev/shm/timpani_rt`, `/dev/shm/timpani_ttsched`, `/dev/shm/timpani_evt` or `/dev/shm/timpani_ttjob` exists |
 | `missing_file` | A file is missing: `timpani-n` of the case build, `timpani-o`, the two example programs (executable), `libtimpani_rt.so`, `src/scripts/mock_pullpiri.py`, `schedinfo_pb2.py` and `schedinfo_pb2_grpc.py` in `src/scripts` and in `tools/scripts`, the node file of the case (section 9.2), `r_data/wl_both.yaml`, the venv Python, or one of these tools: `env_report.sh`, `scx_watch.py`, `timpani_log_stats.py`, `gpdata_stats.py`, `gpdata_events.py`, `clock_sampler.py`, `fault_sink.py`, `recovery_stop.py`, `app_log_stats.py`, `o_log_stats.py`, `irq_delta.py`, `kmsg_delta.py`, `r_place_exec.py` |
 | `missing_program` | `stdbuf`, `ss` or `bash` is not in PATH |
 | `build_config` | The `CMakeCache.txt` of the case build does not have `CONFIG_TRACE_BPF=ON`, `CONFIG_TRACE_BPF_EVENT` and `TIMPANI_SCX_ENQ_LAST` of section 9.1, and `TIMPANI_SCX_API=AUTO`; or `build/o` or `build/ex` has a `CMAKE_BUILD_TYPE` that is not empty |
@@ -721,7 +724,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_b7e6770_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_4ae62c2_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -812,7 +815,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_b7e6770_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_4ae62c2_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -1021,7 +1024,7 @@ Source trees (`r_config.SOURCE_TREES`, option `--tree`, default `pr`):
 
 | Tree | Commit | Source | Builds |
 |:--|:--|:--|:--|
-| `pr` | `b7e6770d390341fabf9bce208e318cf09379d8ca` (branch `feat/59-deadline-monitor`, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
+| `pr` | `4ae62c268b5609dea0d08afa5601bc981b5d2468` (branch `verify/59-dm-lock`, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
 | `dev` | `2487a6009725f7a22ecfbb4412e76690c7b2727c` (develop_1.0 before PR #87) | `$HOME/t26s2/src-dev` | `$HOME/t26s2/build-dev` (`o`, `n-off-norm`) |
 
 Both trees take the example programs from `$HOME/t26s2/build/ex`. That was right for the run of
@@ -1039,12 +1042,12 @@ setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-v
   --device <d> --series S --tree dev > $HOME/t26s2/out/series_<d>_S_2487a60.log 2>&1 < /dev/null &
 # after series_done exit=0 of the first one:
 setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
-  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_b7e6770.log 2>&1 < /dev/null &
+  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_4ae62c2.log 2>&1 < /dev/null &
 ```
 
 `r_series.py` calls `r_case.py ... --case B-share --rep <k> --series S --tree <t>` and at the end
 `r_summary.py --device <d> --series S --tree <t>`. Run names carry the short commit of the tree:
-`<d>_b7e6770_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
+`<d>_4ae62c2_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
 `B-share_1` run of series B, so series S needs an `out/r` without a series B run. To repeat a
 series, move `out/r` and `out/trace` aside together: the pre-check refuses a run whose saved
 trace is still in `out/trace` (`trace_file_exists`).
@@ -1254,7 +1257,7 @@ The first run of the P1 order (source `e15c350`, tools `f1ecfe7`) showed four er
 of these tools (verdict sections 3.1 to 3.4). The source under test was the same
 (`r_config.CODE_COMMIT` stayed `e15c350` for that re-run; the run of 2026-12-14 used `6d81e41`,
 which is `e15c350` plus the commit `50cbfd7`, one DMISS report per workload; the pin then became
-`a912c6b`, section 14, and is `b7e6770` on this branch). The series B, E and S and the other cases do not
+`a912c6b`, section 14, and is `4ae62c2` on this branch). The series B, E and S and the other cases do not
 change, except for the key `cbs_task_expected_cpus_S0` to `_S3` that every run with `cbs_task`
 now writes into `result.txt` (no other case judges it).
 
@@ -1397,7 +1400,7 @@ the commit they name.
 | Name | What it is | In `develop_1.0` |
 |:--|:--|:--|
 | `a912c6b` | The baseline: `develop_1.0` | yes |
-| `b7e6770` | The pinned source of this branch: feature 013 (PR #127) on the baseline | no |
+| `4ae62c2` | The pinned source of this branch: feature 013 (PR #127, `b7e6770`) plus the memory lock (`3191a5a`) on the baseline | no |
 | `ac9ba39` | timpani-n with the backup replenisher (PR #85). Line references of the runner | yes |
 | `1678138` | The Event core on top of `ac9ba39`. Line references of the series E tools | no. Its changes came with PR #87, where some line numbers differ |
 | `581bb2e` | Head of PR #87. The `pr` tree of the series S run | yes |

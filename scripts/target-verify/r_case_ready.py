@@ -188,8 +188,8 @@ def consumer_ready(ctx: RunContext) -> bool:
 
 
 def evt_ready(ctx: RunContext) -> bool:
-    """evttask prints nothing before its summary line: ready when its
-    three threads (evttask, cbs_task, evt_poster) exist."""
+    """evttask prints only its memory lock line before its summary line:
+    ready when its three threads (evttask, cbs_task, evt_poster) exist."""
     return _threads_ok(ctx, "consumer", EVT_THREADS)
 
 
