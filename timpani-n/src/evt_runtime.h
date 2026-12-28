@@ -57,7 +57,10 @@ struct EvtRuntimeReport {
     uint32_t current_limit = 0;
 };
 
-using EvtReportCallback = std::function<void(const EvtRuntimeReport&)>;
+/// Receives a report and answers whether it was sent to timpani-o. After
+/// false the receiver has written the failure to the node log; a DMISS
+/// report is then given back (see EvtRuntime), any other report is lost.
+using EvtReportCallback = std::function<bool(const EvtRuntimeReport&)>;
 
 /**
  * @brief Daemon side of the L2 Event object (feature 008 P1) behind a few
@@ -70,6 +73,11 @@ using EvtReportCallback = std::function<void(const EvtRuntimeReport&)>;
  * D, MIT and worker are unchanged keeps its activation (LLD §5.6, retained
  * binding). Removal deactivates with KEEP_RUNNING (worker alive, LLD §5.6
  * protocol 5) and stops the reports of the source.
+ *
+ * A DMISS report that the callback could not send does not use up the one
+ * report of its workload: the claim on the gate is released and the source
+ * is re-armed, so the next miss of the workload over a limit is reported
+ * again, by this source or by the path that claims the workload first.
  *
  * If the object cannot be created, the runtime stays usable: every call
  * logs or returns false and every L2 source stays inactive.
@@ -129,7 +137,10 @@ class EvtRuntime
     bool activate_locked(const EvtBinding& binding, Source& src);
     void deactivate_locked(const std::string& name, Source& src);
     void forward(const EvtFaultReport& report) const;
-    bool workload_dmiss_already_reported(const EvtRuntimeReport& report) const;
+    bool is_gated(const EvtRuntimeReport& report) const;
+    void log_dmiss_held_back(const EvtRuntimeReport& report) const;
+    bool deliver(const EvtRuntimeReport& report) const;
+    void give_back_dmiss(const EvtRuntimeReport& report, uint64_t ticket) const;
 
     const EvtReportCallback on_report_;
     const EvtRuntimeConfig config_;

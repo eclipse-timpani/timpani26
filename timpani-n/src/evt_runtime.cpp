@@ -239,18 +239,46 @@ const timpani_evt_shm* EvtRuntime::object() const
     return owner_.object();
 }
 
-// One DMISS report per workload (DmissReportGate): a miss of a workload
-// that a TT slot or another L2 source already reported is logged only.
-bool EvtRuntime::workload_dmiss_already_reported(
-    const EvtRuntimeReport& report) const
+// One DMISS report per workload (DmissReportGate): only a DMISS report of
+// a runtime with a gate asks it.
+bool EvtRuntime::is_gated(const EvtRuntimeReport& report) const
 {
-    if (report.kind != EvtFaultKind::DMISS || config_.dmiss_gate == nullptr)
-        return false;
-    if (config_.dmiss_gate->claim(report.workload_id_hash)) return false;
+    return report.kind == EvtFaultKind::DMISS && config_.dmiss_gate != nullptr;
+}
+
+// A miss of a workload that a TT slot or another L2 source already
+// reported is logged only.
+void EvtRuntime::log_dmiss_held_back(const EvtRuntimeReport& report) const
+{
     log("L2 DMISS not reported: task=" + report.task_name +
         " count=" + std::to_string(report.count) + ": workload " +
         report.workload_id + " already reported a deadline miss");
-    return true;
+}
+
+// Hands the report to the receiver. False: it was not sent; the receiver
+// (or the line below) has written that to the node log.
+bool EvtRuntime::deliver(const EvtRuntimeReport& report) const
+{
+    if (on_report_) return on_report_(report);
+    log(std::string("L2 fault without a receiver: ") +
+        evt_fault_kind_text(report.kind) + " task=" + report.task_name +
+        " count=" + std::to_string(report.count));
+    return false;
+}
+
+// A DMISS report that was not sent must not use up the one report of its
+// workload: the source reports again at its next miss and the claim goes
+// back to the gate. @ticket is NO_TICKET when the gate was not asked;
+// release() then changes nothing, like for a claim from before a reset.
+void EvtRuntime::give_back_dmiss(const EvtRuntimeReport& report,
+                                 uint64_t ticket) const
+{
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (tracker_ != nullptr) tracker_->rearm_dmiss(report.task_name);
+    }
+    if (config_.dmiss_gate != nullptr)
+        config_.dmiss_gate->release(report.workload_id_hash, ticket);
 }
 
 void EvtRuntime::forward(const EvtFaultReport& report) const
@@ -273,14 +301,17 @@ void EvtRuntime::forward(const EvtFaultReport& report) const
             known = true;
         }
     }
-    if (known && workload_dmiss_already_reported(out)) return;
-    if (!on_report_) {
-        log(std::string("L2 fault without a receiver: ") +
-            evt_fault_kind_text(out.kind) + " task=" + out.task_name +
-            " count=" + std::to_string(out.count));
-        return;
+    uint64_t ticket = DmissReportGate::NO_TICKET;
+    if (known && is_gated(out)) {
+        ticket = config_.dmiss_gate->claim_ticket(out.workload_id_hash);
+        if (ticket == DmissReportGate::NO_TICKET) {
+            log_dmiss_held_back(out);
+            return;
+        }
     }
-    on_report_(out);
+    // Outside mu_: the receiver may block in the send.
+    if (deliver(out) || out.kind != EvtFaultKind::DMISS) return;
+    give_back_dmiss(out, ticket);
 }
 
 }  // namespace node
