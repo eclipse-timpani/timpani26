@@ -164,18 +164,22 @@ isolated cpuset (`/sys/fs/cgroup/rt-isolated`):
 
 ### Option A: Run directly on the host (shell migration)
 
+Both applications lock their memory at start (`mlockall`), so they run as root here. Without
+`CAP_IPC_LOCK` or an unlimited memlock limit an application ends at the lock or at its first
+thread. In a container they get `CAP_IPC_LOCK` (Option B).
+
 **T1 - consumer**
 ```bash
 echo $$ | sudo tee /sys/fs/cgroup/rt-isolated/cgroup.procs
 cd $TIMPANI_ROOT/examples/someip/build
-LD_LIBRARY_PATH=. ./radar_based_fcw/fcw_consumer
+sudo env LD_LIBRARY_PATH=. ./radar_based_fcw/fcw_consumer
 ```
 
 **T2 - producer**
 ```bash
 echo $$ | sudo tee /sys/fs/cgroup/rt-isolated/cgroup.procs
 cd $TIMPANI_ROOT/examples/someip/build
-LD_LIBRARY_PATH=. ./radar_based_fcw/mock_radar_producer
+sudo env LD_LIBRARY_PATH=. ./radar_based_fcw/mock_radar_producer
 ```
 
 ### Option B: Run in Podman containers (recommended)
@@ -189,6 +193,8 @@ LD_LIBRARY_PATH=. ./radar_based_fcw/mock_radar_producer
 - `--ipc=host` and `-v /dev/shm:/dev/shm` so the containers share `/timpani_ttsched` and
   `/timpani_evt` POSIX shared memory with `timpani-n` on the host.
 - `--network=host` so `mock_radar_producer` and `fcw_consumer` can communicate over SOME/IP.
+- `--cap-add=IPC_LOCK` so the applications can lock their memory at start (`mlockall`); without
+  it they end at the lock or at their first thread.
 
 **T1 - consumer (container)**
 ```bash
@@ -199,6 +205,7 @@ sudo podman run -d \
   --cpuset-cpus=2 \
   --ipc=host \
   --network=host \
+  --cap-add=IPC_LOCK \
   -v /dev/shm:/dev/shm \
   -v $TIMPANI_ROOT/examples/someip/build:/app:ro \
   -w /app \
@@ -216,6 +223,7 @@ sudo podman run -d \
   --cpuset-cpus=2 \
   --ipc=host \
   --network=host \
+  --cap-add=IPC_LOCK \
   -v /dev/shm:/dev/shm \
   -v $TIMPANI_ROOT/examples/someip/build:/app:ro \
   -w /app \
@@ -270,8 +278,8 @@ up to a few milliseconds after the job ends.
 
 Restart T1 and T2 for each case. A restarted application has new thread ids, so also **restart T4
 (timpani-n)**: when it reconnects, timpani-o replays the stored table and the new threads are
-registered. Run the commands from `$TIMPANI_ROOT/examples/someip/build` with
-`export LD_LIBRARY_PATH=.`.
+registered. Run the commands as root from `$TIMPANI_ROOT/examples/someip/build`, each with
+`sudo env LD_LIBRARY_PATH=.` in front, as in Section 4 Option A.
 
 | Case | T1 (consumer) | T2 (producer) | Evidence |
 |---|---|---|---|

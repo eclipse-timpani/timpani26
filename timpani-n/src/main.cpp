@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <sched.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -53,6 +54,26 @@
 volatile sig_atomic_t g_shutdown = 0;
 
 void signal_handler(int /* signum */) { g_shutdown = 1; }
+
+// Keeps every page of the daemon in RAM, the pages mapped later (thread
+// stacks, heap growth) included: a page fault in a Timer Master or
+// monitor thread is a delay that no deadline accounts for. Compaction
+// leaves locked pages in place only while vm.compact_unevictable_allowed
+// is 0, the default of a PREEMPT_RT kernel. The daemon does not start
+// without the lock. Needs CAP_IPC_LOCK or an unlimited RLIMIT_MEMLOCK.
+static bool lock_process_memory()
+{
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        std::cerr << "[main] mlockall(MCL_CURRENT | MCL_FUTURE) failed: "
+                  << std::strerror(errno)
+                  << " (CAP_IPC_LOCK or an unlimited memlock limit is needed)"
+                  << std::endl;
+        return false;
+    }
+    std::cout << "[main] memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)"
+              << std::endl;
+    return true;
+}
 
 // Set by CMake (option TIMPANI_SCX_ENQ_LAST); 0 when built without it.
 #ifndef TIMPANI_SCX_ENQ_LAST
@@ -506,6 +527,12 @@ int main(int argc, char** argv)
                      "without CONFIG_TRACE_BPF_EVENT=ON."
                   << std::endl;
 #endif
+    }
+
+    // Before the BPF programs load and before any thread starts, so that
+    // every later mapping is locked as it is made.
+    if (!lock_process_memory()) {
+        return 1;
     }
 
     try {

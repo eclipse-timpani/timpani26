@@ -309,6 +309,7 @@ timpani-n requires elevated privileges for BPF and real-time scheduling:
 | `CAP_SYS_ADMIN` | sched_ext, BPF map operations |
 | `CAP_SYS_NICE` | Real-time priority (SCHED_FIFO) |
 | `CAP_SYS_RESOURCE` | setrlimit for memlock |
+| `CAP_IPC_LOCK` | mlockall at start (the daemon does not start without it) |
 
 These are configured in the systemd unit file with security hardening:
 - `ProtectSystem=strict`

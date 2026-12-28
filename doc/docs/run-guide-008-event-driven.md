@@ -97,7 +97,7 @@ Applications first (all cases except "Late start"):
 | Step | Command (repository root unless `cd` is shown) | Check |
 |:--|:--|:--|
 | 1. TIMPANI-O | `build/o/timpani-o -c <node file>` | `OrchestratorServer listening on port 50060` |
-| 2. Application | `cd build/sa && LD_LIBRARY_PATH=. ./evttask ...`, or `cd build/ex && LD_LIBRARY_PATH=. ./radar_based_fcw/fcw_consumer` and `./radar_based_fcw/mock_radar_producer` | FCW consumer: `[fcw] Event source opened: cbs_task (libtimpani_evt)`; producer: `[radar] Using ttsched futex wakeup (/timpani_ttsched SHM)...`; `evttask` prints nothing before it ends |
+| 2. Application | `cd build/sa && sudo env LD_LIBRARY_PATH=. ./evttask ...`, or `cd build/ex && sudo env LD_LIBRARY_PATH=. ./radar_based_fcw/fcw_consumer` and `sudo env LD_LIBRARY_PATH=. ./radar_based_fcw/mock_radar_producer` (as root: each locks its memory with `mlockall` at start; without `CAP_IPC_LOCK` or an unlimited memlock limit it ends at the lock or at its first thread) | All three: `memory locked: mlockall(MCL_CURRENT \| MCL_FUTURE)`. FCW consumer: `[fcw] Event source opened: cbs_task (libtimpani_evt)`; producer: `[radar] Using ttsched futex wakeup (/timpani_ttsched SHM)...`; `evttask` prints nothing else before it ends |
 | 3. TIMPANI-N | `sudo build/n-on/timpani-n -n node1 127.0.0.1` | `[EvtShmOwner] shm /timpani_evt created, instance_id <n>`; TIMPANI-O: `[Orchestrator] Node connected: node1` |
 | 4. Workload | `<venv>/bin/python3 -u scripts/mock_pullpiri.py --host 127.0.0.1 --port 50052 --config <workload file>` | `[mock_pullpiri] ✓ Success for 'verify_wl_cbs' (status=0)`; TIMPANI-O: `[Orchestrator] TableApplied from node1 table=table_v1 success=1` |
 
@@ -135,7 +135,8 @@ until `/sys/kernel/sched_ext/state` is `disabled`. Then `SIGINT` to the FCW appl
 ## 4. `evttask` (no SOME/IP)
 
 Build `build/n-on`, two-CPU node file, both workloads (the target runs also started
-`mock_radar_producer` for `tt_task`). Every case starts `./evttask --name cbs_task --drain-ms 5000` plus:
+`mock_radar_producer` for `tt_task`). Every case starts `./evttask --name cbs_task --drain-ms 5000`
+(with the prefix of section 3, step 2) plus:
 
 | Case | Extra options | What it does |
 |:--|:--|:--|
