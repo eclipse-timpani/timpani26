@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <time.h>
 
 #include "timpani_evt.h"
@@ -586,6 +587,18 @@ int main(int argc, char** argv)
         perror(APP_NAME ": sigaction");
         return EXIT_CHECK_FAILED;
     }
+    /* Before the threads start: their stacks are locked as they are
+     * mapped. A page fault in a Job is a delay that no deadline accounts
+     * for, so the program does not run without the lock (CAP_IPC_LOCK or
+     * an unlimited memlock limit is needed; without them it ends here or
+     * at its first thread). */
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        fprintf(stderr, "%s: mlockall(MCL_CURRENT | MCL_FUTURE) failed: %s\n",
+                APP_NAME, strerror(errno));
+        return EXIT_CHECK_FAILED;
+    }
+    fprintf(stderr, "%s: memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)\n",
+            APP_NAME);
     rc = pthread_create(&worker, NULL, worker_main, NULL);
     if (rc == 0) rc = pthread_create(&poster, NULL, poster_main, NULL);
     if (rc != 0) {
