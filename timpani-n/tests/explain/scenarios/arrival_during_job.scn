@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: Events that arrive before the worker sleeps (REQ-008 R2
 # and R3; DDR-008 D-04 (P-a), boundary condition: the next Job starts
 # without a kernel activation).

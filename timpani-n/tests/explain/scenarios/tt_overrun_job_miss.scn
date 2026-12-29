@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: a TT run past its slot end makes a CBS Job miss.
 # Same contracts as tt_preempts_job. Job 1 starts at 9000 us and is
 # preempted by the release at 10000 us with 1000 us of budget left. The

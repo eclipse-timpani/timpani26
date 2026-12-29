@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: a TT release preempts a CBS Job and delays it.
 # Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T); example TT
 # task: period 10 ms, wcet 2 ms, deadline 5 ms. Admission term of the

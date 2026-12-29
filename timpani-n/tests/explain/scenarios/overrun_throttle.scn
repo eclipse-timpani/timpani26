@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: Job 1 needs 3000 us of CPU, more than its 2000 us budget.
 # Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T).
 # The run ends when the budget is used up (the slice is not modelled). The

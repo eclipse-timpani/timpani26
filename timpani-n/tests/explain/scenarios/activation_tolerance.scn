@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: the activation tolerance CBS_ACT_TOL_US (50 us, maps.h)
 # of rule 1 (DDR-008 D-04 rule 5).
 # Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T = 20 ms).

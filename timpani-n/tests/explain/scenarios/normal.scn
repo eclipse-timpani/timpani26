@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: one Job per period, inside budget and deadline.
 # Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T).
 # Each Event wakes the sleeping worker (post, then activate). The Job

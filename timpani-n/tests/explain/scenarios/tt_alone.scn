@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: a TT task on its own, five releases.
 # Example TT task (DDR-007 §5 brake): period 10 ms, wcet 2 ms (the slot),
 # deadline 5 ms, max_dmiss 1 (current_limit). The CBS server of the CPU is

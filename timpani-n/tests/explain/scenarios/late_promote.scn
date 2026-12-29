@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: as overrun_throttle, but the promotion comes late and a
 # second Event waits behind the throttled Job.
 # Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T).

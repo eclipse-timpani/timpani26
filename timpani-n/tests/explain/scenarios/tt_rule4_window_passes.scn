@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: job_fsm.h rule 4 with TT as the reason the server waits.
 # TT task: period 10 ms, wcet 4 ms, deadline 5 ms. CBS contract: C = 1.5 ms,
 # T = 4 ms (chosen so that the window ends inside the TT run), D = 6 ms,

@@ -1,3 +1,8 @@
+<!--
+* SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+* SPDX-License-Identifier: MIT
+-->
+
 # Explain mode: CBS budget rules, TT tasks and Jobs, step by step
 
 > **MODEL, NOT A MEASUREMENT.** Everything this tool prints is computed on
@@ -188,6 +193,9 @@ The golden files are written by hand from the rules below, never copied
 from runner output. When a rule in `job_fsm.h` or a constant in `maps.h`
 (`CBS_ACT_TOL_US` = 50) changes, the golden files change with it; that is
 intended.
+
+The golden files are JSON Lines, which has no comments, so they carry no
+SPDX header. They are under the MIT license like the rest of the directory.
 
 ## Time
 

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: a promotion that is late because a TT task is active.
 # Contract: C = 2 ms, T = 13 ms (chosen so that the window ends inside a
 # TT run), D = 15 ms, MIT = 20 ms; example TT task (period 10 ms, wcet

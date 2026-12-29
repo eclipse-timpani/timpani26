@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: an Event arrival inside the current window keeps the budget.
 # Example contract: C = 2 ms, T = 20 ms, D = 5 ms (MIT = T = 20 ms).
 # Job 1 uses 1500 us and leaves 500 us. Event 2 arrives at 8000 us; its

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: the window has moved after an MIT violation (DDR-008 D-04,
 # "Behavior after a violation", the whole worked example).
 # Contract of the example: T_s = MIT = 18 ms, C = 2 ms; each Job uses the

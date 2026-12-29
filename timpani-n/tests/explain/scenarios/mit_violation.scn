@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+#
 # MODEL scenario: an MIT violation and what it costs (DDR-008 D-04,
 # "Behavior after a violation", worked example up to t = 20 ms).
 # Contract of the example: T_s = MIT = 18 ms, C = 2 ms; each Job uses the

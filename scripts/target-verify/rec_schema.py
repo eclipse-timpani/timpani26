@@ -2,7 +2,8 @@
 # SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
 # SPDX-License-Identifier: MIT
 """
-The shared record format "timpani-rec/1" of the target-verify tools.
+The shared record format "timpani-rec/1" of the target-verify tools. Its
+first consumer is the explain viewer (explain_view.py).
 
 A record file is JSON Lines, one record per line, told apart by the key
 "kind". One file is one run, so src, run and clock are written once, in the
