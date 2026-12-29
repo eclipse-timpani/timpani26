@@ -7,17 +7,16 @@
 // TT task holds the CPU (README.md, "Scenario file format", "TT release
 // times", "Output format", "Deadline steps"). Times are model us.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::Op;
 using explain::ScenarioResult;
@@ -40,15 +39,18 @@ TEST(TtScenarioTest, TtLinePlacementErrorsNameTheLine)
     // Arrange
     const std::string c = CONTRACT_HEAD;
     const std::string t = TT_LINE;
-    const std::vector<std::tuple<std::vector<std::string>, std::size_t,
-                                 std::string>>
+    const std::vector<
+        std::tuple<std::vector<std::string>, std::size_t, std::string>>
         cases = {
             {{t, c, "0 tt_release"}, 1, "tt line before the contract line"},
-            {{c, "0 tt_release", t}, 3,
+            {{c, "0 tt_release", t},
+             3,
              "tt line after an input: it must follow the contract line"},
-            {{c, t, t, "0 tt_release"}, 3,
+            {{c, t, t, "0 tt_release"},
+             3,
              "a second tt line: the model has one TT task"},
-            {{c, t, "0 tt_release", t}, 4,
+            {{c, t, "0 tt_release", t},
+             4,
              "tt line after an input: it must follow the contract line"}};
 
     for (const auto& item : cases) {
@@ -84,23 +86,25 @@ TEST(TtScenarioTest, TtLineWithoutReleaseIsErrorAtTheTtLine)
     // Assert
     EXPECT_EQ(result.exit_code, explain::EXIT_SCENARIO);
     EXPECT_EQ(result.error_line, 3u);
-    EXPECT_EQ(result.error, "tt line without a tt_release: the model needs "
-                            "the first release time");
+    EXPECT_EQ(result.error,
+              "tt line without a tt_release: the model needs "
+              "the first release time");
 }
 
 TEST(TtScenarioTest, FirstReleaseThatLeavesOutAnEarlierOneIsError)
 {
     // Act
     const ScenarioRun late = run_tt({"0 post", "10000 tt_release"});
-    const ScenarioRun fine = run_tt({"1 tt_release", "1 tt_run_start",
-                                     "2 tt_sleep", "10000 post"});
+    const ScenarioRun fine =
+        run_tt({"1 tt_release", "1 tt_run_start", "2 tt_sleep", "10000 post"});
 
     // Assert
     EXPECT_EQ(late.exit_code, explain::EXIT_SCENARIO);
     EXPECT_EQ(late.error_line, 4u);
-    EXPECT_EQ(late.error, "first tt_release at 10000 leaves out the release "
-                          "at 0: the Timer Master releases the TT task every "
-                          "period_us");
+    EXPECT_EQ(late.error,
+              "first tt_release at 10000 leaves out the release "
+              "at 0: the Timer Master releases the TT task every "
+              "period_us");
     EXPECT_EQ(fine.exit_code, explain::EXIT_SCENARIO);
     EXPECT_EQ(fine.error_line, 6u); /* Job 1 not done, not a TT error */
 }
@@ -129,13 +133,14 @@ TEST(TtScenarioTest, ParseErrorsComeBeforeTheWholeFileChecks)
 TEST(TtScenarioTest, ReleaseRuleErrorIsReportedAtTheInputLine)
 {
     // Act: the release at 10000 is missing before the post at 10001
-    const ScenarioRun result = run_tt({"0 tt_release", "0 tt_run_start",
-                                       "100 tt_sleep", "10001 post"});
+    const ScenarioRun result = run_tt(
+        {"0 tt_release", "0 tt_run_start", "100 tt_sleep", "10001 post"});
 
     // Assert
     EXPECT_EQ(result.error_line, 6u);
-    EXPECT_EQ(result.error, "tt_release at 10000 is missing: the Timer Master "
-                            "releases the TT task every period_us");
+    EXPECT_EQ(result.error,
+              "tt_release at 10000 is missing: the Timer Master "
+              "releases the TT task every period_us");
 }
 
 // ------------------------------------------------- deadline step and TT
@@ -144,11 +149,12 @@ TEST(TtScenarioTest, DeadlineStepWhileTtHoldsTheCpuCarriesTheHoldFlag)
 {
     // Arrange: Job 1 (deadline 14000) waits for a TT run until 14500
     const std::vector<std::string> inputs = {
-        "0 tt_release",  "0 tt_run_start", "2000 tt_sleep", "9000 post",
-        "9000 activate", "9000 enqueue",   "9000 run_start",
-        "10000 tt_release", "10000 run_end", "10000 enqueue",
-        "10000 tt_run_start", "14500 tt_sleep", "14500 run_start",
-        "15500 done", "15500 run_end", "15500 sleep"};
+        "0 tt_release",    "0 tt_run_start",     "2000 tt_sleep",
+        "9000 post",       "9000 activate",      "9000 enqueue",
+        "9000 run_start",  "10000 tt_release",   "10000 run_end",
+        "10000 enqueue",   "10000 tt_run_start", "14500 tt_sleep",
+        "14500 run_start", "15500 done",         "15500 run_end",
+        "15500 sleep"};
 
     // Act
     const ScenarioRun result = run_tt(inputs);
@@ -185,22 +191,22 @@ TEST(TtFormatTest, FormatsTtContractLineWithTheDesignBlockingTerm)
 TEST(TtFormatTest, RunScenarioPrintsTheTtContractSecond)
 {
     // Act
-    const ScenarioResult result = explain::run_scenario(
-        {CONTRACT_HEAD, TT_LINE, "0 tt_release"});
+    const ScenarioResult result =
+        explain::run_scenario({CONTRACT_HEAD, TT_LINE, "0 tt_release"});
 
     // Assert
     ASSERT_EQ(result.exit_code, explain::EXIT_OK) << result.error;
     ASSERT_EQ(result.lines.size(), 3u);
-    EXPECT_EQ(result.lines[1], explain::format_tt_contract(
-                                   explain_test::brake_tt(),
-                                   explain_test::DEADLINE_US));
+    EXPECT_EQ(result.lines[1],
+              explain::format_tt_contract(explain_test::brake_tt(),
+                                          explain_test::DEADLINE_US));
 }
 
 TEST(TtFormatTest, FormatsTtSleepStepWithMissFieldsInFixedOrder)
 {
     // Arrange
-    const ScenarioRun result = run_tt({"0 tt_release", "0 tt_run_start",
-                                       "5500 tt_sleep"});
+    const ScenarioRun result =
+        run_tt({"0 tt_release", "0 tt_run_start", "5500 tt_sleep"});
     ASSERT_EQ(result.exit_code, explain::EXIT_OK) << result.error;
 
     // Act
@@ -223,12 +229,12 @@ TEST(TtFormatTest, FormatsTtSleepStepWithMissFieldsInFixedOrder)
 TEST(TtFormatTest, FormatsRunStartWithSliceAndTtActive)
 {
     // Arrange
-    const ScenarioRun result = run_tt(
-        {"0 tt_release", "0 tt_run_start", "2000 tt_sleep", "9000 post",
-         "9000 activate", "9000 enqueue", "9000 run_start",
-         "10000 tt_release", "10000 run_end", "10000 enqueue",
-         "10000 tt_run_start", "12000 tt_sleep", "12000 run_start",
-         "13000 done", "13000 run_end", "13000 sleep"});
+    const ScenarioRun result =
+        run_tt({"0 tt_release", "0 tt_run_start", "2000 tt_sleep", "9000 post",
+                "9000 activate", "9000 enqueue", "9000 run_start",
+                "10000 tt_release", "10000 run_end", "10000 enqueue",
+                "10000 tt_run_start", "12000 tt_sleep", "12000 run_start",
+                "13000 done", "13000 run_end", "13000 sleep"});
     ASSERT_EQ(result.exit_code, explain::EXIT_OK) << result.error;
 
     // Act

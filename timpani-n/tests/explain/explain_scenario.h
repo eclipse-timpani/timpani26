@@ -21,8 +21,7 @@
 
 #include "explain_format.h"
 
-namespace explain
-{
+namespace explain {
 
 /* Applied steps of a whole file (contract lines not included). */
 struct ScenarioRun {
@@ -42,8 +41,7 @@ struct ScenarioResult {
     std::string error;
 };
 
-namespace detail
-{
+namespace detail {
 
 struct NumberedInput {
     std::size_t line = 0;
@@ -90,8 +88,9 @@ inline std::optional<ScenarioRun> accept_tt(const ParsedScenario& parsed,
     if (!parsed.contract)
         return line_error(line, "tt line before the contract line");
     if (!parsed.inputs.empty())
-        return line_error(line, "tt line after an input: it must follow the "
-                                "contract line");
+        return line_error(line,
+                          "tt line after an input: it must follow the "
+                          "contract line");
     if (parsed.tt)
         return line_error(line, "a second tt line: the model has one TT task");
     *next = parsed;
@@ -107,8 +106,7 @@ inline std::optional<ScenarioRun> accept_parsed(const ParsedScenario& parsed,
 {
     *next = parsed;
     if (item.kind == LineKind::Contract) {
-        if (parsed.contract)
-            return line_error(line, "second contract line");
+        if (parsed.contract) return line_error(line, "second contract line");
         next->contract = item.contract;
     } else if (item.kind == LineKind::Tt) {
         return accept_tt(parsed, item.tt, line, next);
@@ -127,20 +125,16 @@ inline std::optional<ScenarioRun> parse_scenario(
     ParsedScenario progress;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const ParseResult item = parse_line(lines[i]);
-        if (!item.ok)
-            return line_error(i + 1, item.error);
+        if (!item.ok) return line_error(i + 1, item.error);
         ParsedScenario next;
         const std::optional<ScenarioRun> error =
             accept_parsed(progress, item.line, i + 1, &next);
-        if (error)
-            return error;
+        if (error) return error;
         progress = next;
     }
     const std::size_t last_line = lines.empty() ? 1 : lines.size();
-    if (!progress.contract)
-        return line_error(last_line, "no contract line");
-    if (progress.inputs.empty())
-        return line_error(last_line, "no inputs");
+    if (!progress.contract) return line_error(last_line, "no contract line");
+    if (progress.inputs.empty()) return line_error(last_line, "no inputs");
     *parsed = progress;
     return std::nullopt;
 }
@@ -148,8 +142,7 @@ inline std::optional<ScenarioRun> parse_scenario(
 inline std::optional<NumberedInput> first_release(const ParsedScenario& p)
 {
     for (const NumberedInput& item : p.inputs) {
-        if (item.input.op == Op::TtRelease)
-            return item;
+        if (item.input.op == Op::TtRelease) return item;
     }
     return std::nullopt;
 }
@@ -157,23 +150,21 @@ inline std::optional<NumberedInput> first_release(const ParsedScenario& p)
 /* Pass 2: the whole-file TT checks, before the first input is applied. */
 inline std::optional<ScenarioRun> check_tt_file(const ParsedScenario& p)
 {
-    if (!p.tt)
-        return std::nullopt;
+    if (!p.tt) return std::nullopt;
     const std::optional<NumberedInput> release = first_release(p);
     if (!release)
-        return line_error(p.tt_line, "tt line without a tt_release: the "
-                                     "model needs the first release time");
+        return line_error(p.tt_line,
+                          "tt line without a tt_release: the "
+                          "model needs the first release time");
     const std::string error = first_release_error(
         *p.tt, p.inputs.front().input.t_us, release->input.t_us);
-    if (!error.empty())
-        return line_error(release->line, error);
+    if (!error.empty()) return line_error(release->line, error);
     return std::nullopt;
 }
 
 inline ModelState scenario_initial_state(const ParsedScenario& p)
 {
-    if (!p.tt)
-        return initial_state(*p.contract);
+    if (!p.tt) return initial_state(*p.contract);
     return initial_state(*p.contract, *p.tt, first_release(p)->input.t_us);
 }
 
@@ -191,9 +182,10 @@ inline ScenarioProgress with_deadline_steps(const ScenarioProgress& progress,
     return next;
 }
 
-inline std::optional<ScenarioRun> accept_input(
-    const ScenarioProgress& progress, const Contract& contract,
-    const NumberedInput& item, ScenarioProgress* next)
+inline std::optional<ScenarioRun> accept_input(const ScenarioProgress& progress,
+                                               const Contract& contract,
+                                               const NumberedInput& item,
+                                               ScenarioProgress* next)
 {
     const Input& input = item.input;
     if (progress.last_t_us && input.t_us < *progress.last_t_us)
@@ -210,8 +202,7 @@ inline std::optional<ScenarioRun> accept_input(
     next->state = applied.step.state;
     next->last_t_us = input.t_us;
     next->steps.push_back(applied.step);
-    if (input.op == Op::Post)
-        next->post_lines.push_back(item.line);
+    if (input.op == Op::Post) next->post_lines.push_back(item.line);
     return std::nullopt;
 }
 
@@ -236,13 +227,11 @@ inline std::optional<ScenarioRun> apply_scenario(const ParsedScenario& p,
         ScenarioProgress next;
         const std::optional<ScenarioRun> error =
             accept_input(progress, *p.contract, item, &next);
-        if (error)
-            return error;
+        if (error) return error;
         progress = next;
     }
     const std::optional<ScenarioRun> end_error = check_end(progress);
-    if (end_error)
-        return end_error;
+    if (end_error) return end_error;
     *done = progress;
     return std::nullopt;
 }
@@ -254,13 +243,10 @@ inline ScenarioRun run_scenario_steps(const std::vector<std::string>& lines)
 {
     detail::ParsedScenario parsed;
     std::optional<ScenarioRun> error = detail::parse_scenario(lines, &parsed);
-    if (!error)
-        error = detail::check_tt_file(parsed);
+    if (!error) error = detail::check_tt_file(parsed);
     detail::ScenarioProgress progress;
-    if (!error)
-        error = detail::apply_scenario(parsed, &progress);
-    if (error)
-        return *error;
+    if (!error) error = detail::apply_scenario(parsed, &progress);
+    if (error) return *error;
 
     ScenarioRun run;
     run.exit_code = EXIT_OK;
@@ -278,8 +264,7 @@ inline ScenarioResult run_scenario(const std::vector<std::string>& lines)
     result.exit_code = run.exit_code;
     result.error_line = run.error_line;
     result.error = run.error;
-    if (run.exit_code != EXIT_OK)
-        return result;
+    if (run.exit_code != EXIT_OK) return result;
     result.lines.push_back(format_contract(*run.contract));
     if (run.tt_contract)
         result.lines.push_back(

@@ -21,14 +21,13 @@
 #include "explain_tt.h"
 #include "job_fsm.h"
 
-namespace explain
-{
+namespace explain {
 
 constexpr __u64 VALUE_MAX = 4294967295ULL;   /* t_us, period_us, deadline_us,
                                                 mit_us */
 constexpr std::size_t VALUE_MAX_DIGITS = 10; /* digits of VALUE_MAX */
 constexpr std::size_t TASK_NAME_MAX = 64;
-constexpr std::size_t INPUT_TOKENS = 2;      /* <t_us> <op> */
+constexpr std::size_t INPUT_TOKENS = 2; /* <t_us> <op> */
 
 /* Scenario inputs. Post and Done belong to the Event/Job layer (restated
  * from libtimpani_evt; no job_fsm.h call); Activate .. Sleep and
@@ -96,13 +95,9 @@ struct ParseResult {
     std::string error;
 };
 
-namespace detail
-{
+namespace detail {
 
-inline bool is_blank(char ch)
-{
-    return ch == ' ' || ch == '\t';
-}
+inline bool is_blank(char ch) { return ch == ' ' || ch == '\t'; }
 
 inline std::string strip_cr(const std::string& text)
 {
@@ -120,28 +115,23 @@ inline std::vector<std::string> tokenize(const std::string& text)
             current += ch;
             continue;
         }
-        if (!current.empty())
-            tokens.push_back(current);
+        if (!current.empty()) tokens.push_back(current);
         current.clear();
     }
-    if (!current.empty())
-        tokens.push_back(current);
+    if (!current.empty()) tokens.push_back(current);
     return tokens;
 }
 
 /* Decimal digits only, no sign, at most `max`. */
 inline std::optional<__u64> parse_uint(const std::string& token, __u64 max)
 {
-    if (token.empty() || token.size() > VALUE_MAX_DIGITS)
-        return std::nullopt;
+    if (token.empty() || token.size() > VALUE_MAX_DIGITS) return std::nullopt;
     __u64 value = 0;
     for (char ch : token) {
-        if (ch < '0' || ch > '9')
-            return std::nullopt;
+        if (ch < '0' || ch > '9') return std::nullopt;
         value = value * 10 + static_cast<__u64>(ch - '0');
     }
-    if (value > max)
-        return std::nullopt;
+    if (value > max) return std::nullopt;
     return value;
 }
 
@@ -150,10 +140,14 @@ inline std::optional<__u64> parse_uint(const std::string& token, __u64 max)
 inline const std::vector<std::pair<std::string, Op>>& op_names()
 {
     static const std::vector<std::pair<std::string, Op>> names = {
-        {"post", Op::Post},          {"activate", Op::Activate},
-        {"enqueue", Op::Enqueue},    {"run_start", Op::RunStart},
-        {"run_end", Op::RunEnd},     {"promote", Op::Promote},
-        {"done", Op::Done},          {"sleep", Op::Sleep},
+        {"post", Op::Post},
+        {"activate", Op::Activate},
+        {"enqueue", Op::Enqueue},
+        {"run_start", Op::RunStart},
+        {"run_end", Op::RunEnd},
+        {"promote", Op::Promote},
+        {"done", Op::Done},
+        {"sleep", Op::Sleep},
         {"replenish_check", Op::ReplenishCheck},
         {"tt_release", Op::TtRelease},
         {"tt_run_start", Op::TtRunStart},
@@ -166,8 +160,7 @@ constexpr const char* DEADLINE_OP_NAME = "deadline";
 inline std::optional<Op> parse_op(const std::string& token)
 {
     for (const auto& item : op_names()) {
-        if (item.first == token)
-            return item.second;
+        if (item.first == token) return item.second;
     }
     return std::nullopt;
 }
@@ -190,8 +183,7 @@ inline ParseResult parse_input(const std::vector<std::string>& tokens)
     if (tokens.size() > INPUT_TOKENS)
         return parse_error("extra token '" + tokens[INPUT_TOKENS] + "'");
     const std::optional<Op> op = parse_op(tokens[1]);
-    if (!op)
-        return parse_error("unknown op '" + tokens[1] + "'");
+    if (!op) return parse_error("unknown op '" + tokens[1] + "'");
 
     ParseResult result;
     result.ok = true;
@@ -209,11 +201,9 @@ inline bool is_task_char(char ch)
 
 inline bool is_valid_task_name(const std::string& name)
 {
-    if (name.empty() || name.size() > TASK_NAME_MAX)
-        return false;
+    if (name.empty() || name.size() > TASK_NAME_MAX) return false;
     for (char ch : name) {
-        if (!is_task_char(ch))
-            return false;
+        if (!is_task_char(ch)) return false;
     }
     return true;
 }
@@ -223,8 +213,7 @@ inline std::optional<std::string> key_value(const std::string& token,
                                             const std::string& key)
 {
     const std::string prefix = key + "=";
-    if (token.compare(0, prefix.size(), prefix) != 0)
-        return std::nullopt;
+    if (token.compare(0, prefix.size(), prefix) != 0) return std::nullopt;
     return token.substr(prefix.size());
 }
 
@@ -280,15 +269,13 @@ inline std::optional<KeyedFields> keyed_values(
 {
     const std::optional<std::vector<std::string>> required =
         required_values(tokens, keys, prefix, error);
-    if (!required)
-        return std::nullopt;
+    if (!required) return std::nullopt;
 
     std::size_t next = keys.size() + 1;
     std::optional<std::string> last;
     if (next < tokens.size()) {
         last = key_value(tokens[next], optional_key);
-        if (last)
-            ++next;
+        if (last) ++next;
     }
     if (next < tokens.size()) {
         *error = prefix + "extra token '" + tokens[next] + "'";
@@ -309,8 +296,7 @@ inline std::optional<ContractFields> contract_values(
 inline std::optional<__u32> parse_positive_u32(const std::string& text)
 {
     const std::optional<__u64> value = parse_uint(text, VALUE_MAX);
-    if (!value || *value == 0)
-        return std::nullopt;
+    if (!value || *value == 0) return std::nullopt;
     return static_cast<__u32>(*value);
 }
 
@@ -318,8 +304,7 @@ inline std::optional<__u32> parse_positive_u32(const std::string& text)
 inline std::optional<__u32> resolve_mit(const std::optional<std::string>& text,
                                         __u32 period_us, std::string* error)
 {
-    if (!text)
-        return period_us;
+    if (!text) return period_us;
     const std::optional<__u32> mit = parse_positive_u32(*text);
     if (!mit)
         *error = "contract: invalid mit_us '" + *text +
@@ -373,17 +358,14 @@ inline ParseResult build_contract(const ContractFields& fields)
         return parse_error("contract: invalid budget_us '" + values[1] +
                            "': expected 1 <= budget_us <= period_us");
     if (!deadline)
-        return parse_error("contract: invalid deadline_us '" + values[3] +
-                           "'");
+        return parse_error("contract: invalid deadline_us '" + values[3] + "'");
     std::string error;
     const std::optional<__u32> mit =
         resolve_mit(fields.optional, *period, &error);
-    if (!mit)
-        return parse_error(error);
+    if (!mit) return parse_error(error);
     const Contract contract{values[0], *budget, *period, *deadline, *mit};
     const std::string check_error = contract_check_error(contract);
-    if (!check_error.empty())
-        return parse_error(check_error);
+    if (!check_error.empty()) return parse_error(check_error);
     return contract_result(contract);
 }
 
@@ -392,8 +374,7 @@ inline ParseResult parse_contract(const std::vector<std::string>& tokens)
     std::string error;
     const std::optional<ContractFields> fields =
         contract_values(tokens, &error);
-    if (!fields)
-        return parse_error(error);
+    if (!fields) return parse_error(error);
     return build_contract(*fields);
 }
 
@@ -439,8 +420,7 @@ inline std::optional<std::vector<__u32>> tt_times(
 inline std::optional<__u32> tt_max_dmiss(const std::optional<std::string>& text,
                                          std::string* error)
 {
-    if (!text)
-        return MAX_DMISS_DEFAULT;
+    if (!text) return MAX_DMISS_DEFAULT;
     const std::optional<__u64> value = parse_uint(*text, VALUE_MAX);
     if (!value) {
         *error = tt_value_error(MAX_DMISS_KEY, *text, "0..4294967295");
@@ -469,17 +449,14 @@ inline ParseResult build_tt(const KeyedFields& fields)
                            "': 1 to 64 characters of A-Z a-z 0-9 _ . -");
     std::string error;
     const std::optional<std::vector<__u32>> times = tt_times(values, &error);
-    if (!times)
-        return parse_error(error);
-    const std::optional<__u32> max_dmiss = tt_max_dmiss(fields.optional,
-                                                        &error);
-    if (!max_dmiss)
-        return parse_error(error);
+    if (!times) return parse_error(error);
+    const std::optional<__u32> max_dmiss =
+        tt_max_dmiss(fields.optional, &error);
+    if (!max_dmiss) return parse_error(error);
     const TtContract tt{values[0], (*times)[0], (*times)[1], (*times)[2],
                         *max_dmiss};
     const std::string check_error = tt_check_error(tt);
-    if (!check_error.empty())
-        return parse_error(check_error);
+    if (!check_error.empty()) return parse_error(check_error);
     return tt_result(tt);
 }
 
@@ -488,8 +465,7 @@ inline ParseResult parse_tt(const std::vector<std::string>& tokens)
     std::string error;
     const std::optional<KeyedFields> fields =
         keyed_values(tokens, tt_keys(), MAX_DMISS_KEY, TT_PREFIX, &error);
-    if (!fields)
-        return parse_error(error);
+    if (!fields) return parse_error(error);
     return build_tt(*fields);
 }
 
@@ -498,11 +474,9 @@ inline ParseResult parse_tt(const std::vector<std::string>& tokens)
 /* Name of an op in the output: the scenario name, or "deadline". */
 inline std::string op_name(Op op)
 {
-    if (op == Op::Deadline)
-        return detail::DEADLINE_OP_NAME;
+    if (op == Op::Deadline) return detail::DEADLINE_OP_NAME;
     for (const auto& item : detail::op_names()) {
-        if (item.second == op)
-            return item.first;
+        if (item.second == op) return item.first;
     }
     return "unknown";
 }
@@ -518,10 +492,8 @@ inline ParseResult parse_line(const std::string& text)
         skip.ok = true;
         return skip;
     }
-    if (tokens[0] == "contract")
-        return detail::parse_contract(tokens);
-    if (tokens[0] == "tt")
-        return detail::parse_tt(tokens);
+    if (tokens[0] == "contract") return detail::parse_contract(tokens);
+    if (tokens[0] == "tt") return detail::parse_tt(tokens);
     return detail::parse_input(tokens);
 }
 

@@ -5,15 +5,14 @@
 
 #pragma once
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_scenario.h"
 
-namespace explain_test
-{
+namespace explain_test {
 
 constexpr __u32 BUDGET_US = 2000;
 constexpr __u32 PERIOD_US = 20000;
@@ -90,8 +89,7 @@ inline explain::ApplyResult apply_from(
 // at `first_release_us`.
 inline explain::ApplyResult apply_after_tt(
     const std::vector<explain::Input>& prefix, const explain::Input& input,
-    __u64 first_release_us = 0,
-    const explain::TtContract& tt = brake_tt())
+    __u64 first_release_us = 0, const explain::TtContract& tt = brake_tt())
 {
     return apply_from(
         explain::initial_state(demo_contract(), tt, first_release_us),
@@ -152,8 +150,8 @@ inline std::vector<explain::Input> with(std::vector<explain::Input> inputs,
     return inputs;
 }
 
-inline std::vector<explain::Input> joined(std::vector<explain::Input> first,
-                                          const std::vector<explain::Input>& rest)
+inline std::vector<explain::Input> joined(
+    std::vector<explain::Input> first, const std::vector<explain::Input>& rest)
 {
     first.insert(first.end(), rest.begin(), rest.end());
     return first;
@@ -180,9 +178,9 @@ inline std::vector<explain::Input> running_job()
 // Job 1 uses 1500 us of its 2000 us, is done and the worker sleeps at 1500.
 inline std::vector<explain::Input> job_using_1500_us()
 {
-    return joined(running_job(), {in(1500, explain::Op::Done),
-                                  in(1500, explain::Op::RunEnd),
-                                  in(1500, explain::Op::Sleep)});
+    return joined(running_job(),
+                  {in(1500, explain::Op::Done), in(1500, explain::Op::RunEnd),
+                   in(1500, explain::Op::Sleep)});
 }
 
 // Job 1 uses its whole budget and is throttled at 2000 us (still runnable).

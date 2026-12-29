@@ -7,16 +7,15 @@
 // engine picks the rule the header decides.
 // Times are model microseconds unless a name says otherwise.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::ApplyResult;
 using explain::ApplyStatus;
@@ -71,10 +70,10 @@ TEST(ParseLineTest, ParsesEveryScenarioOpName)
 {
     // Arrange
     const std::vector<std::pair<std::string, Op>> cases = {
-        {"post", Op::Post},          {"activate", Op::Activate},
-        {"enqueue", Op::Enqueue},    {"run_start", Op::RunStart},
-        {"run_end", Op::RunEnd},     {"promote", Op::Promote},
-        {"done", Op::Done},          {"sleep", Op::Sleep}};
+        {"post", Op::Post},       {"activate", Op::Activate},
+        {"enqueue", Op::Enqueue}, {"run_start", Op::RunStart},
+        {"run_end", Op::RunEnd},  {"promote", Op::Promote},
+        {"done", Op::Done},       {"sleep", Op::Sleep}};
 
     for (const auto& item : cases) {
         // Act
@@ -131,9 +130,12 @@ TEST(ParseLineTest, RejectsMalformedInputLinesWithClearMessage)
 {
     // Arrange: line text and a part of the expected message
     const std::vector<std::pair<std::string, std::string>> cases = {
-        {"10 wake", "unknown op 'wake'"}, {"100", "missing op"},
-        {"100 run_end 5", "extra token '5'"}, {"-5 post", "t_us"},
-        {"1x post", "t_us"},              {"+5 post", "t_us"},
+        {"10 wake", "unknown op 'wake'"},
+        {"100", "missing op"},
+        {"100 run_end 5", "extra token '5'"},
+        {"-5 post", "t_us"},
+        {"1x post", "t_us"},
+        {"+5 post", "t_us"},
         {"4294967296 post", "t_us"},
         {"99999999999999999999 post", "t_us"}};
 
@@ -216,8 +218,8 @@ TEST(ParseLineTest, RejectsTaskNameLongerThanLimit)
 {
     // Arrange: every other value is valid
     const std::string name(explain::TASK_NAME_MAX + 1, 'a');
-    const std::string text = "contract task=" + name +
-                             " budget_us=1 period_us=1 deadline_us=1";
+    const std::string text =
+        "contract task=" + name + " budget_us=1 period_us=1 deadline_us=1";
 
     // Act
     const ParseResult result = explain::parse_line(text);
@@ -305,8 +307,9 @@ TEST(ActivateTest, ActivationWhileActiveNamesTheActiveInterval)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "activate needs a sleeping worker (the execution "
-                            "interval is active)");
+    EXPECT_EQ(result.error,
+              "activate needs a sleeping worker (the execution "
+              "interval is active)");
 }
 
 TEST(ActivateTest, ActivationWithoutQueuedJobIsScenarioError)
@@ -316,17 +319,17 @@ TEST(ActivateTest, ActivationWithoutQueuedJobIsScenarioError)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "activate needs a queued Job: in this model only "
-                            "a post wakes the worker");
+    EXPECT_EQ(result.error,
+              "activate needs a queued Job: in this model only "
+              "a post wakes the worker");
 }
 
 TEST(ActivateTest, ApplyLeavesInputStateUnchanged)
 {
     // Arrange
     const Contract contract = demo_contract();
-    const ApplyResult posted =
-        explain::apply_input(explain::initial_state(contract), contract,
-                             in(0, Op::Post));
+    const ApplyResult posted = explain::apply_input(
+        explain::initial_state(contract), contract, in(0, Op::Post));
     const ModelState before = posted.step.state;
     const ModelState copy = before;
 
@@ -365,11 +368,10 @@ TEST(ActivateTest, InitialStateFollowsDaemonSetup)
 TEST(RunTest, FirstRunStartIsFirstRunAndLaterOneIsResume)
 {
     // Arrange
-    const std::vector<Input> first =
-        with(ready_job(), in(100, Op::RunStart));
-    const std::vector<Input> second =
-        joined(first, {in(800, Op::RunEnd), in(800, Op::Enqueue),
-                       in(900, Op::RunStart)});
+    const std::vector<Input> first = with(ready_job(), in(100, Op::RunStart));
+    const std::vector<Input> second = joined(
+        first,
+        {in(800, Op::RunEnd), in(800, Op::Enqueue), in(900, Op::RunStart)});
 
     // Act
     const Step first_step = apply_all(first);
@@ -417,9 +419,10 @@ TEST(RunTest, RunStartWhileThrottledIsScenarioError)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "run_start needs a queued task that may run: "
-                            "enqueue it (R2_ready) or promote it (R3_refill) "
-                            "first");
+    EXPECT_EQ(result.error,
+              "run_start needs a queued task that may run: "
+              "enqueue it (R2_ready) or promote it (R3_refill) "
+              "first");
 }
 
 TEST(RunTest, RunEndWhenNotRunningIsScenarioError)
@@ -476,8 +479,9 @@ TEST(EnqueueTest, EnqueueWhileRunningIsScenarioError)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "enqueue needs an active execution interval that "
-                            "is not running");
+    EXPECT_EQ(result.error,
+              "enqueue needs an active execution interval that "
+              "is not running");
 }
 
 // -------------------------------------------------------------- e. promote
@@ -532,8 +536,9 @@ TEST(PromoteTest, PromoteWhenNotThrottledIsScenarioError)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "promote needs a throttled task that is not "
-                            "running");
+    EXPECT_EQ(result.error,
+              "promote needs a throttled task that is not "
+              "running");
 }
 
 // ---------------------------------------------------------------- f. sleep
@@ -558,8 +563,9 @@ TEST(SleepTest, SleepWhileThrottledIsScenarioError)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "sleep needs a task that has just stopped running "
-                            "(run_end)");
+    EXPECT_EQ(result.error,
+              "sleep needs a task that has just stopped running "
+              "(run_end)");
 }
 
 }  // namespace

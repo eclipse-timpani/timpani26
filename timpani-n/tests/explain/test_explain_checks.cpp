@@ -7,16 +7,15 @@
 // mit_us key, derived_mit_violation on the post step).
 // Times are model microseconds.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::ApplyResult;
 using explain::ApplyStatus;
@@ -54,10 +53,7 @@ std::vector<Input> stopped_without_budget()
     return with(running_job(), in(BUDGET_US, Op::RunEnd));
 }
 
-ParseResult parse(const std::string& text)
-{
-    return explain::parse_line(text);
-}
+ParseResult parse(const std::string& text) { return explain::parse_line(text); }
 
 // ------------------------------------------------------- contract bounds
 
@@ -123,9 +119,9 @@ TEST(ContractCheckTest, RejectsMitBelowPeriodNamingTheDesignAssumption)
 TEST(ContractCheckTest, RejectsDeadlineAboveMitCitingCbs004)
 {
     // Act
-    const ParseResult result =
-        parse("contract task=demo budget_us=2000 period_us=20000 "
-              "deadline_us=25001 mit_us=25000");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=2000 period_us=20000 "
+        "deadline_us=25001 mit_us=25000");
 
     // Assert
     ASSERT_FALSE(result.ok);
@@ -137,9 +133,9 @@ TEST(ContractCheckTest, RejectsDeadlineAboveMitCitingCbs004)
 TEST(ContractCheckTest, DeadlineIsCheckedAgainstTheResolvedMit)
 {
     // Act: no mit_us key, so MIT = period_us = 20000
-    const ParseResult result =
-        parse("contract task=demo budget_us=2000 period_us=20000 "
-              "deadline_us=20001");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=2000 period_us=20000 "
+        "deadline_us=20001");
 
     // Assert
     ASSERT_FALSE(result.ok);
@@ -151,9 +147,9 @@ TEST(ContractCheckTest, DeadlineIsCheckedAgainstTheResolvedMit)
 TEST(ContractCheckTest, MitBelowPeriodIsReportedBeforeDeadlineAboveMit)
 {
     // Act: both checks fail
-    const ParseResult result =
-        parse("contract task=demo budget_us=2000 period_us=20000 "
-              "deadline_us=19000 mit_us=10000");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=2000 period_us=20000 "
+        "deadline_us=19000 mit_us=10000");
 
     // Assert
     ASSERT_FALSE(result.ok);
@@ -165,9 +161,9 @@ TEST(ContractCheckTest, MitBelowPeriodIsReportedBeforeDeadlineAboveMit)
 TEST(ContractCheckTest, AcceptsDeadlineEqualToMit)
 {
     // Act
-    const ParseResult result =
-        parse("contract task=demo budget_us=2000 period_us=20000 "
-              "deadline_us=20000");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=2000 period_us=20000 "
+        "deadline_us=20000");
 
     // Assert
     ASSERT_TRUE(result.ok) << result.error;
@@ -177,9 +173,9 @@ TEST(ContractCheckTest, AcceptsDeadlineEqualToMit)
 TEST(ContractCheckTest, RejectsBudgetAboveDeadlineCitingMod004)
 {
     // Act: C_s = C (REQ-008 §2.9), and MOD-004 / D-09 (4) need C <= D
-    const ParseResult result =
-        parse("contract task=demo budget_us=5001 period_us=20000 "
-              "deadline_us=5000");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=5001 period_us=20000 "
+        "deadline_us=5000");
 
     // Assert
     ASSERT_FALSE(result.ok);
@@ -191,9 +187,9 @@ TEST(ContractCheckTest, RejectsBudgetAboveDeadlineCitingMod004)
 TEST(ContractCheckTest, AcceptsBudgetEqualToDeadline)
 {
     // Act
-    const ParseResult result =
-        parse("contract task=demo budget_us=5000 period_us=20000 "
-              "deadline_us=5000");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=5000 period_us=20000 "
+        "deadline_us=5000");
 
     // Assert
     ASSERT_TRUE(result.ok) << result.error;
@@ -203,9 +199,9 @@ TEST(ContractCheckTest, AcceptsBudgetEqualToDeadline)
 TEST(ContractCheckTest, BudgetIsCheckedAgainstDeadlineWithMitResolved)
 {
     // Act: no mit_us key; C <= T = MIT holds, C <= D does not
-    const ParseResult result =
-        parse("contract task=demo budget_us=2001 period_us=20000 "
-              "deadline_us=2000");
+    const ParseResult result = parse(
+        "contract task=demo budget_us=2001 period_us=20000 "
+        "deadline_us=2000");
 
     // Assert
     ASSERT_FALSE(result.ok);
@@ -252,8 +248,7 @@ TEST(PlaceTest, EnqueueAfterRunEndWithoutBudgetThrottlesInsteadOfRunning)
 TEST(PlaceTest, SleepOfATaskThatNeverRanIsScenarioError)
 {
     // Arrange
-    const std::vector<std::vector<Input>> prefixes = {woken_job(),
-                                                      ready_job()};
+    const std::vector<std::vector<Input>> prefixes = {woken_job(), ready_job()};
 
     for (const auto& prefix : prefixes) {
         // Act
@@ -371,8 +366,8 @@ TEST(MitParseTest, AbsentMitResolvesToPeriod)
 TEST(MitParseTest, RejectsMitOutOfRangeOrNotAnInteger)
 {
     // Arrange
-    const std::vector<std::string> values = {"0", "4294967296", "2k", "",
-                                             "-1", "+20000"};
+    const std::vector<std::string> values = {"0", "4294967296", "2k",
+                                             "",  "-1",         "+20000"};
 
     for (const std::string& value : values) {
         // Act
@@ -414,17 +409,17 @@ TEST(MitParseTest, RejectsMitInWrongPositionOrTwice)
 // Event 1 at 0, processed for 1000 us; then Event 2 at `t_us`.
 Step second_post_at(__u64 t_us)
 {
-    const std::vector<Input> job1 = joined(
-        running_job(),
-        {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Sleep)});
+    const std::vector<Input> job1 =
+        joined(running_job(),
+               {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Sleep)});
     return apply_all(with(job1, in(t_us, Op::Post)));
 }
 
 TEST(MitFlagTest, FirstPostIsNeverAViolation)
 {
     // Act
-    const Step step = apply_all_with(demo_contract_with_mit(4294967295u),
-                                     {in(0, Op::Post)});
+    const Step step =
+        apply_all_with(demo_contract_with_mit(4294967295u), {in(0, Op::Post)});
 
     // Assert
     EXPECT_FALSE(step.flags.is_mit_violation);
@@ -469,9 +464,9 @@ TEST(MitFlagTest, IntervalCountsFromThePreviousPostNotFromTheActivation)
     // Arrange: Event 1 at 0 wakes the worker only at 1000; Event 2 comes
     // exactly one MIT after Event 1 (19000 us after the activation).
     const std::vector<Input> inputs = {
-        in(0, Op::Post),       in(1000, Op::Activate), in(1000, Op::Enqueue),
-        in(1000, Op::RunStart), in(2000, Op::Done),    in(2000, Op::RunEnd),
-        in(2000, Op::Sleep),   in(MIT_US, Op::Post)};
+        in(0, Op::Post),        in(1000, Op::Activate), in(1000, Op::Enqueue),
+        in(1000, Op::RunStart), in(2000, Op::Done),     in(2000, Op::RunEnd),
+        in(2000, Op::Sleep),    in(MIT_US, Op::Post)};
 
     // Act
     const Step step = apply_all(inputs);
@@ -483,16 +478,16 @@ TEST(MitFlagTest, IntervalCountsFromThePreviousPostNotFromTheActivation)
 TEST(MitFlagTest, OnlyThePostStepCarriesTheFlag)
 {
     // Arrange: Event 2 violates the MIT and wakes the worker
-    const std::vector<Input> story = joined(
-        running_job(),
-        {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Sleep),
-         in(8000, Op::Post), in(8000, Op::Activate), in(8000, Op::Enqueue)});
+    const std::vector<Input> story =
+        joined(running_job(), {in(1000, Op::Done), in(1000, Op::RunEnd),
+                               in(1000, Op::Sleep), in(8000, Op::Post),
+                               in(8000, Op::Activate), in(8000, Op::Enqueue)});
     const std::size_t post_index = story.size() - 3;
 
     for (std::size_t i = 0; i < story.size(); ++i) {
         // Act
-        const Step step = apply_all(
-            std::vector<Input>(story.begin(), story.begin() + i + 1));
+        const Step step =
+            apply_all(std::vector<Input>(story.begin(), story.begin() + i + 1));
 
         // Assert
         EXPECT_EQ(step.flags.is_mit_violation, i == post_index)
@@ -504,9 +499,9 @@ TEST(MitFlagTest, ActivationRuleIsTheSameWithAndWithoutViolation)
 {
     // Arrange: identical inputs; post 2 at the period keeps MIT = period
     // and violates MIT = 4294967295.
-    const std::vector<Input> job1 = joined(
-        running_job(),
-        {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Sleep)});
+    const std::vector<Input> job1 =
+        joined(running_job(),
+               {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Sleep)});
     const std::vector<Input> posted = with(job1, in(PERIOD_US, Op::Post));
     const std::vector<Input> story = with(posted, in(PERIOD_US, Op::Activate));
 

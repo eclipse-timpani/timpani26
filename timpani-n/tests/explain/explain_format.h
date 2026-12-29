@@ -18,18 +18,14 @@
 
 #include "explain_engine.h"
 
-namespace explain
-{
+namespace explain {
 
-namespace detail
-{
+namespace detail {
 
 inline std::string interval_state_name(__u8 job_state)
 {
-    if (job_state == JOB_WAITING)
-        return "waiting";
-    if (job_state == JOB_ACTIVE)
-        return "active";
+    if (job_state == JOB_WAITING) return "waiting";
+    if (job_state == JOB_ACTIVE) return "active";
     return "invalid";
 }
 
@@ -70,8 +66,7 @@ inline std::string flags_json(const Step& step)
     std::string text = "[";
     bool is_first = true;
     for (const auto& item : flag_list(step)) {
-        if (!item.first)
-            continue;
+        if (!item.first) continue;
         text += std::string(is_first ? "" : ",") + "\"" + item.second + "\"";
         is_first = false;
     }
@@ -120,8 +115,7 @@ inline std::string format_tt_contract(const TtContract& tt,
            ",\"origin\":\"scenario\"}";
 }
 
-namespace detail
-{
+namespace detail {
 
 /* The fields after the flags, in the fixed key order. */
 inline std::string value_fields(const Step& step)

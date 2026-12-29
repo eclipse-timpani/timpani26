@@ -20,34 +20,26 @@
 
 #include "explain_scenario.h"
 
-namespace
-{
+namespace {
 
 constexpr const char* PROGRAM = "explain_runner";
 constexpr int EXPECTED_ARGC = 2;
 
-void print_usage()
-{
-    std::cerr << "usage: " << PROGRAM << " <scenario.scn>\n";
-}
+void print_usage() { std::cerr << "usage: " << PROGRAM << " <scenario.scn>\n"; }
 
 std::optional<std::vector<std::string>> read_lines(const std::string& path)
 {
     std::ifstream file(path);
-    if (!file.is_open())
-        return std::nullopt;
+    if (!file.is_open()) return std::nullopt;
 
     std::vector<std::string> lines;
     std::string line;
-    while (std::getline(file, line))
-        lines.push_back(line);
-    if (file.bad())
-        return std::nullopt;
+    while (std::getline(file, line)) lines.push_back(line);
+    if (file.bad()) return std::nullopt;
     return lines;
 }
 
-void print_error(const std::string& path,
-                 const explain::ScenarioResult& result)
+void print_error(const std::string& path, const explain::ScenarioResult& result)
 {
     const char* kind =
         result.exit_code == explain::EXIT_INTERNAL ? "internal error: " : "";
@@ -78,8 +70,7 @@ int main(int argc, char** argv)
         return result.exit_code;
     }
 
-    for (const std::string& line : result.lines)
-        std::cout << line << "\n";
+    for (const std::string& line : result.lines) std::cout << line << "\n";
     std::cout.flush();
     return std::cout.good() ? explain::EXIT_OK : explain::EXIT_INTERNAL;
 }

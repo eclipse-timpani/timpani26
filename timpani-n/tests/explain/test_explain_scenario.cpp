@@ -5,16 +5,15 @@
 // the tool, the end-of-file check, the JSON Lines formatter and the
 // scenario runner. Times are model microseconds.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::Op;
 using explain::ScenarioResult;
@@ -28,9 +27,9 @@ using explain_test::scenario_lines;
 // Job 1 overruns: throttled at 2000, re-enqueued at 5000 (its deadline),
 // promoted at 20000 and done late at 21000.
 const std::vector<std::string> THROTTLED_MISS = {
-    "0 post",        "0 activate",    "0 enqueue",     "0 run_start",
-    "2000 run_end",  "2000 enqueue",  "5000 enqueue",  "20000 promote",
-    "20000 run_start", "21000 done",  "21000 run_end", "21000 sleep"};
+    "0 post",          "0 activate",   "0 enqueue",     "0 run_start",
+    "2000 run_end",    "2000 enqueue", "5000 enqueue",  "20000 promote",
+    "20000 run_start", "21000 done",   "21000 run_end", "21000 sleep"};
 
 ScenarioRun run(const std::vector<std::string>& inputs)
 {
@@ -41,8 +40,7 @@ std::vector<std::size_t> deadline_indexes(const ScenarioRun& result)
 {
     std::vector<std::size_t> indexes;
     for (std::size_t i = 0; i < result.steps.size(); ++i) {
-        if (result.steps[i].input.op == Op::Deadline)
-            indexes.push_back(i);
+        if (result.steps[i].input.op == Op::Deadline) indexes.push_back(i);
     }
     return indexes;
 }
@@ -50,8 +48,8 @@ std::vector<std::size_t> deadline_indexes(const ScenarioRun& result)
 // Job 1 runs from 0 and is done at `done_us`.
 std::vector<std::string> single_job_done_at(const std::string& done_us)
 {
-    return {"0 post",           "0 activate",          "0 enqueue",
-            "0 run_start",      done_us + " done",     done_us + " run_end",
+    return {"0 post",          "0 activate",      "0 enqueue",
+            "0 run_start",     done_us + " done", done_us + " run_end",
             done_us + " sleep"};
 }
 
@@ -151,9 +149,9 @@ TEST(DeadlineStepTest, QueuedJobMissesAsNotStartedAfterTheEarlierJob)
     // Arrange: Event 2 at 4000 waits behind the throttled Job 1; both
     // deadlines pass before the next input at 19000.
     const std::vector<std::string> inputs = {
-        "0 post",       "0 activate",    "0 enqueue",       "0 run_start",
-        "2000 run_end", "2000 enqueue",  "4000 post",       "19000 promote",
-        "20000 promote", "20000 run_start", "21000 done",   "22000 done",
+        "0 post",        "0 activate",      "0 enqueue",  "0 run_start",
+        "2000 run_end",  "2000 enqueue",    "4000 post",  "19000 promote",
+        "20000 promote", "20000 run_start", "21000 done", "22000 done",
         "22000 run_end", "22000 sleep"};
 
     // Act
@@ -175,8 +173,8 @@ TEST(DeadlineStepTest, JobNotDoneAtEndOfFileIsErrorAtItsPostLine)
 {
     // Arrange: Job 2 (line 6) and Job 3 (line 7) are never done
     const std::vector<std::string> inputs = {
-        "0 post", "0 activate", "0 enqueue", "0 run_start", "100 post",
-        "200 post", "300 done"};
+        "0 post",   "0 activate", "0 enqueue", "0 run_start",
+        "100 post", "200 post",   "300 done"};
 
     // Act
     const ScenarioRun result = run(inputs);
@@ -282,12 +280,11 @@ TEST(FormatTest, PrintsValuesAbove32BitsInFull)
         parsed.line.contract, {in(4294967295ULL, Op::Post)});
 
     // Assert
-    EXPECT_NE(explain::format_step(posted).find(
-                  "\"t_us\":4294967295,"),
+    EXPECT_NE(explain::format_step(posted).find("\"t_us\":4294967295,"),
               std::string::npos);
-    EXPECT_NE(explain::format_step(posted).find(
-                  "\"abs_deadline_us\":8589934590,"),
-              std::string::npos);
+    EXPECT_NE(
+        explain::format_step(posted).find("\"abs_deadline_us\":8589934590,"),
+        std::string::npos);
 }
 
 // --------------------------------------------------------------- scenario
@@ -296,8 +293,9 @@ TEST(ScenarioTest, RunsScenarioIntoContractAndStepLines)
 {
     // Arrange
     const std::vector<std::string> lines = {
-        "# comment", "", CONTRACT_HEAD, "0 post", "0 activate", "0 enqueue",
-        "0 run_start", "10 done", "10 run_end", "10 sleep"};
+        "# comment",  "",          CONTRACT_HEAD, "0 post",
+        "0 activate", "0 enqueue", "0 run_start", "10 done",
+        "10 run_end", "10 sleep"};
 
     // Act
     const ScenarioResult result = explain::run_scenario(lines);
@@ -306,15 +304,14 @@ TEST(ScenarioTest, RunsScenarioIntoContractAndStepLines)
     ASSERT_EQ(result.exit_code, explain::EXIT_OK) << result.error;
     ASSERT_EQ(result.lines.size(), 8u);
     EXPECT_EQ(result.lines[0], explain::format_contract(demo_contract()));
-    EXPECT_NE(result.lines[3].find("\"rule\":\"R2_ready\""),
-              std::string::npos);
+    EXPECT_NE(result.lines[3].find("\"rule\":\"R2_ready\""), std::string::npos);
 }
 
 TEST(ScenarioTest, ReportsBadLineWithItsNumberAndPrintsNothing)
 {
     // Arrange
-    const std::vector<std::string> lines = {CONTRACT_HEAD, "0 post",
-                                            "# fine", "5 wake"};
+    const std::vector<std::string> lines = {CONTRACT_HEAD, "0 post", "# fine",
+                                            "5 wake"};
 
     // Act
     const ScenarioResult result = explain::run_scenario(lines);
@@ -330,16 +327,15 @@ TEST(ScenarioTest, ReportsStructuralErrorsWithLineNumbers)
 {
     // Arrange
     const std::string c = CONTRACT_HEAD;
-    const std::vector<std::pair<std::vector<std::string>, std::size_t>>
-        cases = {
-            {{"0 post", c}, 1},                      // input first
-            {{c, c, "0 post"}, 2},                   // second contract
-            {{"# only a comment"}, 1},               // no contract
-            {{c, "# no input"}, 2},                  // no inputs
-            {{c, "5 post", "4 post"}, 3},            // time goes back
-            {{c, "0 post", "1 run_end"}, 3},         // precondition
-            {{c, "0 post", "9000 activate", "9000 enqueue", "9000 x"},
-             5}};                                    // after a deadline step
+    const std::vector<std::pair<std::vector<std::string>, std::size_t>> cases =
+        {{{"0 post", c}, 1},               // input first
+         {{c, c, "0 post"}, 2},            // second contract
+         {{"# only a comment"}, 1},        // no contract
+         {{c, "# no input"}, 2},           // no inputs
+         {{c, "5 post", "4 post"}, 3},     // time goes back
+         {{c, "0 post", "1 run_end"}, 3},  // precondition
+         {{c, "0 post", "9000 activate", "9000 enqueue", "9000 x"},
+          5}};  // after a deadline step
 
     for (const auto& item : cases) {
         // Act
@@ -356,8 +352,8 @@ TEST(ScenarioTest, ReportsStructuralErrorsWithLineNumbers)
 TEST(ScenarioTest, ContractCheckFailureIsReportedAtTheContractLine)
 {
     // Act
-    const ScenarioResult result = explain::run_scenario(
-        {"# x", CONTRACT_HEAD + " mit_us=100", "0 post"});
+    const ScenarioResult result =
+        explain::run_scenario({"# x", CONTRACT_HEAD + " mit_us=100", "0 post"});
 
     // Assert
     EXPECT_EQ(result.exit_code, explain::EXIT_SCENARIO);

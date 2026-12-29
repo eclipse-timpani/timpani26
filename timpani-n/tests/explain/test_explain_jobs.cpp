@@ -8,15 +8,14 @@
 // tests also check that it changes no scheduler state. Times are model
 // microseconds.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::ApplyResult;
 using explain::ApplyStatus;
@@ -51,12 +50,12 @@ bool same_scheduler_state(const ModelState& a, const ModelState& b)
         m.job_flags == n.job_flags && m.run_seq == n.run_seq &&
         m.t_start_ns == n.t_start_ns && m.queue_key_ns == n.queue_key_ns &&
         m.budget_used_us == n.budget_used_us;
-    const bool same_cbs =
-        c.remaining_us == d.remaining_us && c.exec_start_ns == d.exec_start_ns &&
-        c.replenish_at_ns == d.replenish_at_ns &&
-        c.exec_frac_ns == d.exec_frac_ns &&
-        c.throttle_episodes == d.throttle_episodes &&
-        c.throttled == d.throttled;
+    const bool same_cbs = c.remaining_us == d.remaining_us &&
+                          c.exec_start_ns == d.exec_start_ns &&
+                          c.replenish_at_ns == d.replenish_at_ns &&
+                          c.exec_frac_ns == d.exec_frac_ns &&
+                          c.throttle_episodes == d.throttle_episodes &&
+                          c.throttled == d.throttled;
     return same_meta && same_cbs && a.sched.place == b.sched.place;
 }
 
@@ -141,9 +140,9 @@ TEST(PostTest, PostWhileWorkerIsOnCpuWithoutJobStartsItAtOnce)
 TEST(PostTest, PostWhileWorkerIsPreemptedWithoutJobKeepsItQueued)
 {
     // Arrange: Job 1 done, the worker stopped before sleep
-    const std::vector<Input> inputs = joined(
-        running_job(),
-        {in(1000, Op::Done), in(1000, Op::RunEnd), in(1100, Op::Post)});
+    const std::vector<Input> inputs =
+        joined(running_job(),
+               {in(1000, Op::Done), in(1000, Op::RunEnd), in(1100, Op::Post)});
 
     // Act
     const Step step = apply_all(inputs);
@@ -156,10 +155,10 @@ TEST(PostTest, PostWhileWorkerIsPreemptedWithoutJobKeepsItQueued)
 TEST(PostTest, RunStartAfterSuchPostStartsTheQueuedJob)
 {
     // Arrange: start rule case 4
-    const std::vector<Input> inputs = joined(
-        running_job(), {in(1000, Op::Done), in(1000, Op::RunEnd),
-                        in(1100, Op::Post), in(1100, Op::Enqueue),
-                        in(1200, Op::RunStart)});
+    const std::vector<Input> inputs =
+        joined(running_job(),
+               {in(1000, Op::Done), in(1000, Op::RunEnd), in(1100, Op::Post),
+                in(1100, Op::Enqueue), in(1200, Op::RunStart)});
 
     // Act
     const Step step = apply_all(inputs);
@@ -176,9 +175,9 @@ TEST(PostTest, RunStartAfterSuchPostStartsTheQueuedJob)
 TEST(StartRuleTest, FirstRunAfterActivationStartsTheOldestQueuedJob)
 {
     // Arrange: two Events wait before the first run
-    const std::vector<Input> inputs = joined(
-        woken_job(), {in(10, Op::Post), in(20, Op::Enqueue),
-                      in(30, Op::RunStart)});
+    const std::vector<Input> inputs =
+        joined(woken_job(),
+               {in(10, Op::Post), in(20, Op::Enqueue), in(30, Op::RunStart)});
 
     // Act
     const Step step = apply_all(inputs);
@@ -194,10 +193,9 @@ TEST(StartRuleTest, FirstRunAfterActivationStartsTheOldestQueuedJob)
 TEST(StartRuleTest, ResumeOfJobInProgressStartsNoJob)
 {
     // Arrange
-    const std::vector<Input> inputs =
-        joined(second_event_during_job(),
-               {in(600, Op::RunEnd), in(600, Op::Enqueue),
-                in(700, Op::RunStart)});
+    const std::vector<Input> inputs = joined(
+        second_event_during_job(),
+        {in(600, Op::RunEnd), in(600, Op::Enqueue), in(700, Op::RunStart)});
 
     // Act
     const Step step = apply_all(inputs);
@@ -288,13 +286,14 @@ TEST(DoneTest, DoneWithoutJobInProgressIsScenarioError)
 TEST(DoneTest, DoneOfPreemptedWorkerIsScenarioError)
 {
     // Act
-    const ApplyResult result =
-        apply_after(with(running_job(), in(500, Op::RunEnd)), in(600, Op::Done));
+    const ApplyResult result = apply_after(
+        with(running_job(), in(500, Op::RunEnd)), in(600, Op::Done));
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "done needs the worker on the CPU (run_start "
-                            "first)");
+    EXPECT_EQ(result.error,
+              "done needs the worker on the CPU (run_start "
+              "first)");
 }
 
 // ------------------------------------------------------------------ sleep
@@ -307,35 +306,39 @@ TEST(SleepJobTest, SleepWithJobInProgressNamesTheJob)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "sleep with Job 1 in progress: the worker sleeps "
-                            "only in its wait call, after done (blocking "
-                            "inside a Job is not modelled)");
+    EXPECT_EQ(result.error,
+              "sleep with Job 1 in progress: the worker sleeps "
+              "only in its wait call, after done (blocking "
+              "inside a Job is not modelled)");
 }
 
 TEST(SleepJobTest, SleepWithQueuedJobNamesTheCount)
 {
     // Arrange
-    const std::vector<Input> prefix = joined(
-        running_job(),
-        {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Post)});
+    const std::vector<Input> prefix =
+        joined(running_job(),
+               {in(1000, Op::Done), in(1000, Op::RunEnd), in(1000, Op::Post)});
 
     // Act
     const ApplyResult result = apply_after(prefix, in(1000, Op::Sleep));
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "sleep with 1 Job(s) queued: the wait call returns "
-                            "at once (run_start to let the worker pick it up)");
+    EXPECT_EQ(result.error,
+              "sleep with 1 Job(s) queued: the wait call returns "
+              "at once (run_start to let the worker pick it up)");
 }
 
 TEST(SleepJobTest, SchedulerConditionIsCheckedBeforeTheJobs)
 {
     // Act: throttled with Job 1 in progress
-    const ApplyResult result = apply_after(throttled_job(), in(3000, Op::Sleep));
+    const ApplyResult result =
+        apply_after(throttled_job(), in(3000, Op::Sleep));
 
     // Assert
-    EXPECT_EQ(result.error, "sleep needs a task that has just stopped running "
-                            "(run_end)");
+    EXPECT_EQ(result.error,
+              "sleep needs a task that has just stopped running "
+              "(run_end)");
 }
 
 // -------------------------------------------------------------- bpf flags
@@ -355,10 +358,9 @@ TEST(BpfFlagTest, ThrottleAtWakeUpMarksBudgetExceedOnly)
     // Arrange: Job 1 uses the whole budget; Event 2 wakes the worker inside
     // the window with nothing left.
     const std::vector<Input> inputs = joined(
-        running_job(),
-        {in(BUDGET_US, Op::Done), in(BUDGET_US, Op::RunEnd),
-         in(BUDGET_US, Op::Sleep), in(8000, Op::Post), in(8000, Op::Activate),
-         in(8000, Op::Enqueue)});
+        running_job(), {in(BUDGET_US, Op::Done), in(BUDGET_US, Op::RunEnd),
+                        in(BUDGET_US, Op::Sleep), in(8000, Op::Post),
+                        in(8000, Op::Activate), in(8000, Op::Enqueue)});
 
     // Act
     const Step step = apply_all(inputs);
@@ -397,17 +399,16 @@ TEST(BpfFlagTest, EveryInputOtherThanThrottleEnterHasNoBudgetExceed)
 {
     // Arrange: every prefix of a throttle story, except the throttle itself
     const std::vector<Input> story = joined(
-        throttled_job(), {in(5000, Op::Enqueue), in(PERIOD_US, Op::Promote),
-                          in(PERIOD_US, Op::RunStart),
-                          in(PERIOD_US + 100, Op::Done),
-                          in(PERIOD_US + 100, Op::RunEnd),
-                          in(PERIOD_US + 100, Op::Sleep)});
+        throttled_job(),
+        {in(5000, Op::Enqueue), in(PERIOD_US, Op::Promote),
+         in(PERIOD_US, Op::RunStart), in(PERIOD_US + 100, Op::Done),
+         in(PERIOD_US + 100, Op::RunEnd), in(PERIOD_US + 100, Op::Sleep)});
     const std::size_t throttle_index = throttled_job().size() - 1;
 
     for (std::size_t i = 0; i < story.size(); ++i) {
         // Act
-        const Step step = apply_all(
-            std::vector<Input>(story.begin(), story.begin() + i + 1));
+        const Step step =
+            apply_all(std::vector<Input>(story.begin(), story.begin() + i + 1));
 
         // Assert
         EXPECT_EQ(step.flags.is_bpf_budget_exceed, i == throttle_index)

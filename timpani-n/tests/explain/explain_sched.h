@@ -28,8 +28,7 @@
 #include "explain_parse.h"
 #include "job_fsm.h"
 
-namespace explain
-{
+namespace explain {
 
 /* Model time origin in ns. Not 0, because 0 means "unset" in
  * CbsState.exec_start_ns and replenish_at_ns. */
@@ -102,26 +101,22 @@ struct SchedOutcome {
 inline int exit_code_for(ApplyStatus status)
 {
     switch (status) {
-    case ApplyStatus::Ok:
-        return EXIT_OK;
-    case ApplyStatus::ScenarioError:
-        return EXIT_SCENARIO;
-    case ApplyStatus::InternalError:
-        return EXIT_INTERNAL;
+        case ApplyStatus::Ok:
+            return EXIT_OK;
+        case ApplyStatus::ScenarioError:
+            return EXIT_SCENARIO;
+        case ApplyStatus::InternalError:
+            return EXIT_INTERNAL;
     }
     return EXIT_INTERNAL;
 }
 
-inline __u64 model_ns(__u64 t_us)
-{
-    return MODEL_ORIGIN_NS + t_us * NS_PER_US;
-}
+inline __u64 model_ns(__u64 t_us) { return MODEL_ORIGIN_NS + t_us * NS_PER_US; }
 
 /* End of the current window in model us; empty while no window is open. */
 inline std::optional<__u64> window_end_us(const CbsState& cbs)
 {
-    if (cbs.replenish_at_ns == 0)
-        return std::nullopt;
+    if (cbs.replenish_at_ns == 0) return std::nullopt;
     return (cbs.replenish_at_ns - MODEL_ORIGIN_NS) / NS_PER_US;
 }
 
@@ -137,10 +132,7 @@ inline SchedState initial_sched(const Contract& contract)
 }
 
 /* "running" means exec_start_ns != 0. */
-inline bool is_running(const SchedState& s)
-{
-    return s.cbs.exec_start_ns != 0;
-}
+inline bool is_running(const SchedState& s) { return s.cbs.exec_start_ns != 0; }
 
 inline bool is_active(const SchedState& s)
 {
@@ -164,8 +156,7 @@ inline __u32 restated_slice_us(__u32 remaining_us,
     return std::max(capped, SLICE_MIN_US);
 }
 
-namespace detail
-{
+namespace detail {
 
 /* run_start: a task runs only after it was queued with budget (R2_ready) or
  * promoted (R3_refill). In the kernel a woken task passes enqueue first, and
@@ -194,10 +185,10 @@ inline std::string sleep_error(const SchedState& s)
         return "sleep after a run that a TT task preempted: the worker is "
                "still runnable (enqueue it)";
     const bool has_stopped = is_active(s) && !is_running(s) &&
-                             s.cbs.throttled == 0 &&
-                             s.place == Place::Stopped;
-    return has_stopped ? "" : "sleep needs a task that has just stopped "
-                              "running (run_end)";
+                             s.cbs.throttled == 0 && s.place == Place::Stopped;
+    return has_stopped ? ""
+                       : "sleep needs a task that has just stopped "
+                         "running (run_end)";
 }
 
 /* promote: dispatch skips the promotion scan while a TT task is active
@@ -237,30 +228,29 @@ inline std::string sched_precondition_error(const SchedState& s, Op op,
                                             bool is_tt_active = false)
 {
     switch (op) {
-    case Op::Activate:
-        return is_active(s) ? "activate needs a sleeping worker (the "
-                              "execution interval is active)"
-                            : "";
-    case Op::Enqueue:
-        return is_active(s) && !is_running(s)
-                   ? ""
-                   : "enqueue needs an active execution interval that is "
-                     "not running";
-    case Op::RunStart:
-        return detail::run_start_error(s, is_tt_active);
-    case Op::RunEnd:
-        return is_running(s) ? "" : "run_end needs a running task";
-    case Op::Promote:
-        return detail::promote_error(s, is_tt_active);
-    case Op::Sleep:
-        return detail::sleep_error(s);
-    default:
-        return "";
+        case Op::Activate:
+            return is_active(s) ? "activate needs a sleeping worker (the "
+                                  "execution interval is active)"
+                                : "";
+        case Op::Enqueue:
+            return is_active(s) && !is_running(s)
+                       ? ""
+                       : "enqueue needs an active execution interval that is "
+                         "not running";
+        case Op::RunStart:
+            return detail::run_start_error(s, is_tt_active);
+        case Op::RunEnd:
+            return is_running(s) ? "" : "run_end needs a running task";
+        case Op::Promote:
+            return detail::promote_error(s, is_tt_active);
+        case Op::Sleep:
+            return detail::sleep_error(s);
+        default:
+            return "";
     }
 }
 
-namespace detail
-{
+namespace detail {
 
 /* runnable: job_fsm_start_interval (job_fsm_on_runnable + rule 1). */
 inline SchedOutcome apply_activate(const SchedState& state, __u64 now)
@@ -277,14 +267,14 @@ inline SchedOutcome apply_activate(const SchedState& state, __u64 now)
 inline std::string enqueue_rule(int verdict)
 {
     switch (verdict) {
-    case CBS_ENQ_READY:
-        return "R2_ready";
-    case CBS_ENQ_THROTTLE_ENTER:
-        return "R2_throttle_enter";
-    case CBS_ENQ_THROTTLE_STAY:
-        return "R2_throttle_stay";
-    default:
-        return "";
+        case CBS_ENQ_READY:
+            return "R2_ready";
+        case CBS_ENQ_THROTTLE_ENTER:
+            return "R2_throttle_enter";
+        case CBS_ENQ_THROTTLE_STAY:
+            return "R2_throttle_stay";
+        default:
+            return "";
     }
 }
 
@@ -299,9 +289,9 @@ inline SchedOutcome apply_enqueue(const SchedState& state, bool is_tt_active)
     const int verdict = cbs_on_enqueue(&next.cbs, &next.meta);
     const std::string rule = enqueue_rule(verdict);
     if (rule.empty())
-        return sched_error(ApplyStatus::InternalError,
-                           "cbs_on_enqueue returned " +
-                               std::to_string(verdict));
+        return sched_error(
+            ApplyStatus::InternalError,
+            "cbs_on_enqueue returned " + std::to_string(verdict));
     next.place = verdict == CBS_ENQ_READY ? Place::Ready : Place::Throttled;
     SchedOutcome outcome = sched_ok(rule, next);
     outcome.is_bpf_budget_exceed = verdict == CBS_ENQ_THROTTLE_ENTER;
@@ -321,10 +311,10 @@ inline SchedOutcome apply_run_start(const SchedState& state, __u64 now,
     job_fsm_on_running(&next.meta, now);
     next.cbs.exec_start_ns = now;
     next.place = Place::Running;
-    SchedOutcome outcome = sched_ok(is_first ? "first_run" : "resume_run",
-                                    next);
-    outcome.slice_us = restated_slice_us(next.cbs.remaining_us,
-                                         context.us_until_next_tt);
+    SchedOutcome outcome =
+        sched_ok(is_first ? "first_run" : "resume_run", next);
+    outcome.slice_us =
+        restated_slice_us(next.cbs.remaining_us, context.us_until_next_tt);
     return outcome;
 }
 
@@ -386,13 +376,12 @@ inline SchedOutcome apply_replenish_check(const SchedState& state, __u64 now,
                                           bool is_tt_active)
 {
     ReplenishKickArgs out = {};
-    const int due = cbs_replenish_kick(&state.cbs, now, is_tt_active ? 1 : 0,
-                                       &out);
+    const int due =
+        cbs_replenish_kick(&state.cbs, now, is_tt_active ? 1 : 0, &out);
     out.kicked = due ? 1 : 0;
     SchedOutcome outcome = sched_ok(due ? "kick" : "no_kick", state);
-    outcome.is_node_kick_held_back = out.throttled != 0 &&
-                                     out.replenish_at_ns <= now &&
-                                     out.kicked == 0;
+    outcome.is_node_kick_held_back =
+        out.throttled != 0 && out.replenish_at_ns <= now && out.kicked == 0;
     return outcome;
 }
 
@@ -404,23 +393,24 @@ inline SchedOutcome apply_sched(const SchedState& state, Op op, __u64 t_us,
 {
     const __u64 now = model_ns(t_us);
     switch (op) {
-    case Op::Activate:
-        return detail::apply_activate(state, now);
-    case Op::Enqueue:
-        return detail::apply_enqueue(state, context.is_tt_active);
-    case Op::RunStart:
-        return detail::apply_run_start(state, now, context);
-    case Op::RunEnd:
-        return detail::apply_run_end(state, now, context.is_tt_active);
-    case Op::Promote:
-        return detail::apply_promote(state, now);
-    case Op::Sleep:
-        return detail::apply_sleep(state);
-    case Op::ReplenishCheck:
-        return detail::apply_replenish_check(state, now, context.is_tt_active);
-    default:
-        return detail::sched_error(ApplyStatus::InternalError,
-                                   "not a scheduler input: " + op_name(op));
+        case Op::Activate:
+            return detail::apply_activate(state, now);
+        case Op::Enqueue:
+            return detail::apply_enqueue(state, context.is_tt_active);
+        case Op::RunStart:
+            return detail::apply_run_start(state, now, context);
+        case Op::RunEnd:
+            return detail::apply_run_end(state, now, context.is_tt_active);
+        case Op::Promote:
+            return detail::apply_promote(state, now);
+        case Op::Sleep:
+            return detail::apply_sleep(state);
+        case Op::ReplenishCheck:
+            return detail::apply_replenish_check(state, now,
+                                                 context.is_tt_active);
+        default:
+            return detail::sched_error(ApplyStatus::InternalError,
+                                       "not a scheduler input: " + op_name(op));
     }
 }
 

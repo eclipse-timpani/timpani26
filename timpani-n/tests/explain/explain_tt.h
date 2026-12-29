@@ -26,8 +26,7 @@
 #include <optional>
 #include <string>
 
-namespace explain
-{
+namespace explain {
 
 using TtUs = std::uint64_t;
 
@@ -99,8 +98,7 @@ inline TtState initial_tt(const std::optional<TtContract>& contract,
 {
     TtState state;
     state.contract = contract;
-    if (contract)
-        state.next_release_us = first_release_us;
+    if (contract) state.next_release_us = first_release_us;
     return state;
 }
 
@@ -117,8 +115,7 @@ inline bool is_tt_active(const TtState& s)
  * target) + deadline_us (timer_master.cpp, planned_deadline_ns). */
 inline std::optional<TtUs> tt_abs_deadline_us(const TtState& s)
 {
-    if (!s.contract || !s.t_rel)
-        return std::nullopt;
+    if (!s.contract || !s.t_rel) return std::nullopt;
     return *s.t_rel + s.contract->deadline_us;
 }
 
@@ -129,10 +126,8 @@ inline std::optional<TtUs> tt_abs_deadline_us(const TtState& s)
 inline std::optional<std::uint32_t> us_until_next_tt(const TtState& s,
                                                      TtUs t_us)
 {
-    if (!s.contract || !s.next_release_us)
-        return std::nullopt;
-    if (*s.next_release_us <= t_us)
-        return TT_US_UNTIL_PAST;
+    if (!s.contract || !s.next_release_us) return std::nullopt;
+    if (*s.next_release_us <= t_us) return TT_US_UNTIL_PAST;
     const TtUs delta = std::min(*s.next_release_us - t_us, TT_US_UNTIL_MAX);
     return static_cast<std::uint32_t>(delta);
 }
@@ -142,14 +137,14 @@ inline std::optional<std::uint32_t> us_until_next_tt(const TtState& s,
 inline std::string release_time_error(const TtState& s, bool is_release,
                                       TtUs t_us)
 {
-    if (!s.contract || !s.next_release_us)
-        return "";
+    if (!s.contract || !s.next_release_us) return "";
     const std::string next = std::to_string(*s.next_release_us);
     if (is_release && t_us != *s.next_release_us)
         return "tt_release at " + std::to_string(t_us) +
                ": the next release of the table is at " + next;
     if (!is_release && t_us > *s.next_release_us)
-        return "tt_release at " + next + " is missing: the Timer Master "
+        return "tt_release at " + next +
+               " is missing: the Timer Master "
                "releases the TT task every period_us";
     return "";
 }
@@ -159,8 +154,7 @@ inline std::string release_time_error(const TtState& s, bool is_release,
 inline std::string first_release_error(const TtContract& t, TtUs t_first,
                                        TtUs t1)
 {
-    if (t1 < t_first + t.period_us)
-        return "";
+    if (t1 < t_first + t.period_us) return "";
     return "first tt_release at " + std::to_string(t1) +
            " leaves out the release at " + std::to_string(t1 - t.period_us) +
            ": the Timer Master releases the TT task every period_us";
@@ -172,8 +166,7 @@ constexpr const char* TT_NO_LINE_ERROR = " needs a tt line";
  * rows that read only the TT layer). Empty when they hold. */
 inline std::string tt_release_error(const TtState& s)
 {
-    if (!s.contract)
-        return std::string("tt_release") + TT_NO_LINE_ERROR;
+    if (!s.contract) return std::string("tt_release") + TT_NO_LINE_ERROR;
     if (s.place != TtPlace::Asleep)
         return "tt_release while the TT task has not slept (tt_sleep): a TT "
                "run into its next release is not modelled";
@@ -182,8 +175,7 @@ inline std::string tt_release_error(const TtState& s)
 
 inline std::string tt_run_start_error(const TtState& s)
 {
-    if (!s.contract)
-        return std::string("tt_run_start") + TT_NO_LINE_ERROR;
+    if (!s.contract) return std::string("tt_run_start") + TT_NO_LINE_ERROR;
     if (s.place != TtPlace::Released)
         return "tt_run_start needs a released TT task that is not running "
                "(tt_release first)";
@@ -192,8 +184,7 @@ inline std::string tt_run_start_error(const TtState& s)
 
 inline std::string tt_sleep_error(const TtState& s)
 {
-    if (!s.contract)
-        return std::string("tt_sleep") + TT_NO_LINE_ERROR;
+    if (!s.contract) return std::string("tt_sleep") + TT_NO_LINE_ERROR;
     if (s.place != TtPlace::Running)
         return "tt_sleep needs a running TT task (tt_run_start first)";
     return "";
@@ -247,8 +238,7 @@ inline TtOutcome with_fault_monitor(const TtOutcome& out,
 {
     TtOutcome next = out;
     next.state.dmiss_count = out.state.dmiss_count + 1;
-    next.is_reported = max_dmiss > 0 &&
-                       next.state.dmiss_count > max_dmiss &&
+    next.is_reported = max_dmiss > 0 && next.state.dmiss_count > max_dmiss &&
                        !out.state.is_reported;
     next.state.is_reported = out.state.is_reported || next.is_reported;
     return next;

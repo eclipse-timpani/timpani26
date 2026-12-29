@@ -27,8 +27,7 @@
 #include "explain_sched.h"
 #include "explain_tt.h"
 
-namespace explain
-{
+namespace explain {
 
 struct ModelState {
     SchedState sched;
@@ -86,8 +85,8 @@ inline ModelState initial_state(const Contract& contract)
 }
 
 /* With the TT task `tt`, first released at `first_release_us`. */
-inline ModelState initial_state(const Contract& contract,
-                                const TtContract& tt, __u64 first_release_us)
+inline ModelState initial_state(const Contract& contract, const TtContract& tt,
+                                __u64 first_release_us)
 {
     ModelState state = initial_state(contract);
     state.tt = initial_tt(tt, first_release_us);
@@ -103,8 +102,7 @@ inline bool is_tt_holding_dispatch(const ModelState& s)
     return is_tt_active(s.tt) && is_waiting_in_dsq(s.sched);
 }
 
-namespace detail
-{
+namespace detail {
 
 constexpr const char* RULE_POST = "E_post";
 constexpr const char* RULE_DONE_NEXT = "E_done_next";
@@ -158,8 +156,7 @@ inline std::string sleep_job_error(const JobTable& jobs)
 
 inline std::string done_error(const ModelState& s)
 {
-    if (!s.jobs.in_progress)
-        return "done needs a Job in progress";
+    if (!s.jobs.in_progress) return "done needs a Job in progress";
     if (!is_running(s.sched))
         return "done needs the worker on the CPU (run_start first)";
     return is_tt_active(s.tt) ? "done while a TT task is active: the TT "
@@ -171,16 +168,17 @@ inline std::string done_error(const ModelState& s)
 inline std::string job_precondition_error(const ModelState& s, Op op)
 {
     switch (op) {
-    case Op::Activate:
-        return s.jobs.queue.empty() ? "activate needs a queued Job: in this "
-                                      "model only a post wakes the worker"
-                                    : "";
-    case Op::Done:
-        return done_error(s);
-    case Op::Sleep:
-        return sleep_job_error(s.jobs);
-    default:
-        return "";
+        case Op::Activate:
+            return s.jobs.queue.empty()
+                       ? "activate needs a queued Job: in this "
+                         "model only a post wakes the worker"
+                       : "";
+        case Op::Done:
+            return done_error(s);
+        case Op::Sleep:
+            return sleep_job_error(s.jobs);
+        default:
+            return "";
     }
 }
 
@@ -188,8 +186,7 @@ inline std::string job_precondition_error(const ModelState& s, Op op)
 inline std::string tt_run_start_precondition(const ModelState& s)
 {
     const std::string tt_error = tt_run_start_error(s.tt);
-    if (!tt_error.empty())
-        return tt_error;
+    if (!tt_error.empty()) return tt_error;
     if (is_running(s.sched))
         return "tt_run_start while the CBS task is running: the TT enqueue "
                "preempts it (run_end first)";
@@ -203,14 +200,14 @@ inline std::string tt_run_start_precondition(const ModelState& s)
 inline std::string tt_precondition_error(const ModelState& s, Op op)
 {
     switch (op) {
-    case Op::TtRelease:
-        return tt_release_error(s.tt);
-    case Op::TtRunStart:
-        return tt_run_start_precondition(s);
-    case Op::TtSleep:
-        return tt_sleep_error(s.tt);
-    default:
-        return "";
+        case Op::TtRelease:
+            return tt_release_error(s.tt);
+        case Op::TtRunStart:
+            return tt_run_start_precondition(s);
+        case Op::TtSleep:
+            return tt_sleep_error(s.tt);
+        default:
+            return "";
     }
 }
 
@@ -218,8 +215,7 @@ inline std::string precondition_error(const ModelState& s, Op op)
 {
     const std::string sched_error =
         sched_precondition_error(s.sched, op, is_tt_active(s.tt));
-    if (!sched_error.empty())
-        return sched_error;
+    if (!sched_error.empty()) return sched_error;
     const std::string job_error = job_precondition_error(s, op);
     return job_error.empty() ? tt_precondition_error(s, op) : job_error;
 }
@@ -235,11 +231,11 @@ inline ApplyResult step_ok(const Input& input, const std::string& rule,
     return result;
 }
 
-inline ApplyResult apply_post(const ModelState& state,
-                              const Contract& contract, const Input& input)
+inline ApplyResult apply_post(const ModelState& state, const Contract& contract,
+                              const Input& input)
 {
-    const PostOutcome posted = post_event(state.jobs, input.t_us,
-                                          contract.deadline_us, contract.mit_us);
+    const PostOutcome posted = post_event(
+        state.jobs, input.t_us, contract.deadline_us, contract.mit_us);
     ModelState next = state;
     next.jobs = posted.table;
     ApplyResult result = step_ok(input, RULE_POST, next);
@@ -270,8 +266,8 @@ inline SchedContext sched_context(const ModelState& state, __u64 t_us)
 
 inline ApplyResult apply_scheduler(const ModelState& state, const Input& input)
 {
-    const SchedOutcome applied = apply_sched(
-        state.sched, input.op, input.t_us, sched_context(state, input.t_us));
+    const SchedOutcome applied = apply_sched(state.sched, input.op, input.t_us,
+                                             sched_context(state, input.t_us));
     if (applied.status != ApplyStatus::Ok)
         return apply_error(applied.status, applied.error);
     ModelState next = state;
@@ -289,10 +285,8 @@ inline ApplyResult apply_scheduler(const ModelState& state, const Input& input)
 
 inline TtOutcome tt_outcome(const TtState& tt, const Input& input)
 {
-    if (input.op == Op::TtRelease)
-        return apply_tt_release(tt, input.t_us);
-    if (input.op == Op::TtRunStart)
-        return apply_tt_run_start(tt);
+    if (input.op == Op::TtRelease) return apply_tt_release(tt, input.t_us);
+    if (input.op == Op::TtRunStart) return apply_tt_run_start(tt);
     return apply_tt_sleep(tt, input.t_us);
 }
 
@@ -320,15 +314,12 @@ inline Step apply_start_rule(const Step& step)
     const ModelState& s = step.state;
     const bool may_start = !s.jobs.in_progress && is_active(s.sched) &&
                            is_running(s.sched) && !s.jobs.queue.empty();
-    if (!may_start)
-        return step;
+    if (!may_start) return step;
     const StartOutcome started = start_oldest(s.jobs);
     Step next = step;
     next.state.jobs = started.table;
-    if (step.input.op == Op::Done)
-        next.rule = RULE_DONE_NEXT;
-    if (!next.step_job)
-        next.step_job = started.started;
+    if (step.input.op == Op::Done) next.rule = RULE_DONE_NEXT;
+    if (!next.step_job) next.step_job = started.started;
     return next;
 }
 
@@ -350,12 +341,9 @@ inline Step with_tt_hold(const Step& step)
 inline ApplyResult apply_op(const ModelState& state, const Contract& contract,
                             const Input& input)
 {
-    if (input.op == Op::Post)
-        return apply_post(state, contract, input);
-    if (input.op == Op::Done)
-        return apply_done(state, input);
-    if (is_tt_op(input.op))
-        return apply_tt(state, input);
+    if (input.op == Op::Post) return apply_post(state, contract, input);
+    if (input.op == Op::Done) return apply_done(state, input);
+    if (is_tt_op(input.op)) return apply_tt(state, input);
     return apply_scheduler(state, input);
 }
 
@@ -377,8 +365,7 @@ inline ApplyResult apply_input(const ModelState& state,
         return detail::apply_error(ApplyStatus::ScenarioError, error);
 
     ApplyResult result = detail::apply_op(state, contract, input);
-    if (result.status != ApplyStatus::Ok)
-        return result;
+    if (result.status != ApplyStatus::Ok) return result;
     result.step = detail::with_tt_hold(
         detail::with_abs_deadline(detail::apply_start_rule(result.step)));
     return result;

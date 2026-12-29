@@ -27,8 +27,7 @@
 #include <optional>
 #include <vector>
 
-namespace explain
-{
+namespace explain {
 
 using JobNo = std::uint32_t; /* 1, 2, ... in post order */
 using ModelUs = std::uint64_t;
@@ -36,15 +35,15 @@ using ModelUs = std::uint64_t;
 struct Job {
     JobNo number = 0;
     ModelUs t_arr = 0;
-    ModelUs t_dl = 0;               /* t_arr + deadline_us */
-    std::optional<ModelUs> t_done;  /* set by done */
-    bool is_missed = false;         /* marked once at t_dl, never cleared */
+    ModelUs t_dl = 0;              /* t_arr + deadline_us */
+    std::optional<ModelUs> t_done; /* set by done */
+    bool is_missed = false;        /* marked once at t_dl, never cleared */
 };
 
 struct JobTable {
-    std::vector<Job> jobs;             /* index = number - 1 */
-    std::optional<JobNo> in_progress;  /* at most one */
-    std::vector<JobNo> queue;          /* posted, not started; oldest first */
+    std::vector<Job> jobs;            /* index = number - 1 */
+    std::optional<JobNo> in_progress; /* at most one */
+    std::vector<JobNo> queue;         /* posted, not started; oldest first */
     std::optional<ModelUs> last_post_us;
 };
 
@@ -119,8 +118,7 @@ inline StartOutcome start_oldest(const JobTable& table)
 {
     StartOutcome outcome;
     outcome.table = table;
-    if (table.in_progress || table.queue.empty())
-        return outcome;
+    if (table.in_progress || table.queue.empty()) return outcome;
     outcome.started = table.queue.front();
     outcome.table.in_progress = outcome.started;
     outcome.table.queue.erase(outcome.table.queue.begin());
@@ -136,8 +134,7 @@ inline DoneOutcome finish_in_progress(const JobTable& table, ModelUs t_us)
     outcome.job = *table.in_progress;
     Job& job = outcome.table.jobs.at(outcome.job - 1);
     job.t_done = t_us;
-    if (t_us > job.t_dl)
-        outcome.late_us = t_us - job.t_dl;
+    if (t_us > job.t_dl) outcome.late_us = t_us - job.t_dl;
     outcome.table.in_progress = std::nullopt;
     return outcome;
 }
@@ -165,8 +162,7 @@ inline std::vector<JobNo> misses_before(const JobTable& table, ModelUs t_us)
 inline std::optional<JobNo> first_not_done(const JobTable& table)
 {
     for (const Job& job : table.jobs) {
-        if (!job.t_done)
-            return job.number;
+        if (!job.t_done) return job.number;
     }
     return std::nullopt;
 }

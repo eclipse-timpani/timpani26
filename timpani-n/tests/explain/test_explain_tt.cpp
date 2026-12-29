@@ -7,16 +7,15 @@
 // tt_sleep) with their preconditions, deadline check, FaultMonitor count
 // and slot check (README.md, "TT line", "TT layer"). Times are model us.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::ApplyResult;
 using explain::ApplyStatus;
@@ -47,9 +46,9 @@ std::vector<Step> tt_sleeps(const std::vector<__u64>& ends_us, __u32 max_dmiss)
     std::vector<Step> sleeps;
     std::vector<Input> inputs;
     for (std::size_t k = 0; k < ends_us.size(); ++k) {
-        inputs = joined(inputs, tt_run(k * explain_test::TT_PERIOD_US,
-                                       k * explain_test::TT_PERIOD_US +
-                                           ends_us[k]));
+        inputs =
+            joined(inputs, tt_run(k * explain_test::TT_PERIOD_US,
+                                  k * explain_test::TT_PERIOD_US + ends_us[k]));
         sleeps.push_back(apply_all_tt(inputs, 0, brake_tt(max_dmiss)));
     }
     return sleeps;
@@ -133,8 +132,9 @@ TEST(TtParseTest, RejectsKeyErrorsWithTheReadmeMessages)
         {head + " max_dmiss=4294967296",
          "tt: invalid max_dmiss '4294967296': expected an integer "
          "0..4294967295"},
-        {head + " max_dmiss=", "tt: invalid max_dmiss '': expected an "
-                               "integer 0..4294967295"}};
+        {head + " max_dmiss=",
+         "tt: invalid max_dmiss '': expected an "
+         "integer 0..4294967295"}};
 
     for (const auto& item : cases) {
         // Act
@@ -252,9 +252,9 @@ TEST(TtBlockingTest, BlockingIsWholePeriodsOfWcetPlusThePartialSlot)
         __u64 expected_us;
     };
     const std::vector<Case> cases = {
-        {10000, 2000, 5000, 2000},  {10000, 2000, 15000, 4000},
-        {10000, 2000, 25000, 6000}, {10000, 4000, 6000, 4000},
-        {10000, 2000, 1000, 1000},  {10000, 2000, 10000, 2000},
+        {10000, 2000, 5000, 2000},           {10000, 2000, 15000, 4000},
+        {10000, 2000, 25000, 6000},          {10000, 4000, 6000, 4000},
+        {10000, 2000, 1000, 1000},           {10000, 2000, 10000, 2000},
         {1, 1, 4294967295ULL, 4294967295ULL}};
 
     for (const Case& c : cases) {
@@ -274,8 +274,8 @@ TEST(TtBlockingTest, BlockingIsWholePeriodsOfWcetPlusThePartialSlot)
 TEST(TtSliceTest, UntilNextTtIsUnsetWithoutTtLineAndAtLeastOne)
 {
     // Arrange
-    const explain::TtState none = explain::initial_tt(std::nullopt,
-                                                      std::nullopt);
+    const explain::TtState none =
+        explain::initial_tt(std::nullopt, std::nullopt);
     const explain::TtState tt = explain::initial_tt(brake_tt(), 10000);
 
     // Act / Assert
@@ -307,7 +307,8 @@ TEST(TtInputTest, ReleasePublishesTheDeadlineAndMakesTtActive)
 TEST(TtInputTest, RunStartKeepsTheDeadlineOfItsRelease)
 {
     // Act
-    const Step step = apply_all_tt({in(0, Op::TtRelease), in(300, Op::TtRunStart)});
+    const Step step =
+        apply_all_tt({in(0, Op::TtRelease), in(300, Op::TtRunStart)});
 
     // Assert
     EXPECT_EQ(step.rule, "TT_run");
@@ -359,9 +360,9 @@ TEST(TtInputTest, SleepOneMicrosecondAfterTheDeadlineIsAMissWithLateness)
 TEST(TtInputTest, DeadlineCountsFromTheReleaseNotFromTheRunStart)
 {
     // Act: the run starts 3000 us after the release and lasts 2001 us
-    const Step step = apply_all_tt({in(0, Op::TtRelease),
-                                    in(3000, Op::TtRunStart),
-                                    in(5001, Op::TtSleep)});
+    const Step step =
+        apply_all_tt({in(0, Op::TtRelease), in(3000, Op::TtRunStart),
+                      in(5001, Op::TtSleep)});
 
     // Assert
     EXPECT_TRUE(step.flags.is_bpf_tt_dmiss);
@@ -416,8 +417,8 @@ TEST(TtInputTest, TtInputsChangeNoSchedulerStateAndNoJob)
                                        in(0, Op::Enqueue)};
     const Step base = apply_all_tt(before);
 
-    for (const std::vector<Input>& tt : {std::vector<Input>{in(0, Op::TtRelease)},
-                                         tt_run(0, 1000)}) {
+    for (const std::vector<Input>& tt :
+         {std::vector<Input>{in(0, Op::TtRelease)}, tt_run(0, 1000)}) {
         // Act
         const Step step = apply_all_tt(joined(before, tt));
 
@@ -426,7 +427,8 @@ TEST(TtInputTest, TtInputsChangeNoSchedulerStateAndNoJob)
                   base.state.sched.cbs.remaining_us);
         EXPECT_EQ(step.state.sched.cbs.replenish_at_ns,
                   base.state.sched.cbs.replenish_at_ns);
-        EXPECT_EQ(step.state.sched.cbs.throttled, base.state.sched.cbs.throttled);
+        EXPECT_EQ(step.state.sched.cbs.throttled,
+                  base.state.sched.cbs.throttled);
         EXPECT_EQ(step.state.sched.meta.job_flags,
                   base.state.sched.meta.job_flags);
         EXPECT_EQ(step.state.sched.meta.run_seq, base.state.sched.meta.run_seq);
@@ -460,15 +462,16 @@ TEST(TtPreconditionTest, ReleaseAwayFromTheNextTableReleaseIsError)
 {
     // Act
     const ApplyResult early = apply_after_tt({}, in(5, Op::TtRelease), 10);
-    const ApplyResult late = apply_after_tt(tt_run(0, 100),
-                                            in(10001, Op::TtRelease));
+    const ApplyResult late =
+        apply_after_tt(tt_run(0, 100), in(10001, Op::TtRelease));
 
     // Assert
     EXPECT_EQ(early.status, ApplyStatus::ScenarioError);
     EXPECT_EQ(early.error,
               "tt_release at 5: the next release of the table is at 10");
-    EXPECT_EQ(late.error, "tt_release at 10001: the next release of the "
-                          "table is at 10000");
+    EXPECT_EQ(late.error,
+              "tt_release at 10001: the next release of the "
+              "table is at 10000");
 }
 
 TEST(TtPreconditionTest, InputAfterAMissingReleaseIsError)
@@ -479,8 +482,9 @@ TEST(TtPreconditionTest, InputAfterAMissingReleaseIsError)
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
-    EXPECT_EQ(result.error, "tt_release at 10000 is missing: the Timer "
-                            "Master releases the TT task every period_us");
+    EXPECT_EQ(result.error,
+              "tt_release at 10000 is missing: the Timer "
+              "Master releases the TT task every period_us");
 }
 
 TEST(TtPreconditionTest, InputAtTheReleaseTimeBeforeTheReleaseIsApplied)
@@ -497,9 +501,9 @@ TEST(TtPreconditionTest, InputAtTheReleaseTimeBeforeTheReleaseIsApplied)
 TEST(TtPreconditionTest, ReleaseBeforeTheTtTaskSleptIsError)
 {
     // Act
-    const ApplyResult result = apply_after_tt(
-        {in(0, Op::TtRelease), in(0, Op::TtRunStart)},
-        in(10000, Op::TtRelease));
+    const ApplyResult result =
+        apply_after_tt({in(0, Op::TtRelease), in(0, Op::TtRunStart)},
+                       in(10000, Op::TtRelease));
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
@@ -511,8 +515,9 @@ TEST(TtPreconditionTest, ReleaseBeforeTheTtTaskSleptIsError)
 TEST(TtPreconditionTest, RunStartNeedsAReleasedTtTaskThatIsNotRunning)
 {
     // Arrange
-    const std::string message = "tt_run_start needs a released TT task that "
-                                "is not running (tt_release first)";
+    const std::string message =
+        "tt_run_start needs a released TT task that "
+        "is not running (tt_release first)";
 
     // Act
     const ApplyResult before = apply_after_tt({}, in(0, Op::TtRunStart), 10);
@@ -538,24 +543,25 @@ TEST(TtPreconditionTest, SleepNeedsARunningTtTask)
 TEST(TtPreconditionTest, TtRunStartWhileTheCbsTaskRunsIsError)
 {
     // Arrange: the CBS task runs from 0, the TT task is released at 1000
-    const std::vector<Input> prefix = {
-        in(0, Op::Post), in(0, Op::Activate), in(0, Op::Enqueue),
-        in(0, Op::RunStart), in(1000, Op::TtRelease)};
+    const std::vector<Input> prefix = {in(0, Op::Post), in(0, Op::Activate),
+                                       in(0, Op::Enqueue), in(0, Op::RunStart),
+                                       in(1000, Op::TtRelease)};
 
     // Act
     const ApplyResult result =
         apply_after_tt(prefix, in(1000, Op::TtRunStart), 1000);
 
     // Assert
-    EXPECT_EQ(result.error, "tt_run_start while the CBS task is running: the "
-                            "TT enqueue preempts it (run_end first)");
+    EXPECT_EQ(result.error,
+              "tt_run_start while the CBS task is running: the "
+              "TT enqueue preempts it (run_end first)");
 }
 
 TEST(TtPreconditionTest, TtRunStartBeforeThePreemptedTaskIsEnqueuedIsError)
 {
     // Arrange
     const std::vector<Input> prefix = {
-        in(0, Op::Post), in(0, Op::Activate), in(0, Op::Enqueue),
+        in(0, Op::Post),     in(0, Op::Activate),     in(0, Op::Enqueue),
         in(0, Op::RunStart), in(1000, Op::TtRelease), in(1000, Op::RunEnd)};
 
     // Act
@@ -572,8 +578,8 @@ TEST(TtPreconditionTest, TtRunStartBeforeThePreemptedTaskIsEnqueuedIsError)
 TEST(TtInputTest, ApplyLeavesTheInputStateUnchanged)
 {
     // Arrange
-    const explain::ModelState state = explain::initial_state(
-        explain_test::demo_contract(), brake_tt(), 0);
+    const explain::ModelState state =
+        explain::initial_state(explain_test::demo_contract(), brake_tt(), 0);
 
     // Act
     const ApplyResult result = explain::apply_input(

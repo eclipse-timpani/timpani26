@@ -8,15 +8,14 @@
 // the CBS preconditions while TT is active, and replenish_check through
 // cbs_replenish_kick with tt_active. Times are model us.
 
+#include <gtest/gtest.h>
+
 #include <string>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::ApplyResult;
 using explain::ApplyStatus;
@@ -98,8 +97,10 @@ TEST(TtPreemptTest, InputAfterTheReleaseWhileTheCbsTaskRunsIsError)
 {
     // Arrange
     const std::vector<std::pair<Op, std::string>> cases = {
-        {Op::Done, "done"}, {Op::RunEnd, "run_end"},
-        {Op::TtRunStart, "tt_run_start"}, {Op::Post, "post"}};
+        {Op::Done, "done"},
+        {Op::RunEnd, "run_end"},
+        {Op::TtRunStart, "tt_run_start"},
+        {Op::Post, "post"}};
 
     for (const auto& item : cases) {
         // Act
@@ -109,19 +110,20 @@ TEST(TtPreemptTest, InputAfterTheReleaseWhileTheCbsTaskRunsIsError)
         // Assert
         EXPECT_EQ(result.status, ApplyStatus::ScenarioError);
         EXPECT_EQ(result.error,
-                  item.second + " at 1001 while the CBS task still runs: the "
-                                "TT enqueue at 1000 preempts it at once "
-                                "(run_end at 1000 first)");
+                  item.second +
+                      " at 1001 while the CBS task still runs: the "
+                      "TT enqueue at 1000 preempts it at once "
+                      "(run_end at 1000 first)");
     }
 }
 
 TEST(TtPreemptTest, InputsAtTheReleaseTimeItselfPassThePreemptionRule)
 {
     // Act
-    const ApplyResult post = tt_after(released_over_cbs(),
-                                      in(RELEASE_US, Op::Post));
-    const ApplyResult run_end = tt_after(released_over_cbs(),
-                                         in(RELEASE_US, Op::RunEnd));
+    const ApplyResult post =
+        tt_after(released_over_cbs(), in(RELEASE_US, Op::Post));
+    const ApplyResult run_end =
+        tt_after(released_over_cbs(), in(RELEASE_US, Op::RunEnd));
 
     // Assert
     EXPECT_EQ(post.status, ApplyStatus::Ok) << post.error;
@@ -131,12 +133,13 @@ TEST(TtPreemptTest, InputsAtTheReleaseTimeItselfPassThePreemptionRule)
 TEST(TtPreemptTest, ReleaseRuleIsCheckedBeforeThePreemptionRule)
 {
     // Act: the CBS task runs past the release time with no release
-    const ApplyResult result = tt_after(cbs_running(),
-                                        in(RELEASE_US + 1, Op::RunEnd));
+    const ApplyResult result =
+        tt_after(cbs_running(), in(RELEASE_US + 1, Op::RunEnd));
 
     // Assert
-    EXPECT_EQ(result.error, "tt_release at 1000 is missing: the Timer Master "
-                            "releases the TT task every period_us");
+    EXPECT_EQ(result.error,
+              "tt_release at 1000 is missing: the Timer Master "
+              "releases the TT task every period_us");
 }
 
 // --------------------------------------------- enqueue after preemption
@@ -144,7 +147,8 @@ TEST(TtPreemptTest, ReleaseRuleIsCheckedBeforeThePreemptionRule)
 TEST(TtPreemptTest, EnqueueAfterPreemptionWithBudgetIsReadyAndHeld)
 {
     // Act
-    const Step step = tt_step(with(preempted_cbs(), in(RELEASE_US, Op::Enqueue)));
+    const Step step =
+        tt_step(with(preempted_cbs(), in(RELEASE_US, Op::Enqueue)));
 
     // Assert
     EXPECT_EQ(step.rule, "R2_ready");
@@ -158,8 +162,8 @@ TEST(TtPreemptTest, ThrottleAfterPreemptionReportsBudgetExceedWithoutEnqLast)
 {
     // Arrange: the release comes exactly when the budget (2000) is used up
     const std::vector<Input> inputs = joined(
-        cbs_running(), {in(2000, Op::TtRelease), in(2000, Op::RunEnd),
-                        in(2000, Op::Enqueue)});
+        cbs_running(),
+        {in(2000, Op::TtRelease), in(2000, Op::RunEnd), in(2000, Op::Enqueue)});
 
     // Act
     const Step step = apply_all_tt(inputs, 2000);
@@ -176,8 +180,8 @@ TEST(TtPreemptTest, ThrottleAfterAStopWhileTtIsActiveNeedsNoEnqLast)
     // Arrange: stopped without budget at 2000, then the release at 2000,
     // then the enqueue: the TT task is on the CPU's local DSQ.
     const std::vector<Input> inputs = joined(
-        cbs_running(), {in(2000, Op::RunEnd), in(2000, Op::TtRelease),
-                        in(2000, Op::Enqueue)});
+        cbs_running(),
+        {in(2000, Op::RunEnd), in(2000, Op::TtRelease), in(2000, Op::Enqueue)});
 
     // Act
     const Step step = apply_all_tt(inputs, 2000);
@@ -196,21 +200,22 @@ TEST(TtHoldTest, RunStartWhileTtIsActiveIsError)
     const ApplyResult result =
         tt_after(with(cbs_waiting_for_tt(), in(1500, Op::TtSleep)),
                  in(1500, Op::RunStart));
-    const ApplyResult held = tt_after(cbs_waiting_for_tt(),
-                                      in(1200, Op::RunStart));
+    const ApplyResult held =
+        tt_after(cbs_waiting_for_tt(), in(1200, Op::RunStart));
 
     // Assert
     EXPECT_EQ(result.status, ApplyStatus::Ok) << result.error;
-    EXPECT_EQ(held.error, "run_start while a TT task is active: dispatch runs "
-                          "no CBS task until the TT task sleeps (tt_sleep "
-                          "first)");
+    EXPECT_EQ(held.error,
+              "run_start while a TT task is active: dispatch runs "
+              "no CBS task until the TT task sleeps (tt_sleep "
+              "first)");
 }
 
 TEST(TtHoldTest, RunStartPlaceCheckComesBeforeTheTtCheck)
 {
     // Act: preempted, not enqueued yet
-    const ApplyResult result = tt_after(preempted_cbs(),
-                                        in(RELEASE_US, Op::RunStart));
+    const ApplyResult result =
+        tt_after(preempted_cbs(), in(RELEASE_US, Op::RunStart));
 
     // Assert
     EXPECT_NE(result.error.find("run_start needs a queued task that may run"),
@@ -226,15 +231,16 @@ TEST(TtHoldTest, PromoteWhileTtIsActiveIsErrorAfterTheThrottleCheck)
                         in(2000, Op::Enqueue), in(2000, Op::TtRunStart)});
 
     // Act
-    const ApplyResult held = apply_after_tt(throttled, in(3000, Op::Promote),
-                                            2000);
-    const ApplyResult not_throttled = tt_after(cbs_waiting_for_tt(),
-                                               in(1200, Op::Promote));
+    const ApplyResult held =
+        apply_after_tt(throttled, in(3000, Op::Promote), 2000);
+    const ApplyResult not_throttled =
+        tt_after(cbs_waiting_for_tt(), in(1200, Op::Promote));
 
     // Assert
-    EXPECT_EQ(held.error, "promote while a TT task is active: dispatch skips "
-                          "the promotion scan until the TT task sleeps "
-                          "(tt_sleep first)");
+    EXPECT_EQ(held.error,
+              "promote while a TT task is active: dispatch skips "
+              "the promotion scan until the TT task sleeps "
+              "(tt_sleep first)");
     EXPECT_EQ(not_throttled.error,
               "promote needs a throttled task that is not running");
 }
@@ -242,23 +248,25 @@ TEST(TtHoldTest, PromoteWhileTtIsActiveIsErrorAfterTheThrottleCheck)
 TEST(TtHoldTest, DoneWhileTtIsActiveIsError)
 {
     // Act: the release at 1000 while Job 1 runs; done at 1000
-    const ApplyResult result = tt_after(released_over_cbs(),
-                                        in(RELEASE_US, Op::Done));
+    const ApplyResult result =
+        tt_after(released_over_cbs(), in(RELEASE_US, Op::Done));
 
     // Assert
-    EXPECT_EQ(result.error, "done while a TT task is active: the TT enqueue "
-                            "preempts the worker (run_end first)");
+    EXPECT_EQ(result.error,
+              "done while a TT task is active: the TT enqueue "
+              "preempts the worker (run_end first)");
 }
 
 TEST(TtHoldTest, SleepAfterAPreemptedRunIsErrorBeforeOtherChecks)
 {
     // Act
-    const ApplyResult result = tt_after(preempted_cbs(),
-                                        in(RELEASE_US, Op::Sleep));
+    const ApplyResult result =
+        tt_after(preempted_cbs(), in(RELEASE_US, Op::Sleep));
 
     // Assert
-    EXPECT_EQ(result.error, "sleep after a run that a TT task preempted: the "
-                            "worker is still runnable (enqueue it)");
+    EXPECT_EQ(result.error,
+              "sleep after a run that a TT task preempted: the "
+              "worker is still runnable (enqueue it)");
 }
 
 TEST(TtHoldTest, HoldsDispatchOnEveryStepWhileTtIsActiveAndTaskWaits)
@@ -281,8 +289,8 @@ TEST(TtHoldTest, WokenOrAsleepTaskIsNotHeld)
 {
     // Act: TT released at 0 (before), the worker is woken at 0
     const Step posted = apply_all_tt({in(0, Op::TtRelease), in(0, Op::Post)});
-    const Step woken = apply_all_tt({in(0, Op::TtRelease), in(0, Op::Post),
-                                     in(0, Op::Activate)});
+    const Step woken = apply_all_tt(
+        {in(0, Op::TtRelease), in(0, Op::Post), in(0, Op::Activate)});
     const Step queued = apply_all_tt({in(0, Op::TtRelease), in(0, Op::Post),
                                       in(0, Op::Activate), in(0, Op::Enqueue)});
 
@@ -316,10 +324,10 @@ TEST(TtSliceTest, RunStartSliceIsTheRemainingBudgetWhenSmaller)
 TEST(TtSliceTest, RunStartAtTheReleaseTimeBeforeTheReleaseGetsSliceOne)
 {
     // Act: run_start at 1000 listed before the release at 1000
-    const Step step = apply_all_tt(
-        {in(1000, Op::Post), in(1000, Op::Activate), in(1000, Op::Enqueue),
-         in(1000, Op::RunStart)},
-        1000);
+    const Step step =
+        apply_all_tt({in(1000, Op::Post), in(1000, Op::Activate),
+                      in(1000, Op::Enqueue), in(1000, Op::RunStart)},
+                     1000);
 
     // Assert
     EXPECT_EQ(step.slice_us, 1u);
@@ -349,10 +357,7 @@ TEST(TtSliceTest, RestatedSliceIsAtLeastOne)
 // ----------------------------------------------------- replenish_check
 
 // Job 1 throttled at 2000 (still runnable, alone): window end 20000.
-std::vector<Input> throttled_alone()
-{
-    return explain_test::throttled_job();
-}
+std::vector<Input> throttled_alone() { return explain_test::throttled_job(); }
 
 TEST(ReplenishCheckTest, ThrottledServerWithEndedWindowAndNoTtIsKicked)
 {
@@ -416,12 +421,12 @@ TEST(ReplenishCheckTest, HeldBackKickIsReportedWhenThrottledAndWindowEnded)
 {
     // Arrange: throttled at 2000 by the preemption, window end 20000, the
     // release at 12000 is still active at the check at 20000.
-    const std::vector<Input> inputs = joined(
-        cbs_running(),
-        {in(2000, Op::TtRelease), in(2000, Op::RunEnd), in(2000, Op::Enqueue),
-         in(2000, Op::TtRunStart), in(3000, Op::TtSleep),
-         in(12000, Op::TtRelease), in(12000, Op::TtRunStart),
-         in(20000, Op::ReplenishCheck)});
+    const std::vector<Input> inputs =
+        joined(cbs_running(),
+               {in(2000, Op::TtRelease), in(2000, Op::RunEnd),
+                in(2000, Op::Enqueue), in(2000, Op::TtRunStart),
+                in(3000, Op::TtSleep), in(12000, Op::TtRelease),
+                in(12000, Op::TtRunStart), in(20000, Op::ReplenishCheck)});
     explain::TtContract tt = explain_test::brake_tt();
     tt.wcet_us = 9000;
     tt.deadline_us = 9000;
@@ -443,8 +448,8 @@ TEST(ReplenishCheckTest, RuleIsTheReturnValueOfCbsReplenishKick)
 
     for (const int tt_active : {0, 1}) {
         ReplenishKickArgs out = {};
-        const int expected =
-            cbs_replenish_kick(&throttled.state.sched.cbs, now, tt_active, &out);
+        const int expected = cbs_replenish_kick(&throttled.state.sched.cbs, now,
+                                                tt_active, &out);
 
         // Act
         const explain::SchedOutcome outcome = explain::apply_sched(
@@ -467,7 +472,8 @@ TEST(ReplenishCheckTest, ChecksChangeNoSchedulerState)
         with(throttled_alone(), in(20000, Op::ReplenishCheck)));
 
     // Assert
-    EXPECT_EQ(check.state.sched.cbs.throttled, before.state.sched.cbs.throttled);
+    EXPECT_EQ(check.state.sched.cbs.throttled,
+              before.state.sched.cbs.throttled);
     EXPECT_EQ(check.state.sched.cbs.remaining_us,
               before.state.sched.cbs.remaining_us);
     EXPECT_EQ(check.state.sched.cbs.replenish_at_ns,

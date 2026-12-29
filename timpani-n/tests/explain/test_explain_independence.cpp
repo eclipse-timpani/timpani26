@@ -20,6 +20,8 @@
 // scenarios is read from that directory, so a new .scn file is covered
 // without editing this file (CMakeLists.txt globs the same directory).
 
+#include <gtest/gtest.h>
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -27,12 +29,9 @@
 #include <string>
 #include <vector>
 
-#include <gtest/gtest.h>
-
 #include "explain_test_util.h"
 
-namespace
-{
+namespace {
 
 using explain::Contract;
 using explain::Input;
@@ -81,8 +80,7 @@ std::vector<std::string> read_scenario(const std::string& name)
     std::ifstream file(scenario_path(name));
     std::vector<std::string> lines;
     std::string line;
-    while (std::getline(file, line))
-        lines.push_back(line);
+    while (std::getline(file, line)) lines.push_back(line);
     return lines;
 }
 
@@ -115,9 +113,15 @@ void expect_same(const SchedView& a, const SchedView& b, const std::string& at)
 SchedView view_of_step(const Step& step)
 {
     const explain::SchedState& s = step.state.sched;
-    return {step.rule, s.meta.job_state, s.cbs.throttled, s.cbs.remaining_us,
-            explain::window_end_us(s.cbs), s.meta.run_seq,
-            s.meta.job_flags & UPPER_FLAGS, step.charged_us, step.late_us};
+    return {step.rule,
+            s.meta.job_state,
+            s.cbs.throttled,
+            s.cbs.remaining_us,
+            explain::window_end_us(s.cbs),
+            s.meta.run_seq,
+            s.meta.job_flags & UPPER_FLAGS,
+            step.charged_us,
+            step.late_us};
 }
 
 bool is_scheduler_step(const Step& step)
@@ -130,8 +134,7 @@ std::vector<Step> scheduler_steps(const ScenarioRun& run)
 {
     std::vector<Step> steps;
     for (const Step& step : run.steps) {
-        if (is_scheduler_step(step))
-            steps.push_back(step);
+        if (is_scheduler_step(step)) steps.push_back(step);
     }
     return steps;
 }
@@ -156,8 +159,7 @@ std::vector<int> tt_active_before_scheduler_steps(const ScenarioRun& run)
     std::vector<int> values;
     int before = 0;
     for (const Step& step : run.steps) {
-        if (is_scheduler_step(step))
-            values.push_back(before);
+        if (is_scheduler_step(step)) values.push_back(before);
         before = tt_active_of(step);
     }
     return values;
@@ -173,8 +175,7 @@ struct Direct {
 
 std::string enqueue_rule(int verdict)
 {
-    if (verdict == CBS_ENQ_READY)
-        return "R2_ready";
+    if (verdict == CBS_ENQ_READY) return "R2_ready";
     return verdict == CBS_ENQ_THROTTLE_ENTER ? "R2_throttle_enter"
                                              : "R2_throttle_stay";
 }
@@ -201,7 +202,8 @@ Direct direct_apply(const Direct& d, const Input& input, int tt_active)
     if (input.op == Op::Activate) {
         job_fsm_start_interval(&next.meta, &next.cbs, now);
         next.view.rule = (next.meta.job_flags & JOB_FLAG_CARRYOVER)
-                             ? "R1_keep_carryover" : "R1_refill";
+                             ? "R1_keep_carryover"
+                             : "R1_refill";
     } else if (input.op == Op::Enqueue) {
         next.view.rule = enqueue_rule(cbs_on_enqueue(&next.cbs, &next.meta));
     } else if (input.op == Op::RunStart) {
@@ -219,7 +221,8 @@ Direct direct_apply(const Direct& d, const Input& input, int tt_active)
     } else if (input.op == Op::ReplenishCheck) {
         ReplenishKickArgs out = {};
         next.view.rule = cbs_replenish_kick(&next.cbs, now, tt_active, &out)
-                             ? "kick" : "no_kick";
+                             ? "kick"
+                             : "no_kick";
     }
     return next;
 }
@@ -245,8 +248,7 @@ std::vector<SchedView> direct_replay(const Contract& contract,
     d.cbs = explain::initial_state(contract).sched.cbs;
     std::vector<SchedView> views;
     for (const Input& input : inputs) {
-        if (!explain::is_scheduler_op(input.op))
-            continue;
+        if (!explain::is_scheduler_op(input.op)) continue;
         d = direct_apply(d, input, tt_active.at(views.size()));
         views.push_back(with_state(d));
     }
@@ -267,8 +269,7 @@ Parsed parse_all(const std::vector<std::string>& lines)
         EXPECT_TRUE(line.ok) << text << ": " << line.error;
         if (line.line.kind == explain::LineKind::Contract)
             parsed.contract = line.line.contract;
-        if (line.line.kind == explain::LineKind::Tt)
-            parsed.tt = line.line.tt;
+        if (line.line.kind == explain::LineKind::Tt) parsed.tt = line.line.tt;
         if (line.line.kind == explain::LineKind::Input)
             parsed.inputs.push_back(line.line.input);
     }
@@ -286,9 +287,9 @@ TEST(IndependenceTest, DirectReplayOfSchedulerInputsMatchesTheFullRun)
         ASSERT_EQ(full.exit_code, explain::EXIT_OK) << name << full.error;
 
         // Act
-        const std::vector<SchedView> direct = direct_replay(
-            parsed.contract, parsed.inputs,
-            tt_active_before_scheduler_steps(full));
+        const std::vector<SchedView> direct =
+            direct_replay(parsed.contract, parsed.inputs,
+                          tt_active_before_scheduler_steps(full));
 
         // Assert
         const std::vector<SchedView> engine = scheduler_views(full);
@@ -307,10 +308,8 @@ std::vector<int> tt_active_by_order(const std::vector<Input>& inputs)
     std::vector<int> values;
     int value = 0;
     for (const Input& input : inputs) {
-        if (input.op == Op::TtRelease)
-            value = 1;
-        if (input.op == Op::TtSleep)
-            value = 0;
+        if (input.op == Op::TtRelease) value = 1;
+        if (input.op == Op::TtSleep) value = 0;
         values.push_back(value);
     }
     return values;
@@ -333,7 +332,8 @@ TEST(IndependenceTest, TtActiveFollowsTheOrderOfReleaseAndSleepAlone)
         for (std::size_t i = 0; i < full.steps.size(); ++i) {
             const Step& step = full.steps[i];
             inputs_seen += step.is_generated ? 0 : 1;
-            const int want = inputs_seen == 0 ? 0 : expected.at(inputs_seen - 1);
+            const int want =
+                inputs_seen == 0 ? 0 : expected.at(inputs_seen - 1);
             EXPECT_EQ(tt_active_of(step), want) << name << " step " << i;
         }
         EXPECT_EQ(inputs_seen, expected.size()) << name;
@@ -344,19 +344,20 @@ TEST(IndependenceTest, TtActiveFollowsTheOrderOfReleaseAndSleepAlone)
 
 std::string contract_line(const Contract& c, __u64 deadline_us, __u64 mit_us)
 {
-    return "contract task=" + c.task + " budget_us=" +
-           std::to_string(c.budget_us) + " period_us=" +
-           std::to_string(c.period_us) + " deadline_us=" +
-           std::to_string(deadline_us) + " mit_us=" + std::to_string(mit_us);
+    return "contract task=" + c.task +
+           " budget_us=" + std::to_string(c.budget_us) +
+           " period_us=" + std::to_string(c.period_us) +
+           " deadline_us=" + std::to_string(deadline_us) +
+           " mit_us=" + std::to_string(mit_us);
 }
 
 std::string tt_line(const TtContract& t, __u64 wcet_us, __u64 deadline_us,
                     __u64 max_dmiss)
 {
     return "tt task=" + t.task + " period_us=" + std::to_string(t.period_us) +
-           " wcet_us=" + std::to_string(wcet_us) + " deadline_us=" +
-           std::to_string(deadline_us) + " max_dmiss=" +
-           std::to_string(max_dmiss);
+           " wcet_us=" + std::to_string(wcet_us) +
+           " deadline_us=" + std::to_string(deadline_us) +
+           " max_dmiss=" + std::to_string(max_dmiss);
 }
 
 // The scenario with every line of `kind` replaced by `replacement`.
@@ -395,11 +396,10 @@ std::vector<std::vector<std::string>> scenario_variants(
     const Parsed parsed = parse_all(lines);
     std::vector<std::vector<std::string>> result;
     for (const auto& v : variants(parsed.contract))
-        result.push_back(with_line(lines, explain::LineKind::Contract,
-                                   contract_line(parsed.contract, v.first,
-                                                 v.second)));
-    if (!parsed.tt)
-        return result;
+        result.push_back(
+            with_line(lines, explain::LineKind::Contract,
+                      contract_line(parsed.contract, v.first, v.second)));
+    if (!parsed.tt) return result;
     for (const std::string& line : tt_variants(*parsed.tt))
         result.push_back(with_line(lines, explain::LineKind::Tt, line));
     return result;
@@ -475,9 +475,9 @@ TEST(IndependenceTest, TtVariantReallyChangesTheTtLayer)
 
     // Act
     const ScenarioRun base = explain::run_scenario_steps(lines);
-    const ScenarioRun other = explain::run_scenario_steps(with_line(
-        lines, explain::LineKind::Tt,
-        tt_line(tt, tt.wcet_us, tt.period_us, tt.max_dmiss)));
+    const ScenarioRun other = explain::run_scenario_steps(
+        with_line(lines, explain::LineKind::Tt,
+                  tt_line(tt, tt.wcet_us, tt.period_us, tt.max_dmiss)));
 
     // Assert
     ASSERT_EQ(base.exit_code, explain::EXIT_OK) << base.error;
@@ -493,16 +493,30 @@ TEST(IndependenceTest, TtVariantReallyChangesTheTtLayer)
 // replenisher (kick, the TT task sleeps) and promoted.
 std::vector<std::string> report_then_cbs(__u64 max_dmiss)
 {
-    return {"contract task=demo budget_us=2000 period_us=3000 "
-            "deadline_us=5000 mit_us=5000",
-            "tt task=brake period_us=10000 wcet_us=2000 deadline_us=5000 "
-            "max_dmiss=" + std::to_string(max_dmiss),
-            "0 tt_release", "0 tt_run_start", "6000 tt_sleep",
-            "10000 tt_release", "10000 tt_run_start", "16000 tt_sleep",
-            "16000 post", "16000 activate", "16000 enqueue",
-            "16000 run_start", "18000 run_end", "18000 enqueue",
-            "19000 replenish_check", "19000 promote", "19000 run_start",
-            "19500 done", "19500 run_end", "19500 sleep"};
+    return {
+        "contract task=demo budget_us=2000 period_us=3000 "
+        "deadline_us=5000 mit_us=5000",
+        "tt task=brake period_us=10000 wcet_us=2000 deadline_us=5000 "
+        "max_dmiss=" +
+            std::to_string(max_dmiss),
+        "0 tt_release",
+        "0 tt_run_start",
+        "6000 tt_sleep",
+        "10000 tt_release",
+        "10000 tt_run_start",
+        "16000 tt_sleep",
+        "16000 post",
+        "16000 activate",
+        "16000 enqueue",
+        "16000 run_start",
+        "18000 run_end",
+        "18000 enqueue",
+        "19000 replenish_check",
+        "19000 promote",
+        "19000 run_start",
+        "19500 done",
+        "19500 run_end",
+        "19500 sleep"};
 }
 
 TEST(IndependenceTest, TtReportChangesNoLaterSchedulerStep)
@@ -526,10 +540,9 @@ TEST(IndependenceTest, TtReportChangesNoLaterSchedulerStep)
     EXPECT_EQ(count_steps(silent, is_report), 0u);
     expect_same_steps(scheduler_steps(reported), scheduler_steps(silent),
                       "report_then_cbs");
-    const std::vector<SchedView> direct =
-        direct_replay(parse_all(reported_lines).contract,
-                      parse_all(reported_lines).inputs,
-                      tt_active_before_scheduler_steps(reported));
+    const std::vector<SchedView> direct = direct_replay(
+        parse_all(reported_lines).contract, parse_all(reported_lines).inputs,
+        tt_active_before_scheduler_steps(reported));
     const std::vector<SchedView> engine = scheduler_views(reported);
     ASSERT_EQ(engine.size(), direct.size());
     for (std::size_t i = 0; i < engine.size(); ++i)
@@ -556,14 +569,19 @@ TEST(IndependenceTest, EveryScenarioHasAllItsVariants)
 TEST(IndependenceTest, ScenarioListIsTheDirectoryAndMatchesTheReadme)
 {
     // Arrange: the scenario table of README.md
-    const std::vector<std::string> readme = {
-        "activation_tolerance",     "arrival_during_job",
-        "early_arrival_carryover",  "late_promote",
-        "mit_conforming_carryover", "mit_violation",
-        "normal",                   "overrun_throttle",
-        "tt_alone",                 "tt_late_promote",
-        "tt_overrun_job_miss",      "tt_preempts_job",
-        "tt_rule4_window_passes"};
+    const std::vector<std::string> readme = {"activation_tolerance",
+                                             "arrival_during_job",
+                                             "early_arrival_carryover",
+                                             "late_promote",
+                                             "mit_conforming_carryover",
+                                             "mit_violation",
+                                             "normal",
+                                             "overrun_throttle",
+                                             "tt_alone",
+                                             "tt_late_promote",
+                                             "tt_overrun_job_miss",
+                                             "tt_preempts_job",
+                                             "tt_rule4_window_passes"};
 
     // Act
     const std::vector<std::string> found = shipped_scenarios();
