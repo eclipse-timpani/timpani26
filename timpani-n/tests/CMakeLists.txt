@@ -185,7 +185,8 @@ set_tests_properties(FaultIdentityTest PROPERTIES
 )
 
 # dmiss_report_gate.h: one DMISS report per workload, shared by the TT
-# path (FaultMonitor) and the L2 path (EvtRuntime). Header-only.
+# path (FaultMonitor) and the L2 path (EvtRuntime); a report that was not
+# sent gives its claim back. Header-only.
 add_executable(test_dmiss_report_gate test_dmiss_report_gate.cpp)
 target_include_directories(test_dmiss_report_gate PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
@@ -199,6 +200,45 @@ target_link_libraries(test_dmiss_report_gate
 
 add_test(NAME DmissReportGateTest COMMAND test_dmiss_report_gate)
 set_tests_properties(DmissReportGateTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# tt_dmiss_decision.h: what FaultMonitor does with one TT deadline miss
+# (count, limit, workload gate) and with the claim of a report that was not
+# sent. Header-only.
+add_executable(test_tt_dmiss_decision test_tt_dmiss_decision.cpp)
+target_include_directories(test_tt_dmiss_decision PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_tt_dmiss_decision PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_tt_dmiss_decision
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME TtDmissDecisionTest COMMAND test_tt_dmiss_decision)
+set_tests_properties(TtDmissDecisionTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# fault_send_result.h: result of NodeClient::send_fault and the node log
+# line of a fault report that was not sent. Header-only.
+add_executable(test_fault_send_result test_fault_send_result.cpp)
+target_include_directories(test_fault_send_result PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_fault_send_result PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_fault_send_result
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME FaultSendResultTest COMMAND test_fault_send_result)
+set_tests_properties(FaultSendResultTest PROPERTIES
     TIMEOUT 30
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
@@ -218,6 +258,26 @@ target_link_libraries(test_late_binding
 
 add_test(NAME LateBindingTest COMMAND test_late_binding)
 set_tests_properties(LateBindingTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# l2_cpu_check.h: allowed-CPU check before an L2 task is bound, its error
+# record and its answer to the late binding scan (SRS-008 FR-N-033).
+# Header-only.
+add_executable(test_l2_cpu_check test_l2_cpu_check.cpp)
+target_include_directories(test_l2_cpu_check PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_l2_cpu_check PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_l2_cpu_check
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME L2CpuCheckTest COMMAND test_l2_cpu_check)
+set_tests_properties(L2CpuCheckTest PROPERTIES
     TIMEOUT 30
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
@@ -343,8 +403,8 @@ set_tests_properties(EvtFaultPollerTest PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-# evt_runtime.{h,cpp}: daemon wiring of the Event object (owner, monitor,
-# fault poller) for main.cpp (feature 008 P1). Posts through the library
+# evt_runtime.{h,cpp}: daemon wiring of the Event object (owner, fault
+# poller) for main.cpp (feature 008 P1); the tests add a deadline monitor. Posts through the library
 # under its test object name, so it runs serially with the other tests.
 add_executable(test_evt_runtime
     test_evt_runtime.cpp
@@ -461,3 +521,6 @@ set_tests_properties(SpscRingTest PROPERTIES
     TIMEOUT 30
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# explain/: host scenario runner of the explain mode and its tests.
+add_subdirectory(explain)

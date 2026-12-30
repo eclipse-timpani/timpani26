@@ -12,7 +12,7 @@
 
 [Unit]
 Description=TIMPANI Node Executor (Real-time Scheduler)
-Documentation=https://github.com/mco-piccolo/timpani
+Documentation=https://github.com/eclipse-timpani/timpani26
 After=network-online.target
 Wants=network-online.target
 

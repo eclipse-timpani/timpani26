@@ -156,6 +156,14 @@ podman inspect timpani-o:$VERSION --format '{{index .Config.Labels "version"}}'
 ./timpani-o -h
 ```
 
+With `-c`, the `node_id` of a workload must be a key under `nodes:` in that file, and the key
+needs a non-empty `available_cpus` list. A workload for any other node is rejected: status -1 for
+the sender and `Workload rejected: reason=NODE_UNKNOWN ...` in the log (`reason=NO_CPU` for a key
+without CPUs). The node id of TIMPANI-N is its host name unless `-n <name>` is given. Without
+`-c` no node is checked and CPUs 2 and 3 are used for every node. The node file is read by a
+simple parser: indent the node keys by two spaces and write `available_cpus` as an inline list
+such as `[2, 3]`.
+
 ### Container
 
 ```bash

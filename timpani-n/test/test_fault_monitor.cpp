@@ -11,9 +11,11 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include "dmiss_report_gate.h"
 #include "fault_monitor.h"
 
 namespace {
@@ -136,7 +138,50 @@ class FaultMonitorTest : public ::testing::Test
         std::unique_lock<std::mutex> lock(g_mock_rb.mutex);
         return g_mock_rb.cv.wait_for(lock, timeout, pred);
     }
+
+    // The next poll hands @count deadline misses of one task to the monitor.
+    static void QueueDmiss(uint64_t workload_hash, uint64_t task_hash,
+                           int count)
+    {
+        std::lock_guard<std::mutex> lock(g_mock_rb.mutex);
+        g_mock_rb.poll_actions.push_back(
+            [workload_hash, task_hash, count](ring_buffer_sample_fn cb,
+                                              void* ctx) {
+                FaultEvent ev =
+                    MakeFaultEvent(workload_hash, task_hash, FAULT_DMISS);
+                for (int i = 0; i < count; ++i) cb(ctx, &ev, sizeof(ev));
+                return count;
+            });
+    }
+
+    // Runs the monitor until every queued poll action was handled.
+    bool RunQueuedEvents(FaultMonitor& monitor)
+    {
+        monitor.start();
+        const bool handled = WaitUntil([]() {
+            return g_mock_rb.poll_actions.empty() &&
+                   g_mock_rb.ringbuf_poll_calls >= 2;
+        });
+        monitor.stop();
+        return handled;
+    }
 };
+
+constexpr uint64_t kWorkload = 0x700;
+constexpr uint64_t kTaskA = 0xA;
+constexpr uint64_t kTaskB = 0xB;
+constexpr uint32_t kLimit = 2;
+constexpr char kThresholdExceeded[] = "[FaultMonitor] Threshold exceeded: ";
+constexpr char kNotReported[] = "[FaultMonitor] Dmiss not reported: ";
+
+size_t CountOf(const std::string& text, const std::string& part)
+{
+    size_t n = 0;
+    for (size_t at = text.find(part); at != std::string::npos;
+         at = text.find(part, at + 1))
+        ++n;
+    return n;
+}
 
 TEST_F(FaultMonitorTest, StopIsIdempotentWhenNeverStarted)
 {
@@ -197,7 +242,10 @@ TEST_F(FaultMonitorTest, DmissWithinLimitDoesNotInvokeCallback)
     FaultMonitor monitor;
     monitor.set_ringbuf_fd(7);
     monitor.update_current_limits({{{0x100, 0x1}, 2}});
-    monitor.set_callback([&](const FaultEvent&, uint32_t) { ++cb_count; });
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return true;
+    });
 
     monitor.start();
     ASSERT_TRUE(WaitUntil([]() { return g_mock_rb.ringbuf_poll_calls >= 2; }));
@@ -236,6 +284,7 @@ TEST_F(FaultMonitorTest, DmissExceedingLimitInvokesCallbackOncePerWorkload)
     monitor.set_callback([&](const FaultEvent& ev, uint32_t dmiss) {
         std::lock_guard<std::mutex> lock(cb_mutex);
         recorded.push_back({ev, dmiss});
+        return true;
     });
 
     monitor.start();
@@ -274,7 +323,10 @@ TEST_F(FaultMonitorTest, SecondTaskInSameWorkloadDoesNotDuplicateReport)
     FaultMonitor monitor;
     monitor.set_ringbuf_fd(9);
     monitor.update_current_limits({{{0x300, 0xA}, 1}, {{0x300, 0xB}, 1}});
-    monitor.set_callback([&](const FaultEvent&, uint32_t) { ++cb_count; });
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return true;
+    });
 
     monitor.start();
     ASSERT_TRUE(WaitUntil([]() { return g_mock_rb.ringbuf_poll_calls >= 2; }));
@@ -303,7 +355,10 @@ TEST_F(FaultMonitorTest, DmissWithoutConfiguredOrPositiveLimitDoesNotReport)
     FaultMonitor monitor;
     monitor.set_ringbuf_fd(10);
     monitor.update_current_limits({{{0x401, 0x2}, 0}});
-    monitor.set_callback([&](const FaultEvent&, uint32_t) { ++cb_count; });
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return true;
+    });
 
     monitor.start();
     ASSERT_TRUE(WaitUntil([]() { return g_mock_rb.ringbuf_poll_calls >= 2; }));
@@ -333,6 +388,7 @@ TEST_F(FaultMonitorTest, NonDmissFaultAlwaysInvokesCallback)
         EXPECT_EQ(ev.fault_type, FAULT_BUDGET_EXCEED);
         std::lock_guard<std::mutex> lock(cb_mutex);
         dmiss_counts.push_back(dmiss);
+        return true;
     });
 
     monitor.start();
@@ -362,7 +418,10 @@ TEST_F(FaultMonitorTest, ClearStateResetsCountersLimitsAndReportedFlag)
     FaultMonitor monitor;
     monitor.set_ringbuf_fd(12);
     monitor.update_current_limits({{{0x600, 0x6}, 1}});
-    monitor.set_callback([&](const FaultEvent&, uint32_t) { ++cb_count; });
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return true;
+    });
 
     monitor.start();
     ASSERT_TRUE(WaitUntil([]() { return g_mock_rb.ringbuf_poll_calls >= 2; }));
@@ -388,6 +447,259 @@ TEST_F(FaultMonitorTest, ClearStateResetsCountersLimitsAndReportedFlag)
     ASSERT_TRUE(WaitUntil([]() { return g_mock_rb.ringbuf_poll_calls >= 2; }));
     monitor.stop();
     EXPECT_EQ(cb_count.load(), 2);
+}
+
+// ---- a miss over the limit of a workload that was already reported ----
+
+TEST_F(FaultMonitorTest, LaterMissOfTheReportingTaskIsLoggedNotReported)
+{
+    // Arrange: limit 2; the 3rd miss reports, the 4th and 5th come later
+    std::atomic<int> cb_count{0};
+    QueueDmiss(kWorkload, kTaskA, 5);
+    FaultMonitor monitor;
+    monitor.set_ringbuf_fd(13);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return true;
+    });
+
+    // Act
+    testing::internal::CaptureStderr();
+    const bool handled = RunQueuedEvents(monitor);
+    const std::string err = testing::internal::GetCapturedStderr();
+
+    // Assert: one report, then one node log line for each later miss
+    ASSERT_TRUE(handled);
+    EXPECT_EQ(cb_count.load(), 1);
+    EXPECT_NE(err.find("[FaultMonitor] Threshold exceeded: "
+                       "workload_hash=0x700 task_hash=0xa dmiss=3 limit=2\n"
+                       "[FaultMonitor] Dmiss not reported: "
+                       "workload_hash=0x700 task_hash=0xa dmiss=4 limit=2: "
+                       "workload already reported a deadline miss\n"
+                       "[FaultMonitor] Dmiss not reported: "
+                       "workload_hash=0x700 task_hash=0xa dmiss=5 limit=2: "
+                       "workload already reported a deadline miss\n"),
+              std::string::npos);
+    EXPECT_EQ(CountOf(err, kThresholdExceeded), 1u);
+    EXPECT_EQ(CountOf(err, kNotReported), 2u);
+}
+
+TEST_F(FaultMonitorTest, SecondTaskOfAReportedWorkloadIsLoggedNotReported)
+{
+    // Arrange: task A reports the workload, then task B passes its limit
+    std::atomic<int> cb_count{0};
+    QueueDmiss(kWorkload, kTaskA, 3);
+    QueueDmiss(kWorkload, kTaskB, 3);
+    FaultMonitor monitor;
+    monitor.set_ringbuf_fd(14);
+    monitor.update_current_limits(
+        {{{kWorkload, kTaskA}, kLimit}, {{kWorkload, kTaskB}, kLimit}});
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return true;
+    });
+
+    // Act
+    testing::internal::CaptureStderr();
+    const bool handled = RunQueuedEvents(monitor);
+    const std::string err = testing::internal::GetCapturedStderr();
+
+    // Assert
+    ASSERT_TRUE(handled);
+    EXPECT_EQ(cb_count.load(), 1);
+    EXPECT_NE(err.find("[FaultMonitor] Dmiss not reported: "
+                       "workload_hash=0x700 task_hash=0xb dmiss=3 limit=2: "
+                       "workload already reported a deadline miss\n"),
+              std::string::npos);
+    EXPECT_EQ(CountOf(err, kNotReported), 1u);
+}
+
+TEST_F(FaultMonitorTest, MissesWithinOrWithoutALimitKeepTheirLogLines)
+{
+    // Arrange: one task with limit 2, one task without a limit
+    QueueDmiss(kWorkload, kTaskA, 2);
+    QueueDmiss(kWorkload, kTaskB, 1);
+    FaultMonitor monitor;
+    monitor.set_ringbuf_fd(15);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+    monitor.set_callback([](const FaultEvent&, uint32_t) { return true; });
+
+    // Act
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const bool handled = RunQueuedEvents(monitor);
+    const std::string err = testing::internal::GetCapturedStderr();
+    const std::string out = testing::internal::GetCapturedStdout();
+
+    // Assert: the lines test tools read, byte for byte
+    ASSERT_TRUE(handled);
+    EXPECT_EQ(out,
+              "[FaultMonitor] Dmiss within limit: task_hash=0xa dmiss=1/2\n"
+              "[FaultMonitor] Dmiss within limit: task_hash=0xa dmiss=2/2\n"
+              "[FaultMonitor] Dmiss (no limit configured): task_hash=0xb "
+              "dmiss=1\n");
+    EXPECT_EQ(CountOf(err, "[FaultMonitor] "), 0u);
+}
+
+// ---- a report that could not be sent ----
+
+TEST_F(FaultMonitorTest, UnsentDmissReportIsMadeAgainAtTheNextMiss)
+{
+    // Arrange: the first send fails, the second goes out
+    std::mutex cb_mutex;
+    std::vector<uint32_t> reported_counts;
+    QueueDmiss(kWorkload, kTaskA, 5);
+    FaultMonitor monitor;
+    monitor.set_ringbuf_fd(16);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+    monitor.set_callback([&](const FaultEvent&, uint32_t dmiss) {
+        std::lock_guard<std::mutex> lock(cb_mutex);
+        reported_counts.push_back(dmiss);
+        return reported_counts.size() > 1;
+    });
+
+    // Act
+    testing::internal::CaptureStderr();
+    const bool handled = RunQueuedEvents(monitor);
+    const std::string err = testing::internal::GetCapturedStderr();
+
+    // Assert: misses 3 and 4 are handed to the callback, miss 5 is logged
+    ASSERT_TRUE(handled);
+    std::lock_guard<std::mutex> lock(cb_mutex);
+    ASSERT_EQ(reported_counts.size(), 2u);
+    EXPECT_EQ(reported_counts[0], 3u);
+    EXPECT_EQ(reported_counts[1], 4u);
+    EXPECT_EQ(CountOf(err, kThresholdExceeded), 2u);
+    EXPECT_EQ(CountOf(err, kNotReported), 1u);
+}
+
+TEST_F(FaultMonitorTest, UnsentDmissReportOpensTheSharedGateAgain)
+{
+    // Arrange: the gate shared with the L2 path; no send succeeds
+    DmissReportGate gate;
+    std::atomic<int> cb_count{0};
+    QueueDmiss(kWorkload, kTaskA, 3);
+    FaultMonitor monitor;
+    monitor.set_dmiss_gate(&gate);
+    monitor.set_ringbuf_fd(17);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return false;
+    });
+
+    // Act
+    const bool handled = RunQueuedEvents(monitor);
+
+    // Assert: tried once; an L2 source may report the workload now
+    ASSERT_TRUE(handled);
+    EXPECT_EQ(cb_count.load(), 1);
+    EXPECT_FALSE(gate.is_reported(kWorkload));
+}
+
+TEST_F(FaultMonitorTest, SentDmissReportKeepsTheSharedGateClosed)
+{
+    // Arrange
+    DmissReportGate gate;
+    QueueDmiss(kWorkload, kTaskA, 3);
+    FaultMonitor monitor;
+    monitor.set_dmiss_gate(&gate);
+    monitor.set_ringbuf_fd(18);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+    monitor.set_callback([](const FaultEvent&, uint32_t) { return true; });
+
+    // Act
+    const bool handled = RunQueuedEvents(monitor);
+
+    // Assert
+    ASSERT_TRUE(handled);
+    EXPECT_TRUE(gate.is_reported(kWorkload));
+}
+
+TEST_F(FaultMonitorTest, MissOfAWorkloadTheL2PathReportedKeepsThatClaim)
+{
+    // Arrange: an L2 source reported the workload; TT sends would fail
+    DmissReportGate gate;
+    ASSERT_TRUE(gate.claim(kWorkload));
+    std::atomic<int> cb_count{0};
+    QueueDmiss(kWorkload, kTaskA, 4);
+    FaultMonitor monitor;
+    monitor.set_dmiss_gate(&gate);
+    monitor.set_ringbuf_fd(19);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return false;
+    });
+
+    // Act
+    testing::internal::CaptureStderr();
+    const bool handled = RunQueuedEvents(monitor);
+    const std::string err = testing::internal::GetCapturedStderr();
+
+    // Assert: logged only, and the claim of the L2 path is not given back
+    ASSERT_TRUE(handled);
+    EXPECT_EQ(cb_count.load(), 0);
+    EXPECT_TRUE(gate.is_reported(kWorkload));
+    EXPECT_EQ(CountOf(err, kNotReported), 2u);
+}
+
+TEST_F(FaultMonitorTest, UnsentBudgetExceedLeavesTheDmissGateAlone)
+{
+    // Arrange: the workload reported a DMISS; a BUDGET_EXCEED is not sent
+    DmissReportGate gate;
+    ASSERT_TRUE(gate.claim(kWorkload));
+    std::atomic<int> cb_count{0};
+    {
+        std::lock_guard<std::mutex> lock(g_mock_rb.mutex);
+        g_mock_rb.poll_actions.push_back(
+            [](ring_buffer_sample_fn cb, void* ctx) {
+                FaultEvent ev =
+                    MakeFaultEvent(kWorkload, kTaskA, FAULT_BUDGET_EXCEED);
+                cb(ctx, &ev, sizeof(ev));
+                cb(ctx, &ev, sizeof(ev));
+                return 2;
+            });
+    }
+    FaultMonitor monitor;
+    monitor.set_dmiss_gate(&gate);
+    monitor.set_ringbuf_fd(20);
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        ++cb_count;
+        return false;
+    });
+
+    // Act
+    const bool handled = RunQueuedEvents(monitor);
+
+    // Assert: each episode is handed over once; only DMISS is given back
+    ASSERT_TRUE(handled);
+    EXPECT_EQ(cb_count.load(), 2);
+    EXPECT_TRUE(gate.is_reported(kWorkload));
+}
+
+TEST_F(FaultMonitorTest, MonitorWithoutACallbackKeepsTheClaimOfItsWorkload)
+{
+    // Arrange: nobody to send to; limit 2, the 3rd miss takes the claim
+    DmissReportGate gate;
+    QueueDmiss(kWorkload, kTaskA, 5);
+    FaultMonitor monitor;
+    monitor.set_dmiss_gate(&gate);
+    monitor.set_ringbuf_fd(21);
+    monitor.update_current_limits({{{kWorkload, kTaskA}, kLimit}});
+
+    // Act
+    testing::internal::CaptureStderr();
+    const bool handled = RunQueuedEvents(monitor);
+    const std::string err = testing::internal::GetCapturedStderr();
+
+    // Assert: no send was tried, so nothing is given back; the threshold
+    // line comes once, as before
+    ASSERT_TRUE(handled);
+    EXPECT_TRUE(gate.is_reported(kWorkload));
+    EXPECT_EQ(CountOf(err, kThresholdExceeded), 1u);
+    EXPECT_EQ(CountOf(err, kNotReported), 2u);
 }
 
 TEST(FaultReportCountTest, BudgetExceedReportCoversOneThrottleEpisode)

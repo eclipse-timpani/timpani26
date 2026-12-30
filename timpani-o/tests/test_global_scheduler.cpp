@@ -1187,6 +1187,126 @@ TEST_F(GlobalSchedulerTest, ThirtyThreeL2TasksOnTwoCpusAreRejectedAsNoCbsCpu)
     EXPECT_EQ(GetError(result).reason, InfeasibleReason::NoCbsCpu);
 }
 
+// ─── 008 P1: unknown node (FR-O-004) ────────────────────────────────────────
+
+TEST_F(GlobalSchedulerTest, NodeMissingFromLoadedConfigIsRejectedAsNodeUnknown)
+{
+    // Arrange: a configuration is loaded, but it has no key "node9".
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt", "tt_task", 20000, 2000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node9", tasks);
+
+    // Assert
+    ASSERT_FALSE(IsSuccess(result));
+    const InfeasibleError& error = GetError(result);
+    EXPECT_EQ(error.reason, InfeasibleReason::NodeUnknown);
+    EXPECT_STREQ(infeasible_reason_code(error.reason), "NODE_UNKNOWN");
+    EXPECT_EQ(error.cpu, -1);
+    EXPECT_NE(error.details.find("'node9'"), std::string::npos)
+        << error.details;
+}
+
+TEST_F(GlobalSchedulerTest, NodeUnknownDetailListsTheConfiguredKeys)
+{
+    // Arrange
+    SetAvailableCpus("node2", {2});
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt", "tt_task", 20000, 2000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node9", tasks);
+
+    // Assert: the keys follow in name order.
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).details,
+              "node id 'node9' is not a key of the node configuration "
+              "(keys: node1, node2)");
+}
+
+TEST_F(GlobalSchedulerTest, L2TaskForNodeMissingFromLoadedConfigIsRejected)
+{
+    // Arrange
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeCbsTask("wl_cbs", "cbs_task", 18000, 2000, 5000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node9", tasks);
+
+    // Assert
+    ASSERT_FALSE(IsSuccess(result));
+    EXPECT_EQ(GetError(result).reason, InfeasibleReason::NodeUnknown);
+}
+
+TEST_F(GlobalSchedulerTest, KnownNodeIsStillScheduledWhenAnotherNodeIsUnknown)
+{
+    // Arrange
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt", "tt_task", 20000, 2000),
+    };
+    ASSERT_FALSE(IsSuccess(scheduler_->generate_schedule("node9", tasks)));
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_TRUE(IsSuccess(result));
+    EXPECT_EQ(GetTable(result).partitions(0).cpuset().cpus(0), 2u);
+}
+
+TEST(GlobalSchedulerNoConfigTest, SchedulerWithoutManagerKeepsDefaultCpus)
+{
+    // Arrange: no node configuration at all, as timpani-o without -c.
+    GlobalScheduler scheduler(nullptr);
+    ClassifiedTask task;
+    task.workload_id = "wl_tt";
+    task.task_id = "tt_task";
+    task.mechanism = Mechanism::TT;
+    task.period_us = 20000;
+    task.wcet_us = 2000;
+    task.deadline_us = 20000;
+
+    // Act
+    auto result = scheduler.generate_schedule("any_node", {task});
+
+    // Assert: the default CPUs are 2 and 3, the highest is used first.
+    ASSERT_TRUE(
+        std::holds_alternative<timpani::node::v1::HierarchicalScheduleTable>(
+            result));
+    const auto& table =
+        std::get<timpani::node::v1::HierarchicalScheduleTable>(result);
+    ASSERT_EQ(table.partitions_size(), 1);
+    EXPECT_EQ(table.partitions(0).cpuset().cpus(0), 3u);
+}
+
+TEST_F(GlobalSchedulerTest, ConfiguredNodeWithoutCpusIsRejectedAsNoCpu)
+{
+    // Arrange: the node is a key of the configuration, its CPU list is empty.
+    SetAvailableCpus("node1", {});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt", "tt_task", 20000, 2000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert: no default CPUs for a configured node.
+    ASSERT_FALSE(IsSuccess(result));
+    const InfeasibleError& error = GetError(result);
+    EXPECT_EQ(error.reason, InfeasibleReason::NoNodeCpu);
+    EXPECT_STREQ(infeasible_reason_code(error.reason), "NO_CPU");
+    EXPECT_NE(error.details.find("'node1'"), std::string::npos)
+        << error.details;
+}
+
 // The reject threshold is U_BOUND minus U_OVERHEAD, not U_BOUND itself.
 class SharedCpuBoundTest : public GlobalSchedulerTest
 {
@@ -1257,6 +1377,8 @@ TEST(InfeasibleReasonCodeTest, MapsEveryReasonToItsLld008Code)
         {InfeasibleReason::NoCbsCpu, "NO_CPU"},
         {InfeasibleReason::UtilizationExceeded, "UTIL_EXCEEDED"},
         {InfeasibleReason::TtSlotCapacityExceeded, "NO_CPU"},
+        {InfeasibleReason::NodeUnknown, "NODE_UNKNOWN"},
+        {InfeasibleReason::NoNodeCpu, "NO_CPU"},
     };
 
     for (const auto& [reason, expected] : rows) {

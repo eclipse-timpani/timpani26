@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 
 # REQ-008: Event-Driven Workload Support 요구사항 정의서
 
-**날짜:** 2026-10-25 (Last Updated: 2026-12-14)
-**상태:** Draft (v5.4 — P1 범위를 Event-Driven 기본 동작으로 설정(DDR-008 D-26). P1(기본 동작, DDR-008 D-26)은 구현되었다: PR #87로 develop_1.0에 병합됨, 후속으로 열린 PR #104와 PR #105가 있다. 각 요구사항의 상태는 STATUS-008에 있다. 본 문서는 요구사항 기준선이다. 단계는 범위이며 상태가 아니다)
+**날짜:** 2026-10-25 (Last Updated: 2026-12-17)
+**상태:** Draft (v5.4 — P1 범위를 Event-Driven 기본 동작으로 설정(DDR-008 D-26). P1(기본 동작, DDR-008 D-26)은 PR #87, PR #104, PR #105로 develop_1.0에 병합되었다. 각 요구사항의 상태와 열린 P1 항목은 STATUS-008에 있다. 본 문서는 요구사항 기준선이다. 단계는 범위이며 상태가 아니다)
 **작성:** Human + AI
 **관련 문서:** [SRS-000](SRS-000-timpani-system.md), [DDR-001](DDR-001-workload-model.md), [DDR-002](DDR-002-scheduling-architecture.md), [DDR-003](DDR-003-interface-protocol.md), [DDR-004](DDR-004-resource-allocation.md), [DDR-005](DDR-005-sched-ext-bpf-scheduler.md), [DDR-007](DDR-007-tt-cbs-integrated-scheduling.md), [DDR-011](DDR-011-runtime-table-update.md), [DDR-012](DDR-012-fault-management.md), [P1-008 계약 보강 합의](P1-008-event-job-contract-amendment.md)
 **하위 문서:** SRS-008 (소프트웨어 요구사항), DDR-008 (설계 결정), HLD-008 (상위 설계), LLD-008 (상세 설계), STATUS-008 (구현·검증 상태)
@@ -20,7 +20,7 @@ SPDX-License-Identifier: MIT
 - **단계**: **P1 = Event-Driven 기본 동작**: 게시된 Event는 정확히 한 Job이 되거나, 거절되어 계수된다. DMISS, BUDGET_EXCEED, MIT 위반은 감지·계수되어 Pullpiri에 보고된다(태스크, 노드, 시각은 TIMPANI-O에 도달한다. Pullpiri로 가는 보고는 워크로드, 노드, 태스크, 폴트 유형, 개수를 싣고 시각은 싣지 않는다, DDR-008 D-29). L2 태스크는 MIT, 예산, 마감, CPU와 함께 선언되며, 요청은 CPU별로 수락 또는 거절된다. **P2 = 감지·보고를 넘어서는 모든 것**(원인 분류, 반응과 복구, 시간 격리 보장, 진단, 정량 상한). 판정 기준은 §0.1에 있다. 각 요구사항에 P1, P1*, P2 중 하나를 표기했다. `P1*` 항목은 P1에 기본 부분, P2에 나머지 부분을 가진다(SRS-008 §1.6).
 - **구조**: 모델(①) / 연결·관측(②: 명시적 Event 연결은 Event·Job·마감을 제공하는 유일한 경로이고, 커널 실행 관측은 모든 L2 태스크의 실행 구간과 예산을 제공하며 Event를 얻는 수단이 아니다) / 집행(③: BPF의 CBS·CPU·TT 보호, TIMPANI-N의 마감 감시와 결함 보고, TIMPANI-O의 수용 판정)의 3층으로 나눈다.
 - **핵심 변경(v5)**: 마감은 Event 도달 시각에서 시작하는 절대 마감이며, 한 Event는 한 Job에 대응한다(Job을 합치거나 나누지 않는다). 마감 실패는 완료를 기다리지 않고 감지한다. 명시적 연결이 없는 L2 태스크는 budget-only 클래스로 구분한다. A-04는 철회하고 A-06은 정확성 전제에서 해제했다(수용 판정 결과의 조건으로 남는다). v5.2에서는 같은 L2 워커의 CBS 예산 관리와 Event/Job 관리의 책임을 구분하며 앱을 재분류하지 않는다.
-- **상태**: Draft v5.4. P1(기본 동작, DDR-008 D-26)은 구현되었다: PR #87로 develop_1.0에 병합됨, 후속으로 열린 PR #104와 PR #105가 있다. 각 요구사항의 상태는 STATUS-008에 있다. 지연 상한과 큐 상수는 후보값이며 합의 또는 측정이 필요하다(§11 OI-18). API와 SHM 레이아웃은 2026-12-07에 승인되었다(DDR-008 D-25). TIM 후보값은 대상 HW 측정 후 확정한다(OI-5). 하위 문서 SRS/DDR/HLD/LLD-008은 본 버전에 맞춰 정합 중이다.
+- **상태**: Draft v5.4. P1(기본 동작, DDR-008 D-26)은 PR #87, PR #104, PR #105로 develop_1.0에 병합되었다. 각 요구사항의 상태와 열린 P1 항목은 STATUS-008에 있다. 지연 상한과 큐 상수는 후보값이며 합의 또는 측정이 필요하다(§11 OI-18). API와 SHM 레이아웃은 2026-12-07에 승인되었다(DDR-008 D-25). TIM 후보값은 대상 HW 측정 후 확정한다(OI-5). 하위 문서 SRS/DDR/HLD/LLD-008은 본 버전에 맞춰 정합되어 있다.
 
 ---
 
@@ -677,11 +677,11 @@ P1 검증 후 다음 항목을 후속 리비전에서 구체화한다.
 
 ### 12.1 현황
 - [eclipse-timpani/timpani26#50](https://github.com/eclipse-timpani/timpani26/pull/50) (FCW L1/L2 예제 + 이상 주입), [#51](https://github.com/eclipse-timpani/timpani26/pull/51) (timpani-n 스레드 이름 식별), [#52](https://github.com/eclipse-timpani/timpani26/pull/52) (예산 초과 주입, 프레임 로그)는 **저장소에 존재하지 않는 과거 DDR-008 검토 초안**("DDR-008 §2.3", "DDR-008 LLD §1.3", "FR-041")을 근거로 작성되었다.
-- 그 초안은 SOME/IP를 코어 계약에 직접 언급했고, 그 결과 `libtimpani_rt`가 service/instance/event ID를 인자로 받는 API, 자체 SHM(`/timpani_rt`), 라이브러리 측 MIT·E2E 폴트 판정(3 ms 하드코딩)을 갖게 되었다. TIMPANI-N은 이들을 소비하지 않으므로 현재 "라이브러리 로그"에 머문다.
+- 그 초안은 SOME/IP를 코어 계약에 직접 언급했고, 그 결과 `libtimpani_rt`가 service/instance/event ID를 인자로 받는 API, 자체 SHM(`/timpani_rt`), 라이브러리 측 MIT·E2E 폴트 판정(3 ms 하드코딩)을 갖게 되었다. TIMPANI-N은 이들을 소비하지 않았으므로 "라이브러리 로그"에 머물렀다. PR #105가 이들을 제거했으며, `libtimpani_rt`는 이제 TT 래퍼일 뿐이다.
 - PR #51의 스레드 이름 식별은 본 요구사항(DET-006 P1의 전제)과 부합하며 유지한다.
 
 ### 12.2 가이드 방향 (상세는 HLD-008 §8, LLD-008 §7)
-Phase 1 설계는 FCW 한 가지가 아니라 여러 종류의 Event를 같은 방법으로 다룰 수 있어야 한다. 그래서 가이드는 두 층으로 제공한다. (a) 임의의 Event 종류를 공통 모델에 올리는 **적용 방법론**(HLD-008 §8.1 계약, §8.2 절차, §8.3 Event 종류별 적용표). (b) 그 방법론을 FCW 예제에 적용한 **파일별 수정 가이드**와 실행별 기대 관측(HLD-008 §8.4, 코드 스케치는 LLD-008 §7.2). 아래 표는 (b)의 방향을 요약한 것이다. 상태: FCW 명시적 연결 변경은 열린 PR #105에 있으며 병합되지 않았다. STATUS-008 참조.
+Phase 1 설계는 FCW 한 가지가 아니라 여러 종류의 Event를 같은 방법으로 다룰 수 있어야 한다. 그래서 가이드는 두 층으로 제공한다. (a) 임의의 Event 종류를 공통 모델에 올리는 **적용 방법론**(HLD-008 §8.1 계약, §8.2 절차, §8.3 Event 종류별 적용표). (b) 그 방법론을 FCW 예제에 적용한 **파일별 수정 가이드**와 실행별 기대 관측(HLD-008 §8.4, 코드 스케치는 LLD-008 §7.2). 아래 표는 (b)의 방향을 요약한 것이다. 상태: FCW 명시적 연결 변경은 병합되었다(PR #105). STATUS-008 참조.
 
 | 항목 | 현행(PR #50/52) | 가이드 방향 (P1) |
 |:--|:--|:--|

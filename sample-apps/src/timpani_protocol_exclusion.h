@@ -119,11 +119,14 @@ static inline int timpani_data_probe_attach(struct timpani_data_probe* probe,
     struct ttsched_snapshot snap;
     volatile struct timpani_ttsched_shm* tt;
     volatile struct timpani_data_shm* data;
+    size_t name_len;
     int tt_fd;
     int data_fd;
 
+    if (!probe || !name) return -1;
+    name_len = strnlen(name, TTSCHED_NAME_LEN);
+    if (name_len == 0U || name_len == TTSCHED_NAME_LEN) return -1;
     timpani_data_probe_reset(probe);
-    if (!name || name[0] == '\0') return -1;
     tt_fd = shm_open(TIMPANI_TTSCHED_SHM_NAME, O_RDONLY, 0);
     if (tt_fd < 0) return -1;
     if (fstat(tt_fd, &tt_status) != 0 ||
@@ -151,8 +154,7 @@ static inline int timpani_data_probe_attach(struct timpani_data_probe* probe,
         munmap((void*)tt, sizeof(*tt));
         return -1;
     }
-    memcpy(probe->name, name, sizeof(probe->name));
-    probe->name[TTSCHED_NAME_LEN - 1] = '\0';
+    memcpy(probe->name, name, name_len + 1U);
     probe->tt = tt;
     probe->data = data;
     if (!ttsched_shm_read(tt, probe->name, &snap) || !snap.valid ||
@@ -184,10 +186,12 @@ static inline int timpani_data_probe_active(
         return 0;
     data_gen = timpani_data_ld64(&probe->data->header.publication_generation);
     instance = timpani_data_ld64(&probe->data->header.instance_id);
+    const uint32_t n_tasks = __atomic_load_n(
+        &probe->data->header.n_pipeline_tasks, __ATOMIC_ACQUIRE);
+    if (n_tasks > TIMPANI_DATA_MAX_TASKS || (uint32_t)slot >= n_tasks ||
+        !timpani_data_slot_is_member(&probe->data->pipeline[slot]))
+        return 0;
     return data_gen != 0ULL && (data_gen & 1ULL) == 0ULL && instance != 0ULL &&
            timpani_data_ld64(&probe->data->header.schedule_generation) ==
-               (uint64_t)snap.generation &&
-           (uint32_t)slot <
-               __atomic_load_n(&probe->data->header.n_pipeline_tasks,
-                               __ATOMIC_ACQUIRE);
+               (uint64_t)snap.generation;
 }

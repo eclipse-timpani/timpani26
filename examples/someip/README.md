@@ -144,6 +144,11 @@ nodes:
 `available_cpus` must list the **isolated** CPUs, for example `[2, 3]`.
 `[2]` is used here on purpose so that both tasks are scheduled on the same CPU for testing.
 
+timpani-o rejects a workload whose node id is not a key of this file
+(`Workload rejected: reason=NODE_UNKNOWN ...` in its log, status -1 for the sender). Add a key for
+your node before T3. `mock_pullpiri.py` sends its own host name as the node id unless a task has
+`node_id`.
+
 ---
 
 ## 4. Execution order

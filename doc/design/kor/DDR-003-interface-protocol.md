@@ -267,12 +267,12 @@ enum FaultType {
 }
 ```
 
-> **참고 (2026-12-15, DDR-008 D-10, D-13, D-29):** feature 008의 P1에서는 다음이 성립한다.
+> **참고 (2026-12-17, DDR-008 D-10, D-13, D-29):** feature 008의 P1에서는 다음이 성립한다.
 > - `FaultInfo.count`가 추가되었다 (node_control 필드 10, schedinfo 필드 7). 해당 보고가 포함하는 발생 횟수이다. 누적 `dmiss_count`가 아니다 (D-29).
 > - `FaultType`에 `MIT_VIOLATION = 4`가 있다. L2에서 한 Event source의 도착 간격이 MIT보다 짧은 경우를 뜻한다 (D-29).
 > - `WATCHDOG = 3`은 예약 값이며 P1에서 사용하지 않는다 (D-13).
 > - `BUDGET_EXCEED = 2`는 CBS 서버가 스로틀에 진입했음을 뜻한다. 정보성 보고이며 스로틀 에피소드당 한 번 보고한다 (D-10).
-> - `timestamp_ns`는 fault 보고의 시각(노드 wall clock)이다. P1에서는 node_control FaultInfo (N → O)만 이 값을 가지며, 열린 PR #104가 채운다. schedinfo FaultInfo (O → Pullpiri)에는 timestamp가 없다 (D-29).
+> - `timestamp_ns`는 fault 보고의 시각(노드 wall clock)이다. P1에서는 node_control FaultInfo (N → O)만 이 값을 가지며, TIMPANI-N이 보고를 보낼 때 채운다(`fault_identity.h`, PR #104). schedinfo FaultInfo (O → Pullpiri)에는 timestamp가 없다 (D-29).
 
 ---
 
@@ -315,7 +315,7 @@ message RecoverySignal {
 
 > **`FaultPolicy` / `FaultAction`(§3)에 대한 참고**: 이들은 illustrative `WorkloadSpec`의 *설계 시점* 워크로드별 정책 필드다. 실제 출시된 *런타임* 집행 인터페이스는 위의 `RecoveryPolicy` / `RecoveryCommand`(Pullpiri→O)와 `RecoverySignal`(O→N)이다. `RECOVERY_TERMINATE`는 `FaultAction`에 대응 항목이 없다.
 
-> **참고 (2026-12-15, DDR-008 D-27):** 출시된 인터페이스는 `max_dmiss`를 task별로 전달한다 (`TaskInfo.max_dmiss` → `TtSlot.current_limit` / `CbsConfig.current_limit`). deadline miss는 task별로 판정하고 워크로드당 한 번 보고한다 (DDR-008 D-27; 공통 게이트는 열린 PR #104에 있다). `watchdog_period_us`는 미구현이다 (`WATCHDOG`은 예약 값, P2).
+> **참고 (2026-12-17, DDR-008 D-27):** 출시된 인터페이스는 `max_dmiss`를 task별로 전달한다 (`TaskInfo.max_dmiss` → `TtSlot.current_limit` / `CbsConfig.current_limit`). deadline miss는 task별로 판정하고 워크로드당 한 번 보고한다 (DDR-008 D-27; 공통 게이트는 `timpani-n/src/dmiss_report_gate.h`의 `DmissReportGate`이며 PR #104로 병합되었다). `watchdog_period_us`는 미구현이다 (`WATCHDOG`은 예약 값, P2).
 
 ---
 

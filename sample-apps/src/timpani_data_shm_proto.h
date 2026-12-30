@@ -13,6 +13,8 @@
 
 #include "timpani_data_shm.h"
 
+#define TIMPANI_DATA_PUB_SHUTDOWN_DRAIN_MS 50U
+
 static inline uint64_t timpani_data_ld64(const volatile uint64_t* p)
 {
     return __atomic_load_n(p, __ATOMIC_SEQ_CST);
@@ -21,6 +23,13 @@ static inline uint64_t timpani_data_ld64(const volatile uint64_t* p)
 static inline uint32_t timpani_data_ld32(const volatile uint32_t* p)
 {
     return __atomic_load_n(p, __ATOMIC_SEQ_CST);
+}
+
+static inline int timpani_data_slot_is_member(
+    const volatile struct timpani_data_slot* slot)
+{
+    return timpani_data_ld64(&slot->workload_id_hash) != 0ULL ||
+           timpani_data_ld64(&slot->task_id_hash) != 0ULL;
 }
 
 static inline void timpani_data_st64(volatile uint64_t* p, uint64_t value)

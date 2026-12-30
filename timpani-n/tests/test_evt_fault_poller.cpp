@@ -195,6 +195,135 @@ TEST_F(EvtFaultTrackerTest, CountSaturatesAtTheFieldWidth)
     EXPECT_EQ(reports[0].count, std::numeric_limits<uint32_t>::max());
 }
 
+// ---- DMISS re-arm: the report of the source could not be sent ----
+
+TEST_F(EvtFaultTrackerTest, RearmedSourceReportsAgainAtItsNextMiss)
+{
+    // Arrange: reported once, but the report did not go out
+    ASSERT_TRUE(tracker.on_activated(Params()));
+    SetMissed(kSlot, kLimit + 1);
+    ASSERT_EQ(tracker.poll_tick(kT0).size(), 1u);
+
+    // Act
+    const bool rearmed = tracker.rearm_dmiss(kName);
+    SetMissed(kSlot, kLimit + 2);
+    const auto reports = tracker.poll_tick(kT0 + kPeriodNs);
+
+    // Assert: the whole count of the registration again
+    EXPECT_TRUE(rearmed);
+    ASSERT_EQ(reports.size(), 1u);
+    ExpectReport(reports[0], kName, EvtFaultKind::DMISS, kLimit + 2);
+    EXPECT_NE(logs.back().find("limit exceeded, reported"), std::string::npos);
+}
+
+TEST_F(EvtFaultTrackerTest, RearmedSourceStaysQuietWithoutANewMiss)
+{
+    // Arrange
+    ASSERT_TRUE(tracker.on_activated(Params()));
+    SetMissed(kSlot, kLimit + 1);
+    ASSERT_EQ(tracker.poll_tick(kT0).size(), 1u);
+    ASSERT_TRUE(tracker.rearm_dmiss(kName));
+    const size_t lines_before = logs.size();
+
+    // Act: ticks without growth are no retry timer
+    const auto r1 = tracker.poll_tick(kT0 + kPeriodNs);
+    const auto r2 = tracker.poll_tick(kT0 + 2 * kPeriodNs);
+
+    // Assert
+    EXPECT_TRUE(r1.empty());
+    EXPECT_TRUE(r2.empty());
+    EXPECT_EQ(logs.size(), lines_before);
+}
+
+TEST_F(EvtFaultTrackerTest, RearmedSourceIsReportedOnceAgainNotAtEveryMiss)
+{
+    // Arrange
+    ASSERT_TRUE(tracker.on_activated(Params()));
+    SetMissed(kSlot, kLimit + 1);
+    ASSERT_EQ(tracker.poll_tick(kT0).size(), 1u);
+    ASSERT_TRUE(tracker.rearm_dmiss(kName));
+    SetMissed(kSlot, kLimit + 2);
+    ASSERT_EQ(tracker.poll_tick(kT0 + kPeriodNs).size(), 1u);
+
+    // Act: this second report was sent, so nothing re-arms the source
+    SetMissed(kSlot, kLimit + 3);
+    const auto reports = tracker.poll_tick(kT0 + 2 * kPeriodNs);
+
+    // Assert
+    EXPECT_TRUE(reports.empty());
+    EXPECT_NE(logs.back().find("already reported"), std::string::npos);
+}
+
+TEST_F(EvtFaultTrackerTest, RearmTouchesOnlyTheNamedSource)
+{
+    // Arrange: both sources reported
+    ASSERT_TRUE(tracker.on_activated(Params()));
+    ASSERT_TRUE(tracker.on_activated(Params(kOther, kOtherSlot)));
+    SetMissed(kSlot, kLimit + 1);
+    SetMissed(kOtherSlot, kLimit + 1);
+    ASSERT_EQ(tracker.poll_tick(kT0).size(), 2u);
+
+    // Act
+    ASSERT_TRUE(tracker.rearm_dmiss(kName));
+    SetMissed(kSlot, kLimit + 2);
+    SetMissed(kOtherSlot, kLimit + 2);
+    const auto reports = tracker.poll_tick(kT0 + kPeriodNs);
+
+    // Assert
+    ASSERT_EQ(reports.size(), 1u);
+    ExpectReport(reports[0], kName, EvtFaultKind::DMISS, kLimit + 2);
+}
+
+TEST_F(EvtFaultTrackerTest, RearmOfAnUnknownSourceIsRefused)
+{
+    ASSERT_TRUE(tracker.on_activated(Params()));
+    tracker.clear_task(kName);
+
+    const bool rearmed = tracker.rearm_dmiss(kName);
+
+    EXPECT_FALSE(rearmed);
+}
+
+TEST_F(EvtFaultTrackerTest, RearmOfASourceThatDidNotReportChangesNothing)
+{
+    // Arrange: a new registration; the failed report was of the old one
+    ASSERT_TRUE(tracker.on_activated(Params(kName, kSlot, kNoLimit)));
+    SetMissed(kSlot, 2);
+    ASSERT_TRUE(tracker.poll_tick(kT0).empty());
+
+    // Act
+    const bool rearmed = tracker.rearm_dmiss(kName);
+    ASSERT_TRUE(tracker.set_task_params(kName, kPeriodUs, 1));
+    const auto reports = tracker.poll_tick(kT0 + kPeriodNs);
+
+    // Assert: a lowered limit still takes effect without a new miss
+    EXPECT_FALSE(rearmed);
+    ASSERT_EQ(reports.size(), 1u);
+    ExpectReport(reports[0], kName, EvtFaultKind::DMISS, 2);
+}
+
+TEST_F(EvtFaultTrackerTest, ReactivationClearsTheRearmWait)
+{
+    // Arrange: re-armed, then a new registration with a lower limit set
+    // later; its first report must not wait for a re-arm of the old one
+    ASSERT_TRUE(tracker.on_activated(Params()));
+    SetMissed(kSlot, kLimit + 1);
+    ASSERT_EQ(tracker.poll_tick(kT0).size(), 1u);
+    ASSERT_TRUE(tracker.rearm_dmiss(kName));
+    ASSERT_TRUE(
+        tracker.on_activated(Params(kName, kSlot, kNoLimit, kLimit + 1)));
+    SetMissed(kSlot, kLimit + 3);
+    ASSERT_TRUE(tracker.poll_tick(kT0 + kPeriodNs).empty());
+
+    // Act
+    ASSERT_TRUE(tracker.set_task_params(kName, kPeriodUs, 1));
+    const auto reports = tracker.poll_tick(kT0 + 2 * kPeriodNs);
+
+    // Assert
+    ASSERT_EQ(reports.size(), 1u);
+    ExpectReport(reports[0], kName, EvtFaultKind::DMISS, 2);
+}
+
 // ---- MIT_VIOLATION: one report per T_s window per source ----
 
 TEST_F(EvtFaultTrackerTest, MitViolationsAreReportedOnceWhenTheWindowEnds)

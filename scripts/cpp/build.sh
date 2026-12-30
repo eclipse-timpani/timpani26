@@ -11,7 +11,7 @@
 #   BUILD_TYPE         CMake build type    (default: Release)
 #   SANITIZE           e.g. "address,undefined" -> -fsanitize=<value>
 #   COVERAGE           "1" -> add --coverage and build with -O0
-#   BUILD_TESTS        timpani-o only: ON/OFF for the unit tests   (default: ON)
+#   BUILD_TESTS        timpani-o/sample-apps: ON/OFF for tests (default: ON)
 #   EXTRA_CMAKE_ARGS   Extra arguments appended to the cmake configure step
 set -euo pipefail
 
@@ -38,6 +38,7 @@ case "$COMPONENT" in
     cmake_args+=(-DBUILD_TESTS="${BUILD_TESTS:-ON}")
     ;;
   sample-apps)
+    cmake_args+=(-DBUILD_TESTS="${BUILD_TESTS:-ON}")
     ;;
   examples-someip)
     SOURCE_DIR="examples/someip"
@@ -70,9 +71,19 @@ git config --global --add safe.directory "$PROJECT_ROOT" || true
 echo "Configuring $COMPONENT (${BUILD_TYPE}) ..." | tee "$LOG_FILE"
 # pipefail (set above) makes each pipeline fail when cmake fails.
 status="FAILED"
+test_status="not run"
 if cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" "${cmake_args[@]}" 2>&1 | tee -a "$LOG_FILE" &&
    cmake --build "$BUILD_DIR" --parallel "$(nproc)" 2>&1 | tee -a "$LOG_FILE"; then
-  status="succeeded"
+  if [ "$COMPONENT" = "sample-apps" ] && [ "${BUILD_TESTS:-ON}" = "ON" ]; then
+    if ctest --test-dir "$BUILD_DIR" --output-on-failure 2>&1 | tee -a "$LOG_FILE"; then
+      test_status="passed"
+      status="succeeded"
+    else
+      test_status="failed"
+    fi
+  else
+    status="succeeded"
+  fi
 fi
 
 warnings=$(grep -c "warning:" "$LOG_FILE" || true)
@@ -80,6 +91,7 @@ warnings=$(grep -c "warning:" "$LOG_FILE" || true)
   echo "# Build report: $COMPONENT"
   echo
   echo "- Status: **$status**"
+  echo "- Tests: $test_status"
   echo "- Build type: $BUILD_TYPE"
   echo "- Sanitizer: ${SANITIZE:-none}"
   echo "- Coverage instrumentation: ${COVERAGE:-0}"
@@ -87,7 +99,7 @@ warnings=$(grep -c "warning:" "$LOG_FILE" || true)
 } > "$SUMMARY"
 
 if [ "$status" != "succeeded" ]; then
-  echo "::error ::Build of $COMPONENT failed (see $LOG_FILE)"
+  echo "::error ::Build or tests of $COMPONENT failed (see $LOG_FILE)"
   exit 1
 fi
-echo "Build of $COMPONENT succeeded"
+echo "Build of $COMPONENT succeeded (tests: $test_status)"
