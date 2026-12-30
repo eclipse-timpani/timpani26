@@ -32,8 +32,9 @@ inline uint32_t fault_report_count(uint8_t bpf_fault_type) {
  *
  * TT misses come from the deadline monitor through add_dmiss() (feature 013,
  * LLD-013 §7), in the thread of the TT miss reporter. The BPF ring buffer
- * brings the other faults (BUDGET_EXCEED); a FAULT_DMISS event in it is
- * counted by the same rule.
+ * brings the other faults (BUDGET_EXCEED). BPF judges no deadline and never
+ * emits FAULT_DMISS (bpf/maps.h); should one arrive there, it is counted by
+ * the same rule as one miss.
  */
 class FaultMonitor {
 public:
@@ -55,13 +56,13 @@ public:
     /**
      * @brief Add @n deadline misses of a TT task and apply the DMISS rule.
      *
-     * The rule is the one for a FAULT_DMISS event of the ring buffer: the
-     * cumulative count against current_limit, one report per workload through
-     * the DmissReportGate. A report that was not sent gives its claim back,
-     * so the next call for the workload over a limit reports again. n == 0
-     * does nothing. The callback runs in the calling thread, outside the
-     * mutex, with the two hashes and FAULT_DMISS; the other event fields are
-     * 0. Call set_callback() before the first call. Works without start().
+     * The rule: the cumulative count of the task against its current_limit,
+     * one report per workload through the DmissReportGate. A report that was
+     * not sent gives its claim back, so the next call for the workload over a
+     * limit reports again. n == 0 does nothing. The callback runs in the
+     * calling thread, outside the mutex, with the two hashes and FAULT_DMISS;
+     * the other event fields are 0. Call set_callback() before the first
+     * call. Works without start().
      */
     void add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash,
                    uint32_t n);

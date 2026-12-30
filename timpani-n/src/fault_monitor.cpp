@@ -120,9 +120,9 @@ void FaultMonitor::add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash,
     handle_dmiss(event, n);
 }
 
-// The one DMISS path, for the TT miss reporter and for a FAULT_DMISS event
-// of the ring buffer. The callback runs outside the mutex: it may block in
-// the send.
+// The one DMISS path: the TT miss reporter comes here through add_dmiss().
+// The ring buffer callback uses it too, but BPF never emits FAULT_DMISS. The
+// fault callback runs outside the mutex: it may block in the send.
 void FaultMonitor::handle_dmiss(const FaultEvent& event, uint32_t n)
 {
     const DmissJudgement dmiss = count_and_decide_dmiss(event, n);
