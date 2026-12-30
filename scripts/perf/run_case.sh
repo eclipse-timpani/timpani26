@@ -10,10 +10,14 @@
 #         L2-OVER  TT plus one L2 task that overruns its budget
 #   MODE  timing   no tracing
 #         observe  wake-up latency and run time aggregated with bpftrace
+# N_STDOUT (environment): where timpani-n writes its log (issue #130)
+#   journal  the systemd journal (default)
+#   file     n.log in the run directory
+#   stuck    a pipe that nobody reads for HOLD_S seconds of the window
 # exit: 0 completed, 1 failed, 2 usage, 3 not started (precheck)
 set -u
 
-usage() { sed -n '6,15s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '6,17s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 [[ $# == 4 ]] || usage
 CASE=$1 MODE=$2 REP=$3 ROOT=$4
 
@@ -27,6 +31,9 @@ HK_CPUS=${HK_CPUS:-0-1}      # not isolated: load, timpani-o
 N_CPU=${N_CPU:-1}            # not isolated: timpani-n
 OBS_CPU=${OBS_CPU:-0}        # not isolated: bpftrace
 RT_CGROUP=${RT_CGROUP:-/sys/fs/cgroup/rt-isolated}
+N_STDOUT=${N_STDOUT:-journal}
+HOLD_AFTER_S=10              # stuck: seconds from the window start to the hold
+HOLD_S=${HOLD_S:-60}
 
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 SCRIPTS=$(cd "$TOOLS/.." && pwd)
@@ -48,6 +55,8 @@ case $CASE in
 esac
 [[ $MODE == timing || $MODE == observe ]] || usage
 [[ $REP =~ ^[0-9]+$ ]] || usage
+[[ $N_STDOUT == journal || $N_STDOUT == file || $N_STDOUT == stuck ]] || usage
+[[ $N_STDOUT != stuck ]] || (( WINDOW_S >= HOLD_AFTER_S + HOLD_S + 20 )) || usage
 
 mkdir -p "$ROOT" || exit 2
 OUT=$(cd "$ROOT" && pwd)/$CASE.$MODE.$REP
@@ -56,6 +65,7 @@ BLD=$(cd "$BLD" && pwd) || exit 2
 UNIT=timpani-perf-n-$$
 UNIT_STARTED=0
 STARTED=()
+HELD=0
 
 log() { printf '%s %s\n' "$(date +%s.%N)" "$*" | tee -a "$OUT/runner.log"; }
 
@@ -145,6 +155,8 @@ record_env() {
         echo "window_s=$WINDOW_S"
         echo "warmup_s=$WARMUP_S"
         echo "device=${DEVICE:-unnamed}"
+        echo "n_stdout=$N_STDOUT"
+        echo "out_fs=$(findmnt -n -o FSTYPE -T "$OUT")"
         echo "kernel=$(uname -r)"
         echo "arch=$(uname -m)"
         echo "cpus=tt:$TT_CPU,aux:$AUX_CPU,hk:$HK_CPUS,n:$N_CPU"
@@ -169,9 +181,10 @@ precheck() {
     local bad=0 name
     refuse() { log "precheck: $*"; bad=1; }
     sudo -n true 2>/dev/null || refuse "sudo needs a password"
-    for name in cyclictest stress-ng taskset setpriv; do
+    for name in stress-ng taskset setpriv; do
         command -v "$name" > /dev/null || refuse "$name not found"
     done
+    [[ $CASE != BASE ]] || command -v cyclictest > /dev/null || refuse "cyclictest not found"
     [[ $MODE == timing ]] || command -v bpftrace > /dev/null || refuse "bpftrace not found"
     [[ -s $BLD/build_info.txt ]] || refuse "no build_info.txt in BLD"
     "$PYTHON" -c 'import grpc, yaml' 2>/dev/null || refuse "PYTHON has no grpc or yaml"
@@ -188,6 +201,7 @@ precheck() {
 cleanup() {
     trap - EXIT INT TERM
     local pf pid left
+    rm -f "$OUT/hold"
     [[ -f $OUT/observe.pid ]] && stop_pidfile "$OUT/observe.pid" 30
     # timpani-n first: releases to a stopped application count as misses.
     [[ -f $OUT/n.pid ]] && stop_pidfile "$OUT/n.pid" 60
@@ -196,13 +210,16 @@ cleanup() {
     done
     if (( UNIT_STARTED )); then
         sudo -n systemctl stop "$UNIT" 2>/dev/null
-        sudo -n journalctl --sync 2>/dev/null
-        for pid in "${STARTED[@]}"; do kill -TERM "$pid" 2>/dev/null; done
-        sudo -n journalctl -u "$UNIT" -o cat --no-pager > "$OUT/n.log" 2>&1
+        if [[ $N_STDOUT == journal ]]; then
+            sudo -n journalctl --sync 2>/dev/null
+            for pid in "${STARTED[@]}"; do kill -TERM "$pid" 2>/dev/null; done
+            sudo -n journalctl -u "$UNIT" -o cat --no-pager > "$OUT/n.log" 2>&1
+        fi
         sudo -n systemctl reset-failed "$UNIT" 2>/dev/null
     fi
     for pid in "${STARTED[@]}"; do kill -TERM "$pid" 2>/dev/null; done
     for pid in "${STARTED[@]}"; do wait "$pid" 2>/dev/null; done
+    rm -f "$OUT/n.fifo"
     [[ -d $RUN_CG ]] && { sudo -n rmdir "$RUN_CG" || log "finding: cannot remove the run cgroup"; }
     [[ $(scx_state) == disabled ]] || log "finding: sched_ext is $(scx_state) after the run"
     if compgen -G '/dev/shm/timpani_*' > /dev/null; then
@@ -261,15 +278,32 @@ start_apps() {
     done
 }
 
+start_stuck_reader() {
+    mkfifo "$OUT/n.fifo" || return 1
+    taskset -c "$HK_CPUS" "$PYTHON" -u "$TOOLS/stuck_reader.py" --fifo "$OUT/n.fifo" \
+        --out "$OUT/n.log" --hold "$OUT/hold" > "$OUT/reader.log" 2>&1 &
+    STARTED+=($!)
+    wait_for 10 "log reader" grep -q ready "$OUT/reader.log"
+}
+
 start_timpani_n() {
+    local n_cmd=("$BLD/n/timpani-n" -n "$NODE" 127.0.0.1)
+    case $N_STDOUT in
+        file) : > "$OUT/n.log"
+            n_cmd=("$TOOLS/n_out.sh" "$OUT/n.log" "${n_cmd[@]}") ;;
+        stuck) start_stuck_reader || return 1
+            n_cmd=("$TOOLS/n_out.sh" "$OUT/n.fifo" "${n_cmd[@]}") ;;
+    esac
     UNIT_STARTED=1
     sudo -n systemd-run --unit="$UNIT" --collect -p KillSignal=SIGINT -p TimeoutStopSec=90 \
         -p CPUAffinity="$N_CPU" -p CPUSchedulingPolicy=fifo -p CPUSchedulingPriority=25 \
         -p LimitMEMLOCK=infinity -p LogRateLimitIntervalSec=0 \
         -p CPUAccounting=yes \
-        "$BLD/n/timpani-n" -n "$NODE" 127.0.0.1 > "$OUT/unit.log" 2>&1 || return 1
-    sudo -n journalctl -u "$UNIT" -f -n all -o cat --no-pager > "$OUT/n.log" 2>&1 &
-    STARTED+=($!)
+        "${n_cmd[@]}" > "$OUT/unit.log" 2>&1 || return 1
+    if [[ $N_STDOUT == journal ]]; then
+        sudo -n journalctl -u "$UNIT" -f -n all -o cat --no-pager > "$OUT/n.log" 2>&1 &
+        STARTED+=($!)
+    fi
     wait_for 10 timpani-n unit_running || return 1
     unit_value MainPID > "$OUT/n.pid"
     wait_for 30 sched_ext scx_enabled
@@ -305,6 +339,19 @@ window_close() {
     log "window closed"
 }
 
+# Stop the reader of the log for HOLD_S seconds, then let it go on.
+hold_log() {  # seconds since the window opened
+    if (( !HELD && $1 >= HOLD_AFTER_S )); then
+        touch "$OUT/hold"
+        HELD=1
+        log "log held"
+    elif (( HELD == 1 && $1 >= HOLD_AFTER_S + HOLD_S )); then
+        rm -f "$OUT/hold"
+        HELD=2
+        log "log released"
+    fi
+}
+
 watch_window() {
     local begin now opened=0
     begin=$(date +%s)
@@ -314,6 +361,7 @@ watch_window() {
             window_open || return 1
             opened=1
         fi
+        (( opened )) && [[ $N_STDOUT == stuck ]] && hold_log $((now - begin - WARMUP_S))
         [[ -f $OUT/probe.done ]] && { window_close; return 0; }
         (( now > begin + WARMUP_S + WINDOW_S + 300 )) && { log "window timeout"; return 1; }
         alive "$OUT/n.pid" || { log "timpani-n exited"; return 1; }

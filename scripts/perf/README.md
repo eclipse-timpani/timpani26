@@ -90,6 +90,23 @@ which itself adds a few microseconds.
 A window of 600 s shows a shift of the distribution. It can miss rare stalls,
 so it does not replace the 1 h runs.
 
+## Slow or stuck log output
+
+A thread that releases TT tasks must not wait for the log (issue #130). Two
+settings of `N_STDOUT` check that, with case `TT` in timing mode:
+
+| `N_STDOUT` | Log of timpani-n |
+|:--|:--|
+| `journal` | systemd journal (default) |
+| `file` | `n.log` in the run directory, which has to be on ext4 |
+| `stuck` | a pipe that nobody reads for `HOLD_S` seconds (default 60), from 10 s after the start of the window |
+
+```bash
+N_STDOUT=stuck WINDOW_S=120 scripts/perf/run_series.sh ~/perf-out/stuck TT:timing:1
+N_STDOUT=file scripts/perf/run_series.sh ~/perf-out/file TT:timing:1
+scripts/perf/check_log_target.py ~/perf-out/stuck/TT.timing.1 ~/perf-out/file/TT.timing.1
+```
+
 ## Reading the result
 
 - `failed criteria`: what a timing run missed. A failed or stopped run stays in
