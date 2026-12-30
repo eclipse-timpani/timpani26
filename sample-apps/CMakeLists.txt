@@ -117,10 +117,36 @@ if(BUILD_TESTS)
         TIMPANI_TTSCHED_SHM_NAME="/timpani_ttsched_test"
         TIMPANI_DATA_NAME="/timpani_data_test"
         TIMPANI_EVT_SHM_PATH="/timpani_evt_test"
+        TIMPANI_TTJOB_SHM_NAME="/timpani_ttjob_test"
         TIMPANI_TEST_HOOKS=1
     )
     target_link_libraries(test_timpani_data PRIVATE pthread)
     add_test(NAME sample-apps-data-protocol COMMAND test_timpani_data)
+
+    # Feature 013: bind and end write of libttsched (tests/compat is only for a
+    # host without the Linux futex and prctl headers and exact shm sizes).
+    add_executable(test_ttjob_end_path
+        tests/test_ttjob_end_path.c
+        src/libttsched.c
+    )
+    set_target_properties(test_ttjob_end_path PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+    )
+    target_include_directories(test_ttjob_end_path PRIVATE src)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_include_directories(test_ttjob_end_path PRIVATE tests/compat)
+    endif()
+    target_compile_options(test_ttjob_end_path PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(test_ttjob_end_path PRIVATE
+        TIMPANI_TTSCHED_SHM_NAME="/ttsched_end_ut"
+        TIMPANI_DATA_NAME="/tidata_end_ut"
+        TIMPANI_EVT_SHM_PATH="/tievt_end_ut"
+        TIMPANI_TTJOB_SHM_NAME="/ttjob_end_ut"
+        TIMPANI_TEST_HOOKS=1
+    )
+    target_link_libraries(test_ttjob_end_path PRIVATE pthread)
+    add_test(NAME sample-apps-ttjob-end-path COMMAND test_ttjob_end_path)
 
     add_executable(test_datatask_payload tests/test_datatask_payload.c)
     set_target_properties(test_datatask_payload PROPERTIES

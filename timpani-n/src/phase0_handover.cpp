@@ -315,7 +315,9 @@ void RtEngine::finish_hyperperiod()
 ArmResult arm_handover(HandoverState& state, CoordinatorPort& port,
                        volatile timpani_ttsched_shm* shm, const Context* active,
                        const Context& next, const NPrepared& prepared,
-                       const ShmOwners& owners, const HandoverConfig& config)
+                       const ShmOwners& owners, const HandoverConfig& config,
+                       TtOwnerTable* owner_table,
+                       const TtOwnerImage* owner_image)
 {
     if (state.phase.load(std::memory_order_acquire) != Phase::kIdle) {
         return rejected("a handover is already in progress");
@@ -434,6 +436,11 @@ ArmResult arm_handover(HandoverState& state, CoordinatorPort& port,
         const uint64_t commit_start_ns = port.now_ns();
         const uint32_t publishing = ttsched_shm_begin_publish(shm);
         write_shm_image(shm, prepared.shm, owners);
+        // For the generation that RtEngine::apply() makes stable, so that no
+        // release of the new table meets an older owner. Stores only: this
+        // window has to end before T.
+        if (owner_table && owner_image)
+            owner_table->publish(publishing + 1u, *owner_image);
         state.shm_publishing.store(publishing, std::memory_order_relaxed);
         std::string error;
         if (!port.select_staged_bank()) {

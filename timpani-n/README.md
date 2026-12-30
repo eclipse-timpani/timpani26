@@ -20,7 +20,8 @@ TIMPANI-O (Orchestrator)
 │  │ NodeClient (→:50060)                  │──┤──► timpani-o
 │  │ TimerMaster (CLOCK_REALTIME ABSTIME)  │  │
 │  │ BPF Loader (sched_ext scheduler)      │  │
-│  │ FaultMonitor (ringbuf → gRPC)         │  │
+│  │ DeadlineService (TT/Event deadlines)  │  │
+│  │ FaultMonitor (faults → gRPC)          │  │
 │  └───────────────────────────────────────┘  │
 │                    │                        │
 │         ┌─────────┴─────────┐               │
@@ -42,7 +43,8 @@ Time-Triggered Workloads (sample-apps, etc.)
 | NodeClient | gRPC client connecting to timpani-o |
 | TimerMaster | High-precision timer using CLOCK_REALTIME |
 | BPF Loader | Loads sched_ext BPF scheduler |
-| FaultMonitor | Monitors deadline misses via BPF ringbuf |
+| DeadlineService | Monitor thread that judges each TT job at its deadline from the TT release log and the TT completion object `/dev/shm/timpani_ttjob`, so a job that never ends is reported too; also scans the Event deadlines. Needs `libttsched` from the same build. Host-tested only, not run on a target yet |
+| FaultMonitor | Counts TT deadline misses and budget overruns (BPF ringbuf) and reports them to timpani-o |
 
 ---
 
@@ -185,6 +187,16 @@ kernel operations; it does not exercise the real gate, BPF references, or RT
 latency. `test_phase0_attempt` replaces TimerMaster, BPF, SHM and FaultMonitor
 with a fake. Memory ordering must still be verified on the target.
 `test_bpf_loader` needs `<linux/types.h>` (a Linux host or a header shim).
+
+The other host tests in `tests/` (CBS, Event and TT deadline monitoring) have a
+stand-alone build that needs only GoogleTest. The command above does not build
+them:
+
+```bash
+cmake -S tests -B build-host-tests
+cmake --build build-host-tests
+ctest --test-dir build-host-tests --output-on-failure
+```
 
 ### Cross-compilation (ARM64)
 

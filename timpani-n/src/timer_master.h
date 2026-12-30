@@ -14,6 +14,8 @@
 
 #include "bpf_loader.h"
 #include "phase0_handover.h"
+#include "tt_owner_table.h"
+#include "tt_release_log.h"
 
 // SHM layout shared with libttsched (C header — include as C struct)
 extern "C" {
@@ -37,7 +39,10 @@ class TimerMaster
         uint32_t    deadline_us = 10000;
     };
 
-    TimerMaster(BpfLoader& bpf_loader);
+    // Feature 013: the deadline monitor reads @release_log and @owner_table.
+    // Not owned; must outlive this object. Null: no log / no owner table.
+    TimerMaster(BpfLoader& bpf_loader, TtReleaseLog* release_log = nullptr,
+                TtOwnerTable* owner_table = nullptr);
     ~TimerMaster();
 
     void set_schedule_table(const std::vector<SlotEntry>& slots,
@@ -67,6 +72,10 @@ class TimerMaster
 
     void wake_task(uint64_t task_id_hash, uint64_t deadline_ns);
 
+    /* Owners of slot_table_ for the owner table. Call under schedule_mutex_
+     * after task_hash_to_shm_idx_ is complete. */
+    TtOwnerImage build_owner_image() const;
+
     /* Compute next TT start time for a given CPU's slot list */
     static uint64_t compute_next_tt_start_for_cpu(
         const std::vector<SlotEntry>& cpu_slots,
@@ -75,6 +84,8 @@ class TimerMaster
         uint64_t hyperperiod_ns);
 
     BpfLoader& bpf_loader_;
+    TtReleaseLog* release_log_;
+    TtOwnerTable* owner_table_;
     std::atomic<bool> running_;
     std::atomic<bool> table_pending_;
 

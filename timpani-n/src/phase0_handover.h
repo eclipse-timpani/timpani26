@@ -16,6 +16,8 @@
 #include <string>
 #include <vector>
 
+#include "tt_owner_table.h"
+
 extern "C" {
 #include "../../sample-apps/src/libttsched.h"
 }
@@ -195,11 +197,16 @@ struct ArmResult {
 // Stages @next and performs the TT-free handover steps for the earliest
 // feasible boundary. @active is null before the first table. @next must
 // stay alive until the handover is applied or has failed.
+// With @owner_table and @owner_image (feature 013) the owners of @next are
+// published for the new SHM generation, only when a boundary is committed and
+// before that generation is stable. A rejected handover leaves them untouched.
 ArmResult arm_handover(HandoverState& state, CoordinatorPort& port,
                        volatile timpani_ttsched_shm* shm, const Context* active,
                        const Context& next, const NPrepared& prepared,
                        const ShmOwners& owners,
-                       const HandoverConfig& config = HandoverConfig());
+                       const HandoverConfig& config = HandoverConfig(),
+                       TtOwnerTable* owner_table = nullptr,
+                       const TtOwnerImage* owner_image = nullptr);
 
 struct Completion {
     bool applied = false;

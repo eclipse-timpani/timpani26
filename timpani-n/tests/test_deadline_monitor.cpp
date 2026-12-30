@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
 // SPDX-License-Identifier: MIT
 
-// Feature 008 P1: DeadlineMonitor (LLD-008 §5.9). The pure scan runs on an
-// object on the heap with fixed times; the thread wrapper and the race with
-// the library's done run on the real clock and a real mapping (the library
-// is built with the test object name TIMPANI_EVT_SHM_PATH).
+// Feature 008 P1: the Event deadline scan (LLD-008 §5.9), and feature 013 P1:
+// DeadlineMonitor with its list of deadline sources (LLD-013 §4.1, §7). The
+// pure scan runs on an object on the heap with fixed times; the thread
+// wrapper and the race with the library's done run on the real clock and a
+// real mapping (the library is built with the test object name
+// TIMPANI_EVT_SHM_PATH).
 
 #include <gtest/gtest.h>
 #include <pthread.h>
@@ -17,9 +19,12 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <vector>
 
 #include "../../sample-apps/src/timpani_evt.h"
 #include "deadline_monitor.h"
+#include "deadline_source.h"
+#include "evt_deadline_source.h"
 #include "evt_shm_owner.h"
 #include "timpani_evt_test_util.h"
 
@@ -31,8 +36,12 @@ namespace {
 
 using timpani::node::deadline_scan;
 using timpani::node::DeadlineMonitor;
+using timpani::node::DeadlineSource;
+using timpani::node::dm_scan_overran;
+using timpani::node::EvtDeadlineSource;
 using timpani::node::EvtShmOwner;
 using timpani::node::EvtShmStatus;
+using timpani::node::ScanTime;
 using namespace evt_test;
 
 constexpr char kName[] = "evt_dl";
@@ -367,7 +376,8 @@ TEST(DeadlineMonitorTest, StartedMonitorMarksALateRecordWithinAFewPeriods)
     ASSERT_EQ(timpani_evt_shm_post(sl, now, now - 2 * kDeadlineNs, nullptr, 0,
                                    nullptr),
               0);
-    DeadlineMonitor monitor(obj.shm.get(), kTestPeriodNs,
+    EvtDeadlineSource source(obj.shm.get());
+    DeadlineMonitor monitor({&source}, kTestPeriodNs,
                             DeadlineMonitor::NO_RT_PRIORITY);
 
     // Act
@@ -388,7 +398,8 @@ TEST(DeadlineMonitorTest, KeepsScanningAndMarksAnEventThatTurnsLateLater)
     Object obj;
     timpani_evt_slot* sl = obj.Activate(0, kName);
     ASSERT_NE(sl, nullptr);
-    DeadlineMonitor monitor(obj.shm.get(), kTestPeriodNs,
+    EvtDeadlineSource source(obj.shm.get());
+    DeadlineMonitor monitor({&source}, kTestPeriodNs,
                             DeadlineMonitor::NO_RT_PRIORITY);
     ASSERT_TRUE(monitor.start());
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -407,15 +418,18 @@ TEST(DeadlineMonitorTest, KeepsScanningAndMarksAnEventThatTurnsLateLater)
     EXPECT_GT(monitor.scans(), 1u);
 }
 
-TEST(DeadlineMonitorTest, StartRejectsANullObjectAndAZeroPeriod)
+TEST(DeadlineMonitorTest, StartRejectsAnEmptyListANullSourceAndAZeroPeriod)
 {
     // Arrange
     Object obj;
-    DeadlineMonitor no_object(nullptr, kTestPeriodNs);
-    DeadlineMonitor no_period(obj.shm.get(), 0);
+    EvtDeadlineSource source(obj.shm.get());
+    DeadlineMonitor no_source({}, kTestPeriodNs);
+    DeadlineMonitor null_source({&source, nullptr}, kTestPeriodNs);
+    DeadlineMonitor no_period({&source}, 0);
 
     // Act + Assert
-    EXPECT_FALSE(no_object.start());
+    EXPECT_FALSE(no_source.start());
+    EXPECT_FALSE(null_source.start());
     EXPECT_FALSE(no_period.start());
 }
 
@@ -423,7 +437,8 @@ TEST(DeadlineMonitorTest, StartTwiceIsRefusedAndStopIsSafeTwice)
 {
     // Arrange
     Object obj;
-    DeadlineMonitor monitor(obj.shm.get(), kTestPeriodNs,
+    EvtDeadlineSource source(obj.shm.get());
+    DeadlineMonitor monitor({&source}, kTestPeriodNs,
                             DeadlineMonitor::NO_RT_PRIORITY);
 
     // Act + Assert
@@ -443,7 +458,8 @@ TEST(DeadlineMonitorTest, RefusedRtPriorityStillScans)
 {
     // Arrange: an impossible SCHED_FIFO priority is refused and logged
     Object obj;
-    DeadlineMonitor monitor(obj.shm.get(), kTestPeriodNs, 1000);
+    EvtDeadlineSource source(obj.shm.get());
+    DeadlineMonitor monitor({&source}, kTestPeriodNs, 1000);
 
     // Act
     ASSERT_TRUE(monitor.start());
@@ -453,6 +469,158 @@ TEST(DeadlineMonitorTest, RefusedRtPriorityStillScans)
 
     // Assert
     EXPECT_GT(monitor.scans(), 0u);
+}
+
+// ---- list of deadline sources ----
+
+// Keeps what the monitor passed to scan(). The times are read after stop().
+class RecordingSource final : public DeadlineSource
+{
+  public:
+    explicit RecordingSource(uint64_t marked = 0, uint64_t scan_ns = 0)
+        : marked_(marked), scan_ns_(scan_ns)
+    {
+    }
+    void scan(const ScanTime& now) noexcept override
+    {
+        if (calls_.load() < kKept) times_[calls_.load()] = now;
+        calls_.fetch_add(1);
+        if (scan_ns_ != 0)
+            std::this_thread::sleep_for(std::chrono::nanoseconds(scan_ns_));
+    }
+    uint64_t marked_total() const noexcept override { return marked_; }
+
+    uint64_t calls() const { return calls_.load(); }
+    const ScanTime& time(uint64_t i) const { return times_[i]; }
+
+    static constexpr uint64_t kKept = 3;
+
+  private:
+    const uint64_t marked_;
+    const uint64_t scan_ns_;
+    std::atomic<uint64_t> calls_{0};
+    ScanTime times_[kKept];
+};
+
+void WaitForScans(const DeadlineMonitor& monitor, uint64_t scans)
+{
+    for (int i = 0; i < kPollLimit && monitor.scans() < scans; ++i)
+        std::this_thread::sleep_for(kPollStep);
+}
+
+TEST(DeadlineMonitorTest, RunsWithoutAnEventSource)
+{
+    // Arrange: no Event object on this node
+    RecordingSource only;
+    DeadlineMonitor monitor({&only}, kTestPeriodNs,
+                            DeadlineMonitor::NO_RT_PRIORITY);
+
+    // Act
+    ASSERT_TRUE(monitor.start());
+    WaitForScans(monitor, 3);
+    monitor.stop();
+
+    // Assert
+    EXPECT_GE(monitor.scans(), 3u);
+    EXPECT_EQ(monitor.marked_total(), 0u);
+    EXPECT_EQ(monitor.clock_error(), 0);
+    EXPECT_EQ(monitor.sleep_error(), 0);
+}
+
+TEST(DeadlineMonitorTest, CallsEverySourceInEveryScanWithBothClocks)
+{
+    // Arrange
+    RecordingSource first;
+    RecordingSource second;
+    DeadlineMonitor monitor({&first, &second}, kTestPeriodNs,
+                            DeadlineMonitor::NO_RT_PRIORITY);
+    const uint64_t begin = MonoNow();
+
+    // Act
+    ASSERT_TRUE(monitor.start());
+    WaitForScans(monitor, RecordingSource::kKept);
+    monitor.stop();
+    const uint64_t end = MonoNow();
+
+    // Assert: one pair of clock reads for all sources of a scan
+    ASSERT_GE(monitor.scans(), RecordingSource::kKept);
+    EXPECT_EQ(first.calls(), monitor.scans());
+    EXPECT_EQ(second.calls(), monitor.scans());
+    uint64_t previous = begin;
+    for (uint64_t i = 0; i < RecordingSource::kKept; ++i) {
+        EXPECT_GE(first.time(i).mono_ns, previous) << i;
+        EXPECT_LE(first.time(i).mono_ns, end) << i;
+        EXPECT_NE(first.time(i).tai_ns, 0u) << i;
+        EXPECT_NE(first.time(i).tai_ns, first.time(i).mono_ns) << i;
+        EXPECT_EQ(first.time(i).mono_ns, second.time(i).mono_ns) << i;
+        EXPECT_EQ(first.time(i).tai_ns, second.time(i).tai_ns) << i;
+        previous = first.time(i).mono_ns;
+    }
+}
+
+TEST(DeadlineMonitorTest, ASlowSourceRaisesScanOverrun)
+{
+    // Arrange: each scan takes three periods
+    RecordingSource slow(0, 3 * kTestPeriodNs);
+    DeadlineMonitor monitor({&slow}, kTestPeriodNs,
+                            DeadlineMonitor::NO_RT_PRIORITY);
+
+    // Act
+    ASSERT_TRUE(monitor.start());
+    WaitForScans(monitor, 4);
+    monitor.stop();
+
+    // Assert: every scan after the first one starts too late
+    EXPECT_GE(monitor.scans(), 4u);
+    EXPECT_EQ(monitor.scan_overrun(), monitor.scans() - 1);
+}
+
+TEST(DeadlineMonitorTest, OverrunRuleCountsOnlyMoreThanOnePeriod)
+{
+    constexpr uint64_t kNext = 5000;
+    constexpr uint64_t kPeriod = 1000;
+
+    EXPECT_FALSE(dm_scan_overran(kNext, kNext, kPeriod));
+    EXPECT_FALSE(dm_scan_overran(kNext, kNext + kPeriod, kPeriod));
+    EXPECT_TRUE(dm_scan_overran(kNext, kNext + kPeriod + 1, kPeriod));
+    // The first scan, and the first one after a failed clock read, has no plan.
+    EXPECT_FALSE(dm_scan_overran(0, kNext, kPeriod));
+}
+
+TEST(DeadlineMonitorTest, MarkedTotalIsTheSumOfTheSources)
+{
+    RecordingSource a(3);
+    RecordingSource b(4);
+    const DeadlineMonitor monitor({&a, &b});
+
+    EXPECT_EQ(monitor.marked_total(), 7u);
+}
+
+TEST(EvtDeadlineSourceTest, ScansOnTheMonotonicTimeAndCountsItsMarks)
+{
+    // Arrange: the TAI time is far ahead, the monotonic time decides
+    Object obj;
+    timpani_evt_slot* sl = obj.Activate(0, kName);
+    ASSERT_NE(sl, nullptr);
+    PostAtT0(sl);
+    EvtDeadlineSource source(obj.shm.get());
+
+    // Act + Assert
+    source.scan(ScanTime{kLate - 1, UINT64_MAX});
+    EXPECT_EQ(source.marked_total(), 0u);
+    source.scan(ScanTime{kLate, 0});
+    source.scan(ScanTime{kLate + 1, 0});
+    EXPECT_EQ(source.marked_total(), 1u);
+    EXPECT_EQ(Ld(sl->cnt.missed), 1u);
+}
+
+TEST(EvtDeadlineSourceTest, NullEventObjectSourceMarksNothing)
+{
+    EvtDeadlineSource source(nullptr);
+
+    source.scan(ScanTime{UINT64_MAX, UINT64_MAX});
+
+    EXPECT_EQ(source.marked_total(), 0u);
 }
 
 // ---- monitor thread against the library's done ----

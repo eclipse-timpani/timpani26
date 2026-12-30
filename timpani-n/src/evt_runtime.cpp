@@ -54,57 +54,76 @@ void EvtRuntime::log(const std::string& line) const
     runtime_log_to_stderr(line);
 }
 
-bool EvtRuntime::start()
+bool EvtRuntime::create_object()
 {
     std::lock_guard<std::mutex> lock(mu_);
     const EvtShmStatus st = owner_.create();
-    if (st != EvtShmStatus::OK) {
-        log("L2 Event object " + config_.shm_name + " not created (" +
-            evt_shm_status_text(st) +
-            "): TT and CBS run on, every L2 source stays inactive");
-        return false;
-    }
-    if (start_threads_locked()) return true;
-    log("L2 Event monitor or poller did not start: object " + config_.shm_name +
-        " removed, every L2 source stays inactive");
-    poller_.reset();
-    monitor_.reset();
-    tracker_.reset();
-    owner_.destroy();
+    if (st == EvtShmStatus::OK) return true;
+    log("L2 Event object " + config_.shm_name + " not created (" +
+        evt_shm_status_text(st) +
+        "): TT and CBS run on, every L2 source stays inactive");
     return false;
 }
 
-bool EvtRuntime::start_threads_locked()
+timpani_evt_shm* EvtRuntime::scan_object() const
 {
-    monitor_.reset(new DeadlineMonitor(owner_.object(), config_.scan_period_ns,
-                                       config_.monitor_priority));
-    if (!monitor_->start()) return false;
+    std::lock_guard<std::mutex> lock(mu_);
+    return owner_.object();
+}
+
+bool EvtRuntime::start_poller()
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!owner_.available() || poller_ != nullptr) {
+        log(std::string("L2 Event poller not started: ") +
+            (poller_ != nullptr ? "already running" : "no Event object"));
+        return false;
+    }
     const EvtLogSink sink = config_.log ? config_.log : evt_log_to_stderr;
     tracker_.reset(new EvtFaultTracker(owner_.object(), sink));
     poller_.reset(new EvtFaultPoller(
         *tracker_, [this](const EvtFaultReport& r) { forward(r); },
         config_.poll_period_ns, sink));
-    return poller_->start();
+    if (poller_->start()) return true;
+    log("L2 Event poller did not start: every L2 source stays inactive");
+    poller_.reset();
+    tracker_.reset();
+    return false;
 }
 
-void EvtRuntime::stop()
+void EvtRuntime::stop_poller()
 {
+    std::unique_ptr<EvtFaultTracker> tracker;  // outlives the poller
     std::unique_ptr<EvtFaultPoller> poller;
-    std::unique_ptr<DeadlineMonitor> monitor;
-    std::unique_ptr<EvtFaultTracker> tracker;
     {
         std::lock_guard<std::mutex> lock(mu_);
         poller = std::move(poller_);
-        monitor = std::move(monitor_);
         tracker = std::move(tracker_);
     }
     // Joined unlocked: a report in flight takes mu_ in forward().
     if (poller) poller->stop();
-    if (monitor) monitor->stop();
+}
+
+void EvtRuntime::remove_object()
+{
     std::lock_guard<std::mutex> lock(mu_);
-    // Both threads hold the raw mapping, so the object goes last.
     owner_.destroy();
     for (auto& entry : sources_) entry.second.active = false;
+}
+
+bool EvtRuntime::start()
+{
+    if (!create_object()) return false;
+    if (start_poller()) return true;
+    remove_object();
+    log("L2 Event object " + config_.shm_name + " removed");
+    return false;
+}
+
+void EvtRuntime::stop()
+{
+    stop_poller();
+    remove_object();
 }
 
 bool EvtRuntime::available() const

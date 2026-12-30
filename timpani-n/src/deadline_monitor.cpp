@@ -7,11 +7,15 @@
 #include <sched.h>
 #include <time.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <system_error>
+#include <utility>
+
+#include "../../sample-apps/src/timpani_ttjob_shm_proto.h"
 
 namespace timpani {
 namespace node {
@@ -19,6 +23,13 @@ namespace node {
 namespace {
 
 constexpr uint64_t NS_PER_SEC = 1000000000ULL;
+
+#ifdef CLOCK_TAI
+constexpr clockid_t TAI_CLOCK = CLOCK_TAI;
+#else
+// Host-test fallback only: Darwin has no CLOCK_TAI.
+constexpr clockid_t TAI_CLOCK = CLOCK_REALTIME;
+#endif
 
 struct timespec to_timespec(uint64_t ns)
 {
@@ -34,14 +45,21 @@ struct timespec to_timespec(uint64_t ns)
     return ts;
 }
 
-// CLOCK_MONOTONIC: the time base of t_arr and t_dl. errno value or 0.
-int read_mono_ns(uint64_t* out)
+// errno value or 0; *out is set only on success.
+int read_clock_ns(clockid_t clock, uint64_t* out)
 {
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return errno;
+    if (clock_gettime(clock, &ts) != 0) return errno;
     *out = static_cast<uint64_t>(ts.tv_sec) * NS_PER_SEC +
            static_cast<uint64_t>(ts.tv_nsec);
     return 0;
+}
+
+// CLOCK_MONOTONIC: scan schedule and Event Jobs. CLOCK_TAI: TT Jobs.
+int read_scan_time(ScanTime* out)
+{
+    const int rc = read_clock_ns(CLOCK_MONOTONIC, &out->mono_ns);
+    return rc != 0 ? rc : read_clock_ns(TAI_CLOCK, &out->tai_ns);
 }
 
 #ifdef __linux__
@@ -60,7 +78,7 @@ int sleep_until_mono(uint64_t deadline_ns)
 int sleep_until_mono(uint64_t deadline_ns)
 {
     uint64_t now_ns = 0;
-    const int rc = read_mono_ns(&now_ns);
+    const int rc = read_clock_ns(CLOCK_MONOTONIC, &now_ns);
     if (rc != 0) return rc;
     if (deadline_ns <= now_ns) return 0;
     const struct timespec ts = to_timespec(deadline_ns - now_ns);
@@ -68,20 +86,18 @@ int sleep_until_mono(uint64_t deadline_ns)
 }
 #endif
 
-// Next scan time. After an overrun the schedule restarts from now, so a
-// late thread does not run a burst of catch-up scans.
+// Next scan time; prev_ns 0 = no plan. After an overrun the schedule restarts
+// from now, so a late thread does not run a burst of catch-up scans.
 uint64_t next_scan_ns(uint64_t prev_ns, uint64_t now_ns, uint64_t period_ns)
 {
     const uint64_t planned = prev_ns + period_ns;
-    return planned > now_ns ? planned : now_ns + period_ns;
+    return prev_ns != 0 && planned > now_ns ? planned : now_ns + period_ns;
 }
 
-void report_once(bool* reported, const char* what, int err)
+// Keeps the first error for a thread that may log. One writer: the scan thread.
+void store_first(std::atomic<int>& slot, int err)
 {
-    if (*reported) return;
-    *reported = true;
-    std::cerr << "[DeadlineMonitor] " << what
-              << " failed: " << std::strerror(err) << std::endl;
+    if (slot.load() == 0) slot.store(err);
 }
 
 }  // namespace
@@ -103,9 +119,11 @@ uint32_t deadline_scan(timpani_evt_shm* shm, uint64_t now_ns)
     return marked;
 }
 
-DeadlineMonitor::DeadlineMonitor(timpani_evt_shm* shm, uint64_t period_ns,
-                                 int fifo_priority)
-    : shm_(shm), period_ns_(period_ns), fifo_priority_(fifo_priority)
+DeadlineMonitor::DeadlineMonitor(std::vector<DeadlineSource*> sources,
+                                 uint64_t period_ns, int fifo_priority)
+    : sources_(std::move(sources)),
+      period_ns_(period_ns),
+      fifo_priority_(fifo_priority)
 {
 }
 
@@ -114,13 +132,21 @@ DeadlineMonitor::~DeadlineMonitor() { stop(); }
 bool DeadlineMonitor::start()
 {
     std::lock_guard<std::mutex> control(control_mu_);
-    if (shm_ == nullptr || period_ns_ == 0) {
+    const bool has_null =
+        std::find(sources_.begin(), sources_.end(), nullptr) != sources_.end();
+    if (sources_.empty() || has_null || period_ns_ == 0) {
         std::cerr << "[DeadlineMonitor] not started: "
-                  << (shm_ == nullptr ? "no Event object" : "zero period")
+                  << (sources_.empty() ? "no deadline source"
+                      : has_null       ? "null deadline source"
+                                       : "zero period")
                   << std::endl;
         return false;
     }
-    if (thread_.joinable()) return false;
+    if (thread_.joinable()) {
+        std::cerr << "[DeadlineMonitor] not started: already running"
+                  << std::endl;
+        return false;
+    }
 
     running_.store(true);
     try {
@@ -143,7 +169,20 @@ void DeadlineMonitor::stop()
 
 uint64_t DeadlineMonitor::scans() const { return scans_.load(); }
 
-uint64_t DeadlineMonitor::marked_total() const { return marked_total_.load(); }
+uint64_t DeadlineMonitor::scan_overrun() const { return scan_overrun_.load(); }
+
+uint64_t DeadlineMonitor::marked_total() const
+{
+    uint64_t total = 0;
+    for (const DeadlineSource* source : sources_) {
+        if (source != nullptr) total += source->marked_total();
+    }
+    return total;
+}
+
+int DeadlineMonitor::clock_error() const { return clock_error_.load(); }
+
+int DeadlineMonitor::sleep_error() const { return sleep_error_.load(); }
 
 #ifdef __linux__
 void DeadlineMonitor::apply_rt_priority() const
@@ -173,34 +212,46 @@ void DeadlineMonitor::apply_rt_priority() const
 
 void DeadlineMonitor::loop()
 {
-    apply_rt_priority();
-    bool clock_reported = false;
-    bool sleep_reported = false;
+    apply_rt_priority();  // the only log output, before the first scan
     uint64_t next_ns = 0;
-
     while (running_.load()) {
-        uint64_t now_ns = 0;
-        const int clock_rc = read_mono_ns(&now_ns);
-        if (clock_rc != 0) {
-            // No time, no verdict: skip this scan instead of guessing.
-            report_once(&clock_reported, "clock_gettime(CLOCK_MONOTONIC)",
-                        clock_rc);
-            next_ns = 0;
-        } else {
-            marked_total_.fetch_add(deadline_scan(shm_, now_ns));
-            scans_.fetch_add(1);
-            next_ns = next_scan_ns(next_ns, now_ns, period_ns_);
-        }
-        if (next_ns != 0) {
-            const int sleep_rc = sleep_until_mono(next_ns);
-            if (sleep_rc == 0) continue;
-            report_once(&sleep_reported, "absolute sleep", sleep_rc);
-        }
-        // Back off one period instead of spinning at RT priority.
-        const struct timespec ts = to_timespec(period_ns_);
-        if (nanosleep(&ts, nullptr) != 0 && errno != EINTR)
-            report_once(&sleep_reported, "back-off sleep", errno);
+        next_ns = scan_once(next_ns);
+        wait_until(next_ns);
     }
+}
+
+// One scan of every source. Returns the next scan time, 0 when a clock read
+// failed.
+uint64_t DeadlineMonitor::scan_once(uint64_t next_ns)
+{
+    ScanTime now;
+    const int clock_rc = read_scan_time(&now);
+    if (clock_rc != 0) {
+        // No time, no verdict: skip this scan instead of guessing.
+        store_first(clock_error_, clock_rc);
+        return 0;
+    }
+    // Between the clock reads and the record loads of the sources: a Job
+    // without a visible end must not have an end stamped before now.
+    timpani_ttjob_full_barrier();
+    if (dm_scan_overran(next_ns, now.mono_ns, period_ns_))
+        scan_overrun_.fetch_add(1);
+    for (DeadlineSource* source : sources_) source->scan(now);
+    scans_.fetch_add(1);
+    return next_scan_ns(next_ns, now.mono_ns, period_ns_);
+}
+
+void DeadlineMonitor::wait_until(uint64_t next_ns)
+{
+    if (next_ns != 0) {
+        const int sleep_rc = sleep_until_mono(next_ns);
+        if (sleep_rc == 0) return;
+        store_first(sleep_error_, sleep_rc);
+    }
+    // Back off one period instead of spinning at RT priority.
+    const struct timespec ts = to_timespec(period_ns_);
+    if (nanosleep(&ts, nullptr) != 0 && errno != EINTR)
+        store_first(sleep_error_, errno);
 }
 
 }  // namespace node

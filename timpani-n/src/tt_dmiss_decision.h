@@ -12,7 +12,8 @@
 namespace timpani {
 namespace node {
 
-/// What FaultMonitor does with one TT deadline miss (DDR-012, DDR-008 D-27).
+/// What FaultMonitor does with counted TT deadline misses of one task
+/// (DDR-012, DDR-008 D-27).
 enum class TtDmissAction {
     NO_LIMIT,      ///< no current_limit for the task: counted and logged
     WITHIN_LIMIT,  ///< count <= current_limit: counted and logged
@@ -27,10 +28,10 @@ struct TtDmissDecision {
 };
 
 /**
- * @brief Decides one TT deadline miss of a task.
+ * @brief Decides newly counted TT deadline misses of a task.
  *
  * @param dmiss_count    misses of the task since the table was applied,
- *                       this one included
+ *                       the new ones included
  * @param current_limit  limit of the task; 0 = no limit configured
  * @param gate           the once-per-workload gate shared with the L2 path;
  *                       asked only for a miss over the limit

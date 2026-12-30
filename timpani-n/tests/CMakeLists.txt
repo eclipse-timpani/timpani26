@@ -403,8 +403,8 @@ set_tests_properties(EvtFaultPollerTest PROPERTIES
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
 
-# evt_runtime.{h,cpp}: daemon wiring of the Event object (owner, monitor,
-# fault poller) for main.cpp (feature 008 P1). Posts through the library
+# evt_runtime.{h,cpp}: daemon wiring of the Event object (owner, fault
+# poller) for main.cpp (feature 008 P1); the tests add a deadline monitor. Posts through the library
 # under its test object name, so it runs serially with the other tests.
 add_executable(test_evt_runtime
     test_evt_runtime.cpp
@@ -433,6 +433,75 @@ set_tests_properties(EvtRuntimeTest PROPERTIES
     RUN_SERIAL ON
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
+
+# Feature 013 P1, deadline miss monitor.
+# timpani_ttjob_shm*.h, tt_release_log.h, tt_owner_table.h, tt_monitor_stats.h
+# and tt_release_publish.h are header-only; the others add their source file.
+function(timpani_add_dm_test target test_name timeout)
+    add_executable(${target} ${target}.cpp ${ARGN})
+    target_include_directories(${target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    )
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
+    target_link_libraries(${target}
+        GTest::gtest
+        GTest::gtest_main
+        pthread
+    )
+    if(NOT APPLE)
+        target_link_libraries(${target} rt)
+    endif()
+    add_test(NAME ${test_name} COMMAND ${target})
+    set_tests_properties(${test_name} PROPERTIES
+        TIMEOUT ${timeout}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+endfunction()
+
+timpani_add_dm_test(test_timpani_ttjob_shm TimpaniTtjobShmTest 30)
+timpani_add_dm_test(test_timpani_ttjob_race TimpaniTtjobRaceTest 120)
+timpani_add_dm_test(test_tt_release_log TtReleaseLogTest 60)
+timpani_add_dm_test(test_tt_owner_table TtOwnerTableTest 60)
+timpani_add_dm_test(test_tt_monitor_stats TtMonitorStatsTest 60)
+timpani_add_dm_test(test_tt_release_publish TtReleasePublishTest 30)
+timpani_add_dm_test(test_tt_owner_image TtOwnerImageTest 30
+    ../src/tt_owner_image.cpp)
+timpani_add_dm_test(test_tt_deadline_source TtDeadlineSourceTest 60
+    ../src/tt_deadline_source.cpp)
+timpani_add_dm_test(test_tt_scan_race TtScanRaceTest 120
+    ../src/tt_deadline_source.cpp)
+timpani_add_dm_test(test_tt_miss_reporter TtMissReporterTest 60
+    ../src/tt_miss_reporter.cpp
+    ../src/evt_fault_poller.cpp)
+timpani_add_dm_test(test_ttjob_shm_owner TtjobShmOwnerTest 60
+    ../src/ttjob_shm_owner.cpp)
+set_tests_properties(TtjobShmOwnerTest PROPERTIES RUN_SERIAL ON)
+
+# FaultMonitor::add_dmiss with the mock libbpf header of ../test.
+timpani_add_dm_test(test_fault_monitor_dmiss FaultMonitorDmissTest 30
+    ../src/fault_monitor.cpp)
+target_include_directories(test_fault_monitor_dmiss BEFORE PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../test/mock_bpf
+)
+if(NOT TIMPANI_HAVE_LINUX_TYPES_H)
+    target_include_directories(test_fault_monitor_dmiss PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/compat
+    )
+endif()
+
+# deadline_service.{h,cpp}: start and stop order with a real Event object
+# under the library's test name, so it runs serially.
+timpani_add_dm_test(test_deadline_service DeadlineServiceTest 60
+    ../src/deadline_service.cpp
+    ../src/deadline_monitor.cpp
+    ../src/tt_deadline_source.cpp
+    ../src/tt_miss_reporter.cpp
+    ../src/ttjob_shm_owner.cpp
+    ../src/evt_runtime.cpp
+    ../src/evt_shm_owner.cpp
+    ../src/evt_fault_poller.cpp)
+target_link_libraries(test_deadline_service timpani_evt_hosttest)
+set_tests_properties(DeadlineServiceTest PROPERTIES RUN_SERIAL ON)
 
 # spsc_ring.h: hand-over ring of the SOME/IP sample (feature 008 P1). The
 # header lives in examples/someip; it is plain C++ so it is tested here.

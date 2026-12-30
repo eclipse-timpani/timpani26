@@ -12,7 +12,6 @@
 #include "maps.h"
 #include "job_fsm.h"
 #include "l2_queue.h"
-#include "../../../sample-apps/src/tt_completion.h"
 
 // SCX DSQ IDs: see l2_queue.h.
 // TT tasks use SCX_DSQ_LOCAL_ON | cpu directly — no per-CPU TT DSQs.
@@ -1048,47 +1047,6 @@ void BPF_PROG(quiescent, struct task_struct* p, u64 deq_flags)
     if (meta && meta->scheduling_type == SCHED_TYPE_CBS)
         job_fsm_on_quiescent(meta);
     release_bank_ref(bank);
-}
-
-/* fentry instead of a syscall tracepoint, which slows every syscall system-wide */
-SEC("fentry/futex_wake")
-int BPF_PROG(tt_job_complete, u32* uaddr, unsigned int flags, int nr_wake,
-             u32 bitset)
-{
-    if (bitset != TIMPANI_TT_COMPLETE_BITSET || nr_wake != 1)
-        return 0;
-
-    __u32 tid = (__u32)bpf_get_current_pid_tgid();
-    __u32 bank;
-    struct TaskMeta* meta;
-
-    if (!acquire_current_bank(&bank))
-        return 0;
-    meta = lookup_task_meta(tid, bank);
-    if (!meta || meta->scheduling_type != SCHED_TYPE_TT) {
-        release_bank_ref(bank);
-        return 0;
-    }
-
-    struct timpani_tt_completion completion;
-    __u64 now = bpf_ktime_get_tai_ns();
-    if (bpf_probe_read_user(&completion, sizeof(completion), uaddr) ||
-        !completion.deadline_ns || now <= completion.deadline_ns) {
-        release_bank_ref(bank);
-        return 0;
-    }
-
-    struct FaultEvent fault = {};
-    fault.fault_type = FAULT_DMISS;
-    fault.task_id_hash = meta->task_id_hash;
-    fault.workload_id_hash = meta->workload_id_hash;
-    fault.cpu = bpf_get_smp_processor_id();
-    fault.expected_deadline_ns = completion.deadline_ns;
-    fault.actual_completion_ns = now;
-    if (bpf_ringbuf_output(&fault_ringbuf, &fault, sizeof(fault), 0))
-        count_fault_drop();
-    release_bank_ref(bank);
-    return 0;
 }
 
 SEC("syscall")

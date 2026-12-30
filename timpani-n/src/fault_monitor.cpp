@@ -11,7 +11,7 @@ namespace node {
 
 namespace {
 
-// Node log line of one TT deadline miss, by its decision.
+// Node log line of counted TT deadline misses, by their decision.
 void log_tt_dmiss(TtDmissAction action, const FaultEvent& event,
                   uint32_t current_dmiss, uint32_t current_limit) {
     switch (action) {
@@ -108,20 +108,47 @@ void FaultMonitor::poll_loop() {
     ring_buffer__free(rb);
 }
 
-// Counts one TT deadline miss of its task and decides it under the lock,
+void FaultMonitor::add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash,
+                             uint32_t n)
+{
+    if (n == 0) return;
+    // The monitor has no CPU and no times for the callback: they stay 0.
+    FaultEvent event{};
+    event.workload_id_hash = workload_id_hash;
+    event.task_id_hash = task_id_hash;
+    event.fault_type = FAULT_DMISS;
+    handle_dmiss(event, n);
+}
+
+// The one DMISS path: the TT miss reporter comes here through add_dmiss().
+// The ring buffer callback uses it too, but BPF never emits FAULT_DMISS. The
+// fault callback runs outside the mutex: it may block in the send.
+void FaultMonitor::handle_dmiss(const FaultEvent& event, uint32_t n)
+{
+    const DmissJudgement dmiss = count_and_decide_dmiss(event, n);
+    if (dmiss.decision.action != TtDmissAction::REPORT) return;
+
+    // A report that was not sent must not use up the one report of the
+    // workload: its claim goes back, the next miss over a limit reports.
+    const bool sent = send(event, dmiss.count);
+    give_back_unsent_tt_dmiss(dmiss.decision, sent, event.workload_id_hash,
+                              *dmiss.gate);
+}
+
+// Counts @n TT deadline misses of one task and decides them under the lock,
 // so the count, the limit and the gate are those of one table.
 FaultMonitor::DmissJudgement FaultMonitor::count_and_decide_dmiss(
-    const FaultEvent& event) {
+    const FaultEvent& event, uint32_t n) {
     std::lock_guard<std::mutex> lock(dmiss_mutex_);
-    auto key = std::make_pair(event.workload_id_hash, event.task_id_hash);
+    const auto key = std::make_pair(event.workload_id_hash, event.task_id_hash);
 
-    // Increment per-task cumulative dmiss counter
-    task_dmiss_counts_[key]++;
-    const uint32_t current_dmiss = task_dmiss_counts_[key];
+    // Per-task cumulative dmiss counter
+    uint32_t& count = task_dmiss_counts_[key];
+    count += n;
 
     // Check threshold: only report if current_limit is set and exceeded.
     // No entry reads as 0, no current_limit configured for this task.
-    auto limit_it = task_current_limits_.find(key);
+    const auto limit_it = task_current_limits_.find(key);
     const uint32_t current_limit =
         limit_it != task_current_limits_.end() ? limit_it->second : 0;
 
@@ -129,10 +156,10 @@ FaultMonitor::DmissJudgement FaultMonitor::count_and_decide_dmiss(
     // limit, report the entire workload. Guard against duplicate reports
     // for the same workload; the gate is shared with the L2 path
     // (DmissReportGate).
-    const TtDmissDecision decision = decide_tt_dmiss(
-        current_dmiss, current_limit, event.workload_id_hash, *gate_);
-    log_tt_dmiss(decision.action, event, current_dmiss, current_limit);
-    return {current_dmiss, decision, gate_};
+    const TtDmissDecision decision =
+        decide_tt_dmiss(count, current_limit, event.workload_id_hash, *gate_);
+    log_tt_dmiss(decision.action, event, count, current_limit);
+    return {count, decision, gate_};
 }
 
 // Invoke the fault callback to send the event to Timpani-O.
@@ -153,21 +180,13 @@ int FaultMonitor::ring_buf_callback(void* ctx, void* data, size_t len) {
     auto* self = static_cast<FaultMonitor*>(ctx);
     auto* event = static_cast<const FaultEvent*>(data);
 
-    if (event->fault_type != FAULT_DMISS) {
-        // Non-DMISS faults (e.g., BUDGET_EXCEED) are always reported.
-        // One that is not sent is lost; the callback logged it.
-        self->send(*event, 0);
+    if (event->fault_type == FAULT_DMISS) {
+        self->handle_dmiss(*event, 1);
         return 0;
     }
-
-    const DmissJudgement dmiss = self->count_and_decide_dmiss(*event);
-    if (dmiss.decision.action != TtDmissAction::REPORT) return 0;
-
-    // A report that was not sent must not use up the one report of the
-    // workload: its claim goes back, the next miss over a limit reports.
-    const bool sent = self->send(*event, dmiss.count);
-    give_back_unsent_tt_dmiss(dmiss.decision, sent, event->workload_id_hash,
-                              *dmiss.gate);
+    // Non-DMISS faults (e.g., BUDGET_EXCEED) are always reported.
+    // One that is not sent is lost; the callback logged it.
+    self->send(*event, 0);
     return 0;
 }
 
