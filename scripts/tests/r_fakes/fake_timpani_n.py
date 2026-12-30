@@ -24,7 +24,7 @@ yet is applied with the lines of main.cpp apply_table_from_o
 tasks that appeared ("Late binding: found ", the registration lines,
 "Late binding done: unresolved=<names or ->"), with no second
 TableApplied, as run_late_binding_scan does. With mode l2_check (the
-source at a0e6e8d) every table goes that way, tasks that exist are bound
+source at 0b50297) every table goes that way, tasks that exist are bound
 at once, and cbs_task only when it may run on its CPU (fake_l2_check.py,
 which has the modes l2_*). Mode olost: fake_olost.py.
 Modes: n_ignores_sigint, n_ignores_sigterm, n_no_enable, n_bpf_fails,

@@ -109,7 +109,7 @@ class FakeSystemd:
         if "copy_fails" in self.modes:
             return svc_precheck.CommandResult(126, "", "Permission denied")
         return svc_precheck.CommandResult(
-            0, "timpani-n version 1.0.0\n  Git commit: a0e6e8d\n", "")
+            0, "timpani-n version 1.0.0\n  Git commit: 0b50297\n", "")
 
     def lose_isolation(self):
         fw.write(self.world.roots.cgroup / "cpuset.cpus.isolated", "\n")
@@ -361,7 +361,7 @@ def test_good_run_records_the_numbers(bench):
                 "svc_limit_stack": "8388608:unlimited",
                 "svc_libs_under_home": "0", "svc_table_applied_ok": "1",
                 "svc_after_stop_Result": "success",
-                "svc_program_commit": "a0e6e8d", "svc_trouble_lines": "0",
+                "svc_program_commit": "0b50297", "svc_trouble_lines": "0",
                 "svc_samples_without_answer": "0",
                 "svc_shm_while_running": "timpani_evt"}
     assert {key: values[key] for key in expected} == expected

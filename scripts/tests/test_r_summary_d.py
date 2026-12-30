@@ -26,7 +26,7 @@ import r_summary  # noqa: E402
 import r_summary_d  # noqa: E402
 import timpani_log_stats  # noqa: E402
 
-COMMIT = "a0e6e8d"
+COMMIT = "0b50297"
 RESULT = {"result": "completed", "placement_S0_ok": "1",
           "placement_S1_ok": "1", "placement_S2_ok": "1",
           "placement_S3_ok": "1", "registered_tids_ok": "1",
@@ -76,7 +76,7 @@ COMMON_D_CHECKS = {
     "check_o_notify_failed", "check_kmsg_stall", "check_scx_stable",
     "check_scx_enabled_until_stop", "check_kmsg_abnormal",
     "check_stats_final", "check_tt_final", "check_tt_identity",
-    "check_dmiss_reported_once", "check_scan"}
+    "check_dmiss_reported_once", "check_scan", "check_memory_locked"}
 OWN_CHECKS = {
     "D-late": {"check_tt_none_on_time", "check_tt_missed_rate",
                "check_report_delay"},
@@ -184,6 +184,7 @@ def test_other_cases_are_not_d_cases():
     ({"faults_forwarded": "4"}, "check_dmiss_reported_once"),
     # 0.9 * 1000 scans/s * 40 s = 36000
     ({"tt_scans": "35999"}, "check_scan"),
+    ({"memory_locked": "0"}, "check_memory_locked"),
     ({"stats_final": "0"}, "check_stats_final")])
 @pytest.mark.parametrize("case", BOTH)
 def test_wrong_value_at_timpani_n_fails_its_check_only(tmp_path, case, n,

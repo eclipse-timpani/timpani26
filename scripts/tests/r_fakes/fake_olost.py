@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """
 Case E-olost in the fakes (mode olost: the source with PR #121), in the
-exact lines of the real programs at a0e6e8d.
+exact lines of the real programs at 0b50297.
 
 - fake timpani-o: the second instance has no schedule; it says "Node
   connected" when the node comes back, and prints and forwards the faults

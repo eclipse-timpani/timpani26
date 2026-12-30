@@ -139,8 +139,7 @@ def _reported_once(threshold: str, forwarded: str, without_dmiss: str,
 
 def monitor_checks(run: Run) -> List[Check]:
     """The checks of both cases: every release has a verdict, one report,
-    a monitor that scanned all the time. The memory lock is a record: the
-    pinned source has none (PR #128)."""
+    a monitor that scanned all the time, locked memory."""
     unjudged_max = HANG_UNJUDGED_MAX if run.case == D_HANG_CASE else 0
     return [
         check_keys("check_tt_final", run, (("N", "tt_final_lines"),),
@@ -157,6 +156,8 @@ def monitor_checks(run: Run) -> List[Check]:
         check_keys("check_scan", run, (("N", "tt_scans"), T0, WINDOW_END),
                    lambda scans, t0, end: int(scans) >=
                    SCAN_SHARE * SCANS_PER_S * (float(end) - float(t0))),
+        check_keys("check_memory_locked", run, (("N", "memory_locked"),),
+                   equals("1")),
     ]
 
 

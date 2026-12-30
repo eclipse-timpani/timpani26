@@ -36,12 +36,13 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-# The source under test: the head of PR #127 (branch
-# feat/59-deadline-monitor), feature 013 merged with develop_1.0 at 98a2a98.
+# The source under test: the head a0e6e8d of PR #127 (feature 013 merged with
+# develop_1.0 at 98a2a98) plus the memory lock of PR #128. The branch
+# verify/59-dm-lock is for verification only.
 # The tools are checked out apart from it (Paths.tools_tree), at their own
 # commit.
-CODE_COMMIT = "a0e6e8da32d1422796d4624a6aa73fb8beb29a8d"
-CODE_COMMIT7 = "a0e6e8d"
+CODE_COMMIT = "0b5029771046ec8d99f81b64425d814ab7d326b0"
+CODE_COMMIT7 = "0b50297"
 # develop_1.0 before PR #87 (the "dev" tree of series S).
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"
 COMMIT7_LEN = 7

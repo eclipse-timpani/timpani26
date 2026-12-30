@@ -131,13 +131,13 @@ def test_paths_for_puts_everything_under_home_t26s2():
 
 
 def test_run_name_matches_readme_format():
-    assert r_config.run_name("b1", "R1-a", 1) == "b1_a0e6e8d_R1-a_1"
+    assert r_config.run_name("b1", "R1-a", 1) == "b1_0b50297_R1-a_1"
 
 
 def test_code_commit_is_the_head_of_pr_127():
     # Feature 013 with develop_1.0 at 98a2a98; the short form is its prefix.
-    assert r_config.CODE_COMMIT == "a0e6e8da32d1422796d4624a6aa73fb8beb29a8d"
-    assert r_config.CODE_COMMIT7 == "a0e6e8d"
+    assert r_config.CODE_COMMIT == "0b5029771046ec8d99f81b64425d814ab7d326b0"
+    assert r_config.CODE_COMMIT7 == "0b50297"
     assert r_config.CODE_COMMIT.startswith(r_config.CODE_COMMIT7)
 
 

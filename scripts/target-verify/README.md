@@ -8,14 +8,14 @@ SPDX-License-Identifier: MIT
 Tools and rules for verifying TIMPANI on a target machine (x86 RT Linux, Raspberry Pi 5).
 
 **State (2026-12-30).** This branch (`chore/59-verify-tools`) is for the verification of
-feature 013 (issue #59). The runner pins `a0e6e8d` as the source under test (section 9.3): the head
-of PR #127 (`feat/59-deadline-monitor`), the Deadline Miss Monitor merged with `develop_1.0` at
-`98a2a98`. The branch holds the tools of two earlier orders: series D (section 18; run on source
+feature 013 (issue #59). The runner pins `0b50297` as the source under test (section 9.3), a merge
+for verification only (branch `verify/59-dm-lock`): the head `a0e6e8d` of PR #127 (the Deadline Miss
+Monitor merged with `develop_1.0` at `98a2a98`) plus the memory lock of PR #128. The branch holds the tools of two earlier orders: series D (section 18; run on source
 `4ae62c2`) and the cases `E-cpuset`, `E-olost` and the tool `svc_check.py` (sections 15 to 17; run
-on source `44ef9fe`), each on the three devices on 2026-12-28 or 2026-12-29. The programs of
-`a0e6e8d` do not lock their memory (that is PR #128). Device `b1` is expected on kernel
+on source `44ef9fe`), each on the three devices on 2026-12-28 or 2026-12-29. timpani-n, `evttask`
+and the two SOME/IP examples lock their memory with `mlockall` at start. Device `b1` is expected on kernel
 `6.12.115-rt-timpani-rpi5`. The host unit tests of the tools (`scripts/tests`) run on macOS. Not
-yet run on a target against `a0e6e8d`. Section 14 lists what the commit names in this file mean.
+yet run on a target against `0b50297`. Section 14 lists what the commit names in this file mean.
 
 The person who writes a verification request usually cannot see the target, and the person who
 runs it did not write the code. Each side then fills gaps with its own reading, and the results
@@ -642,14 +642,14 @@ CPUs of the table (`[31]` or `[3]` for L-1).
 
 ```
 $HOME/t26s2/
-  src/              sources: a git clone (.git is a directory), detached at a0e6e8da32d1422796d4624a6aa73fb8beb29a8d
-                    (branch feat/59-deadline-monitor, PR #127)
+  src/              sources: a git clone (.git is a directory), detached at 0b5029771046ec8d99f81b64425d814ab7d326b0
+                    (branch verify/59-dm-lock: PR #127 plus PR #128)
   build/n-off-norm/ timpani-n, TIMPANI_SCX_ENQ_LAST=OFF
   build/n-on-norm/  timpani-n, TIMPANI_SCX_ENQ_LAST=ON
   build/o/          timpani-o
   build/ex/         examples/someip: radar_based_fcw/fcw_consumer, radar_based_fcw/mock_radar_producer, libtimpani_rt.so
   tools/            a second clone of this repository, detached at the tools commit that the request names
-                    (the pin of the tools must be the commit of src/, so for a0e6e8d a commit of this branch:
+                    (the pin of the tools must be the commit of src/, so for 0b50297 a commit of this branch:
                     the tools of develop_1.0 pin another source and refuse src/ with source_commit);
                     the runner runs from tools/scripts/target-verify
   out/r/            the run directories; it must exist before the series starts
@@ -735,7 +735,7 @@ The series calls it; by hand it is used only where a request says so. The bundle
    `gpdata_stats.py` and `gpdata_events.py` are skipped (`gp_stats_exit_status=skipped`,
    `gpev_tt_exit_status=skipped`, `gpev_cbs_exit_status=skipped`).
 
-Files in `$HOME/t26s2/out/r/<device>_a0e6e8d_<case>_<rep>`:
+Files in `$HOME/t26s2/out/r/<device>_0b50297_<case>_<rep>`:
 
 | File | Content |
 |:--|:--|
@@ -841,7 +841,7 @@ python3 scripts/target-verify/r_summary.py --device <a|b1|b2> [--runs-dir DIR] [
 `r_config.py` is on; it is off for bundle B. Exit status `0`, `1` the runs directory cannot be
 read, `2` usage.
 
-The file has one row per run directory `<device>_a0e6e8d_<case>_<rep>`, in series order
+The file has one row per run directory `<device>_0b50297_<case>_<rep>`, in series order
 (unknown names last, by name), then one last line:
 
 ```
@@ -1051,7 +1051,7 @@ Source trees (`r_config.SOURCE_TREES`, option `--tree`, default `pr`):
 
 | Tree | Commit | Source | Builds |
 |:--|:--|:--|:--|
-| `pr` | `a0e6e8da32d1422796d4624a6aa73fb8beb29a8d` (PR #127, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
+| `pr` | `0b5029771046ec8d99f81b64425d814ab7d326b0` (PR #127 plus PR #128, the pinned source of section 9.3) | `$HOME/t26s2/src` | `$HOME/t26s2/build` |
 | `dev` | `2487a6009725f7a22ecfbb4412e76690c7b2727c` (develop_1.0 before PR #87) | `$HOME/t26s2/src-dev` | `$HOME/t26s2/build-dev` (`o`, `n-off-norm`) |
 
 Both trees take the example programs from `$HOME/t26s2/build/ex`. That was right for the run of
@@ -1069,12 +1069,12 @@ setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-v
   --device <d> --series S --tree dev > $HOME/t26s2/out/series_<d>_S_2487a60.log 2>&1 < /dev/null &
 # after series_done exit=0 of the first one:
 setsid nohup sudo -n env "PATH=$PATH" python3 $HOME/t26s2/tools/scripts/target-verify/r_series.py \
-  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_a0e6e8d.log 2>&1 < /dev/null &
+  --device <d> --series S --tree pr > $HOME/t26s2/out/series_<d>_S_0b50297.log 2>&1 < /dev/null &
 ```
 
 `r_series.py` calls `r_case.py ... --case B-share --rep <k> --series S --tree <t>` and at the end
 `r_summary.py --device <d> --series S --tree <t>`. Run names carry the short commit of the tree:
-`<d>_a0e6e8d_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
+`<d>_0b50297_B-share_<k>` or `<d>_2487a60_B-share_<k>`. The `pr` names of rep 1 meet the
 `B-share_1` run of series B, so series S needs an `out/r` without a series B run. To repeat a
 series, move `out/r` and `out/trace` aside together: the pre-check refuses a run whose saved
 trace is still in `out/trace` (`trace_file_exists`).
@@ -1285,7 +1285,7 @@ The first run of the P1 order (source `e15c350`, tools `f1ecfe7`) showed four er
 of these tools (verdict sections 3.1 to 3.4). The source under test was the same
 (`r_config.CODE_COMMIT` stayed `e15c350` for that re-run; the run of 2026-12-14 used `6d81e41`,
 which is `e15c350` plus the commit `50cbfd7`, one DMISS report per workload; the pin is now
-`a0e6e8d`, section 14). The series B, E and S and the other cases do not
+`0b50297`, section 14). The series B, E and S and the other cases do not
 change, except for the key `cbs_task_expected_cpus_S0` to `_S3` that every run with `cbs_task`
 now writes into `result.txt` (no other case judges it).
 
@@ -1428,7 +1428,7 @@ holds for it too. timpani-n has 21 test programs in `tests/` (18 in `a912c6b`). 
 |:--|:--|:--|
 | #121 (`25716fa`) | `[main] Fault report not sent: type=<T> task=<t> workload_hash=0x<h> task_hash=0x<h> reason=<NOT_CONNECTED, WRITE_FAILED or NO_STREAM>`: a report did not go out. `[FaultMonitor] Dmiss not reported: ...: workload already reported a deadline miss`: a TT miss over the limit after the report of its workload; before, such a miss wrote no line | No rule of the runner reads either line as a failure. They are counted (`fault_reports_not_sent`, `tt_dmiss_not_reported`, section 4). `E-olost` is for the first one (section 16) |
 | #122 (`2b75c7e`) | `[main] L2 task not bound: ...` | Section 15 |
-| #128 (`3191a5a`) | `memory locked: mlockall(MCL_CURRENT \| MCL_FUTURE)` after the prefix `[main]` (timpani-n), `[mock_radar_producer]`, `[fcw]` or `evttask:`. A program that cannot lock its memory ends at start; the runner starts all of them as root | Counted per program in `result.txt`: `memory_locked_lines_n`, `memory_locked_lines_producer`, `memory_locked_lines_consumer`. 1 is expected for each started program of a source with #128, 0 for one without it (`a0e6e8d`), `n/a` for one that was not started. A record of every B and E case, not judged |
+| #128 (`3191a5a`) | `memory locked: mlockall(MCL_CURRENT \| MCL_FUTURE)` after the prefix `[main]` (timpani-n), `[mock_radar_producer]`, `[fcw]` or `evttask:`. A program that cannot lock its memory ends at start; the runner starts all of them as root | Counted per program in `result.txt`: `memory_locked_lines_n`, `memory_locked_lines_producer`, `memory_locked_lines_consumer`. 1 is expected for each started program of a source with #128, 0 for one without it (`a0e6e8d`, `a912c6b`), `n/a` for one that was not started. A record of every B and E case, not judged |
 
 ### 14.2 Commit names
 
@@ -1438,7 +1438,8 @@ the commit they name.
 | Name | What it is | In `develop_1.0` |
 |:--|:--|:--|
 | `a912c6b` | The baseline | yes |
-| `a0e6e8d` | Head of PR #127: feature 013 merged with `develop_1.0` at `98a2a98`. The pinned source | not yet |
+| `0b50297` | `a0e6e8d` plus the memory lock (`3191a5a`). The pinned source | no, it is a merge for verification only |
+| `a0e6e8d` | Head of PR #127: feature 013 merged with `develop_1.0` at `98a2a98` | not yet |
 | `98a2a98` | `develop_1.0` with PR #114, #118, #119, #121 to #126 and #129 | yes |
 | `4ae62c2` | Feature 013 before that merge (`b7e6770`) plus the memory lock (`3191a5a`) on `a912c6b` | no |
 | `44ef9fe` | `a912c6b` plus PR #121, PR #122 and PR #128 | no, it was a merge for one order |
@@ -1793,6 +1794,7 @@ or an empty interval fails.
 | `check_tt_identity` | both | 0 <= N `tt_open` <= 2, `tt_closed_by_update` and `tt_unbound` are 0, and `tt_unjudged` is 0 (`D-hang`: at most 1) |
 | `check_dmiss_reported_once` | both | one `Threshold exceeded` line, one forwarded fault with a DMISS count, one DMISS line of `tt_task` at timpani-o (O `o_fault_type_1_task_counts`), one DMISS of `fcw_producer_tt` at the sink (`sink_tt_dmiss_reports`) and its count (`sink_tt_dmiss_count`) above `max_dmiss` 2 |
 | `check_scan` | both | N `tt_scans` >= 0.9 x 1000 scans/s x (window end - T0) |
+| `check_memory_locked` | both | N `memory_locked=1` |
 | `check_tt_none_on_time` | `D-late` | N `tt_on_time=0` |
 | `check_tt_missed_rate` | `D-late` | N `tt_missed` >= 50 jobs/s x (window end - T0 - 1 s) |
 | `check_report_delay` | `D-late` | the `Threshold exceeded` line comes more than 0 s and at most 2 s after T0 |
