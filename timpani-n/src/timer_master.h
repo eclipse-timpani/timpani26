@@ -14,6 +14,7 @@
 
 #include "bpf_loader.h"
 #include "phase0_handover.h"
+#include "tt_jitter_stats.h"
 #include "tt_owner_table.h"
 #include "tt_release_log.h"
 
@@ -53,6 +54,11 @@ class TimerMaster
 
     void remove_workload(uint64_t workload_id_hash);
 
+    // Prints the wake-up jitter that the timer threads recorded since the
+    // last call. Call it from one non-RT thread, about once per second; the
+    // timer threads never wait for it. Phase 0 mode records nothing.
+    void report_jitter();
+
     // DDR-011 Phase 0: call before start(). start() then runs one resident
     // RT thread that is never restarted, and set_schedule_table() and
     // remove_workload() are refused.
@@ -65,10 +71,13 @@ class TimerMaster
 
   private:
     /* Per-CPU timer loop: each CPU gets its own thread running only its slots */
-    void cpu_thread_loop(uint32_t cpu,
-                         std::vector<SlotEntry> cpu_slots,
-                         uint64_t hyperperiod_ns,
-                         uint64_t epoch_ns);
+    void cpu_thread_loop(uint32_t cpu, std::vector<SlotEntry> cpu_slots,
+                         uint64_t hyperperiod_ns, uint64_t epoch_ns,
+                         TtJitterRecorder& jitter);
+
+    /* Recorder of @cpu, created on first use. The reference stays valid until
+     * this object is destroyed, also over table updates. */
+    TtJitterRecorder& jitter_recorder(uint32_t cpu);
 
     void wake_task(uint64_t task_id_hash, uint64_t deadline_ns);
 
@@ -88,6 +97,11 @@ class TimerMaster
     TtOwnerTable* owner_table_;
     std::atomic<bool> running_;
     std::atomic<bool> table_pending_;
+
+    /* Entries are added and never removed. The timer threads do not take
+     * jitter_mutex_. */
+    std::map<uint32_t, std::unique_ptr<TtJitterRecorder>> jitter_recorders_;
+    std::mutex jitter_mutex_;
 
     /* Per-CPU threads: one timer thread per isolated CPU */
     std::vector<std::thread> cpu_threads_;

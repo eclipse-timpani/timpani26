@@ -1716,6 +1716,7 @@ int main(int argc, char** argv)
                 sleep(1);
                 report_kick_failures();
                 report_replenish_stats(/*is_final=*/false);
+                timer_master.report_jitter();
                 // A signal ends sleep() early: no apply once shutdown began.
                 if (!g_shutdown) run_late_binding_scan();
             }
@@ -1756,6 +1757,7 @@ int main(int argc, char** argv)
         std::cout << "\nShutting down..." << std::endl;
 
         timer_master.stop();
+        timer_master.report_jitter();
         replenisher.stop();
         report_replenish_stats(/*is_final=*/true);
         fault_monitor.stop();
