@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -89,6 +90,26 @@ struct Reports {
     size_t CountOf(EvtFaultKind kind)
     {
         std::lock_guard<std::mutex> lock(mu);
+        return CountLocked(kind);
+    }
+
+    // Waits until @n reports of @kind arrived; returns the last of them
+    // (count 0 if fewer arrived).
+    EvtRuntimeReport WaitForNth(EvtFaultKind kind, size_t n,
+                                std::chrono::milliseconds limit)
+    {
+        std::unique_lock<std::mutex> lock(mu);
+        if (!cv.wait_for(lock, limit, [&] { return CountLocked(kind) >= n; }))
+            return EvtRuntimeReport();
+        size_t seen = 0;
+        for (const auto& r : items)
+            if (r.kind == kind && ++seen == n) return r;
+        return EvtRuntimeReport();
+    }
+
+  private:
+    size_t CountLocked(EvtFaultKind kind) const
+    {
         size_t n = 0;
         for (const auto& r : items) n += r.kind == kind ? 1u : 0u;
         return n;
@@ -167,9 +188,34 @@ class EvtRuntimeTest : public ::testing::Test
         }
     }
 
+    // The report callback of the fixture: records the report and answers
+    // whether it was sent, as the daemon's callback does. The answer is
+    // read first, so a test that waits for the report and then changes
+    // send_ok does not change the answer of this report.
+    bool Receive(const EvtRuntimeReport& r)
+    {
+        const bool sent = send_ok.load();
+        reports.Add(r);
+        return sent;
+    }
+
+    // Waits until the monitor marked @n Jobs of @task late.
+    static bool WaitForMissedIn(const EvtRuntime& runtime, const char* task,
+                                uint64_t n)
+    {
+        const auto end = std::chrono::steady_clock::now() + kReportWait;
+        while (std::chrono::steady_clock::now() < end) {
+            const timpani_evt_slot* sl = SlotNamed(runtime, task);
+            if (sl != nullptr && Ld(sl->cnt.missed) >= n) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+
     Reports reports;
+    std::atomic<bool> send_ok{true};  // false: the report cannot be sent
     std::vector<std::string> logs;
-    EvtRuntime rt{[this](const EvtRuntimeReport& r) { reports.Add(r); },
+    EvtRuntime rt{[this](const EvtRuntimeReport& r) { return Receive(r); },
                   TestConfig(&logs)};
 };
 
@@ -473,7 +519,12 @@ TEST(EvtRuntimeNoObjectTest, FailedCreateLeavesTheRuntimeUsable)
     EvtRuntimeConfig config = TestConfig(&logs);
     config.shm_name = "no_leading_slash";
     int reports = 0;
-    EvtRuntime rt([&reports](const EvtRuntimeReport&) { ++reports; }, config);
+    EvtRuntime rt(
+        [&reports](const EvtRuntimeReport&) {
+            ++reports;
+            return true;
+        },
+        config);
 
     // Act
     const bool started = rt.start();
@@ -502,7 +553,7 @@ TEST(EvtRuntimeNoObjectTest, MonitorThatCannotStartLeavesNoObject)
     std::vector<std::string> logs;
     EvtRuntimeConfig config = TestConfig(&logs);
     config.scan_period_ns = 0;
-    EvtRuntime rt([](const EvtRuntimeReport&) {}, config);
+    EvtRuntime rt([](const EvtRuntimeReport&) { return true; }, config);
 
     // Act
     const bool started = rt.start();
@@ -620,6 +671,104 @@ TEST_F(EvtRuntimeTest, RemovedSourceIsNoLongerReported)
     EXPECT_EQ(reports.CountOf(EvtFaultKind::MIT_VIOLATION), 0u);
 }
 
+// ---- a report that could not be sent ----
+
+TEST_F(EvtRuntimeTest, UnsentDmissReportIsMadeAgainAtTheNextMiss)
+{
+    // Arrange: limit 1; the first report cannot be sent
+    send_ok = false;
+    StartWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1));
+    Post(kTask, 2);
+    const EvtRuntimeReport first =
+        reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+
+    // Act: the link is back and the source misses once more
+    send_ok = true;
+    Post(kTask, 1);
+    ASSERT_TRUE(WaitForMissedIn(rt, kTask, 3));
+    const EvtRuntimeReport second =
+        reports.WaitForNth(EvtFaultKind::DMISS, 2, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: the second report carries the whole count; then silence
+    EXPECT_EQ(first.count, 2u);
+    EXPECT_EQ(second.count, 3u);
+    EXPECT_EQ(second.task_name, kTask);
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 2u);
+}
+
+TEST_F(EvtRuntimeTest, UnsentDmissReportIsNotRepeatedWithoutANewMiss)
+{
+    // Arrange
+    send_ok = false;
+    StartWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1));
+
+    // Act: one report attempt, then 20 polls without a new miss
+    Post(kTask, 2);
+    reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: the poll period is no retry timer
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 1u);
+}
+
+TEST_F(EvtRuntimeTest, SentDmissReportIsNotMadeAgainAtTheNextMiss)
+{
+    // Arrange: the report went out
+    StartWith(Binding(kTask, kShortDeadlineUs, kPeriodUs, 1));
+    Post(kTask, 2);
+    reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+
+    // Act
+    Post(kTask, 1);
+    ASSERT_TRUE(WaitForMissedIn(rt, kTask, 3));
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 1u);
+}
+
+TEST_F(EvtRuntimeTest, UnsentMitViolationReportIsNotMadeAgain)
+{
+    // Arrange: MIT = period 50 ms, D long enough to never miss
+    send_ok = false;
+    StartWith(Binding(kTask, kLongDeadlineUs, kMitWindowUs, 1));
+
+    // Act: one window with two violations, then windows without any
+    Post(kTask, 3);
+    const EvtRuntimeReport r =
+        reports.WaitFor(EvtFaultKind::MIT_VIOLATION, kReportWait);
+    std::this_thread::sleep_for(kWindowWait);
+
+    // Assert: only DMISS is given back; the next window reports for itself
+    EXPECT_EQ(r.count, 2u);
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::MIT_VIOLATION), 1u);
+}
+
+TEST_F(EvtRuntimeTest, UnsentMitViolationReportLeavesASentDmissReportAlone)
+{
+    // Arrange: D = 1 ms, MIT = period 50 ms, limit 1. The DMISS report and
+    // the MIT report of the first window went out; no window is open.
+    StartWith(Binding(kTask, kShortDeadlineUs, kMitWindowUs, 1));
+    Post(kTask, 2);
+    reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+    reports.WaitForNth(EvtFaultKind::MIT_VIOLATION, 1, kReportWait);
+
+    // Act: the MIT report of a second window cannot be sent; after it the
+    // source misses once more
+    send_ok = false;
+    Post(kTask, 2);
+    const EvtRuntimeReport unsent_mit =
+        reports.WaitForNth(EvtFaultKind::MIT_VIOLATION, 2, kReportWait);
+    Post(kTask, 1);
+    ASSERT_TRUE(WaitForMissedIn(rt, kTask, 5));
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: only an unsent DMISS report is made again
+    EXPECT_EQ(unsent_mit.count, 1u);
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 1u);
+}
+
 // ---- one DMISS report per workload (DmissReportGate) ----
 
 // A source that misses within a few scans: D = 1 ms, DMISS limit 1.
@@ -656,13 +805,7 @@ class EvtRuntimeGateTest : public EvtRuntimeTest
     // Waits until the monitor marked @n Jobs of @task late.
     bool WaitForMissed(const char* task, uint64_t n)
     {
-        const auto end = std::chrono::steady_clock::now() + kReportWait;
-        while (std::chrono::steady_clock::now() < end) {
-            const timpani_evt_slot* sl = SlotNamed(gated, task);
-            if (sl != nullptr && Ld(sl->cnt.missed) >= n) return true;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        return false;
+        return WaitForMissedIn(gated, task, n);
     }
 
     // Stops the runtime first: its threads write the log lines.
@@ -675,7 +818,7 @@ class EvtRuntimeGateTest : public EvtRuntimeTest
     }
 
     DmissReportGate gate;
-    EvtRuntime gated{[this](const EvtRuntimeReport& r) { reports.Add(r); },
+    EvtRuntime gated{[this](const EvtRuntimeReport& r) { return Receive(r); },
                      GatedConfig()};
 };
 
@@ -750,6 +893,106 @@ TEST_F(EvtRuntimeGateTest, MitViolationOfAReportedWorkloadIsStillReported)
     // Assert
     EXPECT_EQ(r.count, 2u);
     EXPECT_EQ(r.task_name, kTask);
+}
+
+// ---- a DMISS report that could not be sent gives the workload back ----
+
+TEST_F(EvtRuntimeGateTest, UnsentDmissReportGivesTheWorkloadBack)
+{
+    // Arrange
+    send_ok = false;
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash)});
+
+    // Act: the source passes its limit, the report cannot be sent
+    Post(kTask, 2);
+    const EvtRuntimeReport r =
+        reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: tried once, and the workload is open for the next miss
+    EXPECT_EQ(r.count, 2u);
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 1u);
+    EXPECT_FALSE(gate.is_reported(kWorkloadHash));
+}
+
+TEST_F(EvtRuntimeGateTest, WorkloadGivenBackIsReportedAtTheNextMiss)
+{
+    // Arrange: the first report could not be sent
+    send_ok = false;
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash)});
+    Post(kTask, 2);
+    reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+
+    // Act: the link is back; the source misses again, twice
+    send_ok = true;
+    Post(kTask, 1);
+    const EvtRuntimeReport second =
+        reports.WaitForNth(EvtFaultKind::DMISS, 2, kReportWait);
+    Post(kTask, 1);
+    ASSERT_TRUE(WaitForMissed(kTask, 4));
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: reported once more, then the workload stays reported
+    EXPECT_EQ(second.count, 3u);
+    EXPECT_EQ(second.workload_id_hash, kWorkloadHash);
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 2u);
+    EXPECT_TRUE(gate.is_reported(kWorkloadHash));
+}
+
+TEST_F(EvtRuntimeGateTest, WorkloadGivenBackAndTakenByTheTtPathIsLoggedOnly)
+{
+    // Arrange: the L2 report could not be sent
+    send_ok = false;
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash)});
+    Post(kTask, 2);
+    reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Act: a TT task of the workload reports it; then the source misses
+    send_ok = true;
+    ASSERT_TRUE(gate.claim(kWorkloadHash));
+    Post(kTask, 1);
+    ASSERT_TRUE(WaitForMissed(kTask, 3));
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: one report of the workload went out (the TT one), not two
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 1u);
+    EXPECT_TRUE(gate.is_reported(kWorkloadHash));
+    EXPECT_TRUE(LoggedAfterStop("already reported a deadline miss"));
+}
+
+TEST_F(EvtRuntimeGateTest, UnsentReportOfOneWorkloadLeavesAnotherReported)
+{
+    // Arrange: the other workload was reported by its TT task
+    send_ok = false;
+    ASSERT_TRUE(gate.claim(kOtherWorkloadHash));
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash)});
+
+    // Act
+    Post(kTask, 2);
+    reports.WaitForNth(EvtFaultKind::DMISS, 1, kReportWait);
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert
+    EXPECT_FALSE(gate.is_reported(kWorkloadHash));
+    EXPECT_TRUE(gate.is_reported(kOtherWorkloadHash));
+}
+
+TEST_F(EvtRuntimeGateTest, SourceHeldBackByTheGateKeepsTheClaimOfTheOtherPath)
+{
+    // Arrange: a TT task reported the workload; sends would fail now
+    send_ok = false;
+    ASSERT_TRUE(gate.claim(kWorkloadHash));
+    StartGated({MissingSource(kTask, kWorkload, kWorkloadHash)});
+
+    // Act: the source passes its limit and is held back by the gate
+    Post(kTask, 2);
+    ASSERT_TRUE(WaitForMissed(kTask, 2));
+    std::this_thread::sleep_for(kQuietWait);
+
+    // Assert: nothing was sent for it, so nothing is given back
+    EXPECT_EQ(reports.CountOf(EvtFaultKind::DMISS), 0u);
+    EXPECT_TRUE(gate.is_reported(kWorkloadHash));
 }
 
 }  // namespace

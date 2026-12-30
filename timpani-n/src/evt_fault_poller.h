@@ -58,7 +58,8 @@ void evt_log_to_stderr(const std::string& line);
  *
  * - DMISS: n = missed - base_missed. One report {DMISS, n} when n exceeds
  *   a nonzero current_limit, once per registration (DDR-012, the rule of
- *   FaultMonitor for TT). Without a limit misses are only logged.
+ *   FaultMonitor for TT). Without a limit misses are only logged. A report
+ *   that could not be sent is made again at the next miss (rearm_dmiss()).
  * - MIT_VIOLATION: at most one report per T_s window per source, carrying
  *   the number of violations counted in that window.
  * - Queue overflow: one log line per tick in which cnt.overflow grew,
@@ -88,6 +89,13 @@ class EvtFaultTracker
     /// open MIT window is dropped. Unknown names are ignored.
     void clear_task(const std::string& task_name);
 
+    /// The DMISS report of the source was not sent: the source reports
+    /// again at its next miss while it is over its limit. A tick without
+    /// a new miss reports nothing, so this is no retry timer. Returns
+    /// false and changes nothing for an unknown source or one that has
+    /// not reported in its registration.
+    bool rearm_dmiss(const std::string& task_name);
+
     std::size_t source_count() const;
 
     /// One poll tick at @now_ns (any monotonic ns clock, used only for the
@@ -109,6 +117,7 @@ class EvtFaultTracker
         uint64_t seen_overflow = 0;  // last cnt.overflow read
         MitWindow mit;
         bool dmiss_reported = false;  // once per registration (DDR-012)
+        bool dmiss_rearmed = false;   // report again, at the next miss
     };
     struct TickOut {
         std::vector<EvtFaultReport> reports;

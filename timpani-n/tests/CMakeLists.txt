@@ -185,7 +185,8 @@ set_tests_properties(FaultIdentityTest PROPERTIES
 )
 
 # dmiss_report_gate.h: one DMISS report per workload, shared by the TT
-# path (FaultMonitor) and the L2 path (EvtRuntime). Header-only.
+# path (FaultMonitor) and the L2 path (EvtRuntime); a report that was not
+# sent gives its claim back. Header-only.
 add_executable(test_dmiss_report_gate test_dmiss_report_gate.cpp)
 target_include_directories(test_dmiss_report_gate PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src
@@ -199,6 +200,45 @@ target_link_libraries(test_dmiss_report_gate
 
 add_test(NAME DmissReportGateTest COMMAND test_dmiss_report_gate)
 set_tests_properties(DmissReportGateTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# tt_dmiss_decision.h: what FaultMonitor does with one TT deadline miss
+# (count, limit, workload gate) and with the claim of a report that was not
+# sent. Header-only.
+add_executable(test_tt_dmiss_decision test_tt_dmiss_decision.cpp)
+target_include_directories(test_tt_dmiss_decision PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_tt_dmiss_decision PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_tt_dmiss_decision
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME TtDmissDecisionTest COMMAND test_tt_dmiss_decision)
+set_tests_properties(TtDmissDecisionTest PROPERTIES
+    TIMEOUT 30
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+# fault_send_result.h: result of NodeClient::send_fault and the node log
+# line of a fault report that was not sent. Header-only.
+add_executable(test_fault_send_result test_fault_send_result.cpp)
+target_include_directories(test_fault_send_result PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+)
+target_compile_options(test_fault_send_result PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(test_fault_send_result
+    GTest::gtest
+    GTest::gtest_main
+    pthread
+)
+
+add_test(NAME FaultSendResultTest COMMAND test_fault_send_result)
+set_tests_properties(FaultSendResultTest PROPERTIES
     TIMEOUT 30
     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
 )
