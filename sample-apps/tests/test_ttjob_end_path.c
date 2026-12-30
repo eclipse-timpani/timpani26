@@ -49,6 +49,7 @@
 #define SHORT_WAIT_NS 20000000ULL /* a wait that is meant to fail */
 #define PUBLISH_DELAY_US 20000    /* lets the client reach its wait */
 #define T_DL_NS 123456789ULL      /* any deadline: the library ignores it */
+#define WORKLOAD_HASH 0x7711ULL
 #define INSTANCE 77ULL
 #define NEW_INSTANCE 78ULL
 #define FIRST_COUNTER 40U /* not 0, so that a lost counter is seen */
@@ -154,6 +155,11 @@ static void create_data(void)
     h->publication_generation = 2;
     h->n_pipeline_tasks = N_PIPELINE;
     h->max_pipeline_tasks = TIMPANI_DATA_MAX_TASKS;
+    /* Two hashes of 0 mean "no member" (LLD-009 4.1). */
+    for (i = 0; i < N_PIPELINE; ++i) {
+        g_data->pipeline[i].workload_id_hash = WORKLOAD_HASH;
+        g_data->pipeline[i].task_id_hash = i + 1U;
+    }
     for (i = 0; i + 1 < N_PIPELINE; ++i) {
         g_data->pipeline[i].num_out_edges = 1;
         g_data->pipeline[i].out_edges[0].dst_slot_idx = (uint16_t)(i + 1);
@@ -559,6 +565,30 @@ static void test_client_without_release_records_does_not_bind(void)
     CHECK(count_ends() == 0);
 }
 
+static void hook_release_sink(void* context)
+{
+    (void)context;
+    ttsched_shm_publish_release(g_tt, IDX_SINK, T_DL_NS);
+}
+
+/* An index below n_pipeline_tasks can belong to an ordinary TT task: its 009
+ * slot has two hashes of 0. Its Jobs are judged like those of any TT task. */
+static void test_ordinary_task_in_the_pipeline_range_writes_the_end(void)
+{
+    create_data();
+    timpani_data_st64(&g_data->pipeline[IDX_SINK].workload_id_hash, 0ULL);
+    timpani_data_st64(&g_data->pipeline[IDX_SINK].task_id_hash, 0ULL);
+    start_client("sink");
+
+    CHECK(wait_with_hook(hook_release_sink, NULL) == 0);
+    CHECK(bind_word(IDX_SINK) == timpani_ttjob_bind_make(2U, 0U));
+    CHECK(count_ends() == 0);
+
+    CHECK(wait_with_hook(hook_release_sink, NULL) == 0);
+    check_end(IDX_SINK, 2U, 1U);
+    CHECK(count_ends() == 1);
+}
+
 /* ---- 009 wait functions ---- */
 
 /* The counter of the task slot differs from token + 1 on purpose: the Job is
@@ -741,6 +771,7 @@ static const struct test_case CASES[] = {
     CASE(test_object_with_a_wrong_version_or_size_is_not_used),
     CASE(test_failed_wait_does_not_open_a_job),
     CASE(test_client_without_release_records_does_not_bind),
+    CASE(test_ordinary_task_in_the_pipeline_range_writes_the_end),
     CASE(test_wait_data_writes_the_end_with_token_plus_one),
     CASE(test_wait_data_until_writes_the_end_with_token_plus_one),
     CASE(test_wait_data_with_null_does_not_end_the_job),
