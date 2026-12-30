@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 
 **Date:** 2026-11-11
 
-**Status:** The P1 revision direction agreed with the user. The detailed design, API, and implementation method are subject to follow-up review.
+**Status:** Agreement record (history). The P1 revision direction agreed with the user. The detailed design, API, and implementation method were left to follow-up review. 2026-12-17: the agreement is now in [REQ-008](REQ-008-event-driven-workload-support.md) and [DDR-008](DDR-008-event-driven-workload-support.md) (the P1 decisions taken later are D-25 to D-29). P1 is built and merged in `develop_1.0`, and its state is in [STATUS-008](STATUS-008-event-driven-workload-support.md). The body below is unchanged.
 
 **Basis:** Records the change requirements for the 008 design of `9209bc5`. For the reflection status in the canonical REQ/SRS/DDR/HLD/LLD, see the section "Status of Reflection in Formal Documents (2026-11-11)" at the bottom.
 

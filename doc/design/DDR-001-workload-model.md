@@ -144,7 +144,7 @@ message TaskSpec {
 }
 ```
 
-> **Note (2026-12-15, DDR-008 D-29):** The shipped interface (`schedinfo.proto` `TaskInfo`) has no `min_inter_arrival_us`. Its `period` is the TT period for L1. For L2 it is the CBS period T_s and, in P1, also the MIT. The check that rejects an L2 task without a `period` is in open PR #104. A dedicated MIT field needs a protobuf approval. It is P2 unless the Project Leader decides otherwise.
+> **Note (2026-12-17, DDR-008 D-29):** The shipped interface (`schedinfo.proto` `TaskInfo`) has no `min_inter_arrival_us`. Its `period` is the TT period for L1. For L2 it is the CBS period T_s and, in P1, also the MIT. Since PR #104, TIMPANI-O rejects an L2 task without a `period` (`ValidateL2Task` in `timpani-o/src/schedinfo_service.cpp`). A dedicated MIT field needs a protobuf approval. It is P2 unless the Project Leader decides otherwise.
 
 **Field Validation Rules**:
 

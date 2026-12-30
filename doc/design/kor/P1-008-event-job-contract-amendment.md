@@ -7,7 +7,7 @@ SPDX-License-Identifier: MIT
 
 **날짜:** 2026-11-11
 
-**상태:** 사용자와 합의한 P1 수정 방향. 상세 설계·API·구현 방식은 후속 검토 대상.
+**상태:** 합의 기록(이력). 사용자와 합의한 P1 수정 방향. 상세 설계·API·구현 방식은 후속 검토로 넘겼다. 2026-12-17: 이 합의는 이제 [REQ-008](REQ-008-event-driven-workload-support.md)과 [DDR-008](DDR-008-event-driven-workload-support.md)에 있다(뒤에 내린 P1 결정은 D-25~D-29). P1은 구현되어 `develop_1.0`에 병합되었고, 그 상태는 [STATUS-008](STATUS-008-event-driven-workload-support.md)에 있다. 아래 본문은 바꾸지 않았다.
 
 **기준:** `9209bc5`의 008 설계에 대한 변경 요구를 기록한다. 정본 REQ/SRS/DDR/HLD/LLD의 반영 상태는 맨 아래 "정식 문서 반영 상태 (2026-11-11)" 절을 본다.
 
