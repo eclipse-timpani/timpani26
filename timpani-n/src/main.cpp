@@ -31,10 +31,12 @@
 #include "deadline_service.h"
 #include "evt_runtime.h"
 #include "fault_monitor.h"
+#include "fault_send_result.h"
 #ifdef CONFIG_TRACE_BPF_EVENT
 #include "gpdata_writer.h"
 #endif
 #include "grpc/node_client.h"
+#include "l2_cpu_check.h"
 #include "late_binding.h"
 #include "phase0_attempt.h"
 #include "phase0_prepare.h"
@@ -317,6 +319,26 @@ timpani::node::v1::FaultInfo to_evt_fault_info(
     fault.set_count(report.count);
     return fault;
 }
+
+// Sends a fault report to timpani-o and answers whether it was sent. A
+// report that did not go out is written to the node log as one line that
+// names the fault type and the task; it is never dropped silently. For a
+// DMISS the caller of the callback (FaultMonitor, EvtRuntime) then gives
+// the once-per-workload claim back, so the next miss reports again.
+bool report_fault_to_orchestrator(timpani::node::NodeClient& node_client,
+                                  const timpani::node::v1::FaultInfo& fault)
+{
+    return timpani::node::send_fault_or_log(
+        fault, timpani::node::v1::FaultType_Name(fault.fault_type()),
+        [&node_client](const timpani::node::v1::FaultInfo& report) {
+            return node_client.send_fault(report);
+        },
+        [](const std::string& line) {
+            // One insertion for the whole line: the TT and the L2 fault
+            // threads both print here.
+            std::cerr << "[main] " + line + "\n" << std::flush;
+        });
+}
 }  // namespace
 
 /**
@@ -423,11 +445,12 @@ static pid_t find_task_by_comm(const std::string& comm, bool& is_thread)
     return is_thread ? find_tid_by_comm(comm) : id;
 }
 
-/// The late binding lookup: the same /proc search as a table apply.
-static bool task_exists(const std::string& comm)
+/// The late binding lookup: the same /proc search as a table apply, so the
+/// scan looks at the thread the apply would bind. -1 if there is none.
+static pid_t find_late_task(const std::string& comm)
 {
     bool is_thread = false;
-    return find_task_by_comm(comm, is_thread) >= 0;
+    return find_task_by_comm(comm, is_thread);
 }
 
 /**
@@ -729,7 +752,8 @@ int main(int argc, char** argv)
                           << " task=" << report.task_name
                           << " count=" << report.count
                           << ". Forwarding fault to Timpani-O." << std::endl;
-                node_client.send_fault(to_evt_fault_info(report));
+                return report_fault_to_orchestrator(node_client,
+                                                    to_evt_fault_info(report));
             },
             evt_config);
 
@@ -755,6 +779,13 @@ int main(int argc, char** argv)
         std::mutex late_bind_mutex;
         timpani::node::LateBinding<timpani::node::v1::HierarchicalScheduleTable>
             late_binding;
+        // Allowed-CPU check before an L2 task is bound (SRS-008 FR-N-033).
+        // Used by the full-table apply and the late binding scan, both
+        // under late_bind_mutex. It only reads the affinity.
+        timpani::node::L2CpuCheck l2_cpu_check(
+            timpani::node::read_allowed_cpus, [](const std::string& line) {
+                std::cerr << "[main] " << line << std::endl;
+            });
 
         // Connect callbacks
         node_client.set_shutdown_callback([](uint32_t grace_period_ms) {
@@ -887,6 +918,8 @@ int main(int argc, char** argv)
 
         // Fault callback: invoked only when a task's cumulative dmiss exceeds
         // its current_limit (threshold filtering is done inside FaultMonitor).
+        // It answers whether the fault was sent; FaultMonitor gives the
+        // DMISS claim of a fault that was not sent back to the gate.
         //
         // IMPORTANT: This callback must ONLY send the fault event to O.
         // It must NOT perform any workload eviction (BPF cleanup, affinity
@@ -924,7 +957,7 @@ int main(int argc, char** argv)
                       << " task_hash=0x" << event.task_id_hash << std::dec
                       << " dmiss_count=" << current_dmiss << std::endl;
 
-            node_client.send_fault(fault);
+            return report_fault_to_orchestrator(node_client, fault);
         });
 
         fault_monitor.start();
@@ -953,7 +986,7 @@ int main(int argc, char** argv)
              &workload_to_slots, &workload_to_hash, &workload_to_cbs_keys,
              &workload_hash_to_id, &task_hash_to_name, &workload_map_mutex,
              &table_apply_mutex, &fault_monitor, &replenisher, &replenish_port,
-             &cbs_key_to_cpu, &evt_runtime
+             &cbs_key_to_cpu, &evt_runtime, &l2_cpu_check
 #ifdef CONFIG_TRACE_BPF_EVENT
              ,
              &schedstat_monitor, &gpdata_pid_to_task, &gpdata_pid_map_mutex
@@ -1289,6 +1322,18 @@ int main(int argc, char** argv)
                             std::cerr << "[main] CBS task not found in /proc: "
                                       << task_id << std::endl;
                             unresolved_tasks.insert(task_id);
+                            // Its CPU, for the check of the late binding scan.
+                            l2_cpu_check.await_thread(task_id, partition_cpu);
+                            continue;
+                        }
+                        // FR-N-033: before any write for this task. A thread
+                        // that may not run on the assigned CPU is not bound
+                        // (no CBS state, no TaskMeta, no SCHED_EXT, no Event
+                        // source) and stays unresolved; its affinity and
+                        // cgroup are left as they are. Not an apply error.
+                        if (!l2_cpu_check.may_bind(task_id, pid,
+                                                   partition_cpu)) {
+                            unresolved_tasks.insert(task_id);
                             continue;
                         }
 
@@ -1557,10 +1602,13 @@ int main(int argc, char** argv)
         // could not find for the late binding scan. The new table replaces
         // the old one and its names.
         auto apply_table_from_o =
-            [&apply_full_table, &late_bind_mutex, &late_binding](
+            [&apply_full_table, &late_bind_mutex, &late_binding, &l2_cpu_check](
                 const timpani::node::v1::HierarchicalScheduleTable& table)
             -> FullTableApplyResult {
             std::lock_guard<std::mutex> late_lock(late_bind_mutex);
+            // An L2 name that left the table is forgotten; one that stays
+            // keeps its record, so the same cause is not recorded again.
+            l2_cpu_check.begin_table(cbs_task_names(table));
             FullTableApplyResult result = apply_full_table(table);
             late_binding.on_table(table, result.unresolved);
             if (!result.unresolved.empty()) {
@@ -1574,12 +1622,15 @@ int main(int argc, char** argv)
         // One scan of the main loop: apply the stored table again when a
         // task it could not find has appeared, by the same code path as at
         // apply time. Without such a task it does nothing, so a name that
-        // never appears causes no apply.
+        // never appears causes no apply. An L2 task whose thread may not
+        // run on its assigned CPU counts as not appeared (FR-N-033).
         auto run_late_binding_scan = [&apply_full_table, &late_bind_mutex,
-                                      &late_binding]() {
+                                      &late_binding, &l2_cpu_check]() {
             std::lock_guard<std::mutex> late_lock(late_bind_mutex);
             late_binding.scan(
-                task_exists,
+                [&l2_cpu_check](const std::string& name) {
+                    return l2_cpu_check.found_now(name, find_late_task);
+                },
                 [&apply_full_table](
                     const timpani::node::v1::HierarchicalScheduleTable& table,
                     const std::set<std::string>& found) {

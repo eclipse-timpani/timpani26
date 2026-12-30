@@ -12,6 +12,7 @@
 #include <string>
 #include <thread>
 
+#include "../fault_send_result.h"
 #include "node_control.grpc.pb.h"
 
 namespace timpani {
@@ -41,7 +42,11 @@ class NodeClient
 
     void send_ready();
     void send_status();
-    void send_fault(const timpani::node::v1::FaultInfo& fault);
+    /// Writes a fault report to the stream. Any result but SENT means the
+    /// report did not go out: the caller logs it (send_fault_or_log) and,
+    /// for a DMISS, gives the claim on the DmissReportGate back.
+    [[nodiscard]] FaultSendResult send_fault(
+        const timpani::node::v1::FaultInfo& fault);
     void send_table_applied(const std::string& table_id, bool success,
                             const std::string& error = "");
 

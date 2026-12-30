@@ -58,7 +58,8 @@ class FaultMonitorDmissTest : public ::testing::Test
 {
   protected:
     FaultMonitor monitor;
-    std::vector<Reported> reports;
+    std::vector<Reported> reports;  // every call of the callback
+    bool is_sent = true;            // what the callback answers
 
     void SetUp() override
     {
@@ -66,6 +67,7 @@ class FaultMonitorDmissTest : public ::testing::Test
             {{{kWorkload, kTask}, kLimit}, {{kWorkload, kOtherTask}, kLimit}});
         monitor.set_callback([this](const FaultEvent& event, uint32_t count) {
             reports.push_back({event, count});
+            return is_sent;
         });
     }
 };
@@ -171,6 +173,7 @@ TEST_F(FaultMonitorDmissTest, CallbackRunsWithoutTheMutex)
     monitor.set_callback([&](const FaultEvent&, uint32_t) {
         ++calls;
         monitor.clear_state();
+        return true;
     });
 
     monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
@@ -185,6 +188,109 @@ TEST_F(FaultMonitorDmissTest, WithoutACallbackNothingIsCalled)
     monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
 
     EXPECT_TRUE(reports.empty());
+}
+
+// ---- a report that was not sent (DmissReportGate::release) ----
+
+TEST_F(FaultMonitorDmissTest, UnsentReportIsReportedAgainAtTheNextMiss)
+{
+    is_sent = false;
+    monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
+    monitor.add_dmiss(kWorkload, kTask, 5);
+    is_sent = true;
+    monitor.add_dmiss(kWorkload, kTask, 2);
+    monitor.add_dmiss(kWorkload, kTask, 1);  // reported now: log only
+
+    ASSERT_EQ(reports.size(), 3u);
+    EXPECT_EQ(reports[0].count, kLimit + 1);
+    EXPECT_EQ(reports[1].count, kLimit + 6);
+    EXPECT_EQ(reports[2].count, kLimit + 8);  // no miss is lost in the count
+}
+
+TEST_F(FaultMonitorDmissTest, UnsentReportIsNotRepeatedWithoutANewMiss)
+{
+    is_sent = false;
+    monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
+    is_sent = true;
+    monitor.add_dmiss(kWorkload, kTask, 0);
+
+    EXPECT_EQ(reports.size(), 1u);
+}
+
+TEST_F(FaultMonitorDmissTest, AfterAnUnsentReportAnotherTaskCanReport)
+{
+    is_sent = false;
+    monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
+    is_sent = true;
+    monitor.add_dmiss(kWorkload, kOtherTask, kLimit + 1);
+
+    ASSERT_EQ(reports.size(), 2u);
+    EXPECT_EQ(reports[1].event.task_id_hash, kOtherTask);
+}
+
+TEST_F(FaultMonitorDmissTest, OnlyASentReportKeepsTheClaimOnTheSharedGate)
+{
+    DmissReportGate gate;
+    monitor.set_dmiss_gate(&gate);
+
+    is_sent = false;
+    monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
+    EXPECT_FALSE(gate.is_reported(kWorkload));  // the Event path may report
+
+    is_sent = true;
+    monitor.add_dmiss(kWorkload, kTask, 1);
+    EXPECT_TRUE(gate.is_reported(kWorkload));
+}
+
+TEST_F(FaultMonitorDmissTest, UnsentReportOfAnOldTableKeepsTheNewClaim)
+{
+    // A new table arrives while the report is being sent, and the Event path
+    // claims the workload before the send fails.
+    DmissReportGate gate;
+    monitor.set_dmiss_gate(&gate);
+    monitor.set_callback([&](const FaultEvent&, uint32_t) {
+        monitor.clear_state();
+        EXPECT_TRUE(gate.claim(kWorkload));
+        return false;
+    });
+
+    monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
+
+    EXPECT_TRUE(gate.is_reported(kWorkload));
+}
+
+TEST_F(FaultMonitorDmissTest, MissOfAReportedWorkloadIsLogged)
+{
+    monitor.add_dmiss(kWorkload, kTask, kLimit + 1);
+    ::testing::internal::CaptureStderr();
+
+    monitor.add_dmiss(kWorkload, kTask, 2);
+
+    EXPECT_EQ(::testing::internal::GetCapturedStderr(),
+              tt_dmiss_not_reported_line(kWorkload, kTask, kLimit + 3, kLimit) +
+                  "\n");
+    EXPECT_EQ(reports.size(), 1u);
+}
+
+TEST_F(FaultMonitorDmissTest, UnsentRingBufferReportIsRepeatedByAddDmiss)
+{
+    g_ring_event = FaultEvent{};
+    g_ring_event.workload_id_hash = kWorkload;
+    g_ring_event.task_id_hash = kTask;
+    g_ring_event.fault_type = FAULT_DMISS;
+    monitor.update_current_limits({{{kWorkload, kTask}, 1}});
+    monitor.add_dmiss(kWorkload, kTask, 1);
+    monitor.set_ringbuf_fd(1);
+    is_sent = false;
+    monitor.start();
+    monitor.stop();
+    is_sent = true;
+
+    monitor.add_dmiss(kWorkload, kTask, 1);
+
+    ASSERT_EQ(reports.size(), 2u);
+    EXPECT_EQ(reports[0].count, 2u);
+    EXPECT_EQ(reports[1].count, 3u);
 }
 
 TEST_F(FaultMonitorDmissTest, WithinLimitLineKeepsTheFormatThatScriptsRead)

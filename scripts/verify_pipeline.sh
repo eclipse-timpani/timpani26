@@ -42,6 +42,7 @@ if ss -tlnp 2>/dev/null | grep -q ':50052'; then
 else
     warn "timpani-o NOT detected on :50052 — please start it first"
     echo "  cd timpani-o/build && sudo ./timpani-o --node-config ../examples/node_configurations.yaml"
+    echo "  (the node id sent by mock_pullpiri.py, its host name unless a task has node_id, must be a key of that file)"
     exit 1
 fi
 
@@ -64,7 +65,11 @@ fi
 
 echo ""
 echo "=== [2] Sending AddSchedInfo (mock Pullpiri) ==="
-"$VENV_PYTHON" "$MOCK_SCRIPT" "$@" || { fail "mock_pullpiri.py failed"; exit 1; }
+"$VENV_PYTHON" "$MOCK_SCRIPT" "$@" || {
+    fail "mock_pullpiri.py failed"
+    echo "  (on 'reason=NODE_UNKNOWN' in the timpani-o log: the node id sent by mock_pullpiri.py is not a key of the node file)"
+    exit 1
+}
 ok "AddSchedInfo sent"
 
 # ── 3. 잠시 대기 (timpani-n이 콜백 처리할 시간) ────────────────────────────

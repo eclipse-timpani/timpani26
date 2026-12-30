@@ -12,6 +12,7 @@
 
 #include "bpf/maps.h"
 #include "dmiss_report_gate.h"
+#include "tt_dmiss_decision.h"
 
 namespace timpani {
 namespace node {
@@ -36,7 +37,12 @@ inline uint32_t fault_report_count(uint8_t bpf_fault_type) {
  */
 class FaultMonitor {
 public:
-    using FaultCallback = std::function<void(const FaultEvent&, uint32_t dmiss_count)>;
+    /// Sends the fault to timpani-o and answers whether it was sent.
+    /// After false the callback has written the failure to the node log;
+    /// FaultMonitor then gives the claim of a DMISS report back to the
+    /// gate, so the next miss of the workload over a limit is reported
+    /// again. Any other fault that was not sent is lost.
+    using FaultCallback = std::function<bool(const FaultEvent&, uint32_t dmiss_count)>;
 
     FaultMonitor();
     ~FaultMonitor();
@@ -51,10 +57,11 @@ public:
      *
      * The rule is the one for a FAULT_DMISS event of the ring buffer: the
      * cumulative count against current_limit, one report per workload through
-     * the DmissReportGate. n == 0 does nothing. The callback runs in the
-     * calling thread, outside the mutex, with the two hashes and FAULT_DMISS;
-     * the other event fields are 0. Call set_callback() before the first call.
-     * Works without start().
+     * the DmissReportGate. A report that was not sent gives its claim back,
+     * so the next call for the workload over a limit reports again. n == 0
+     * does nothing. The callback runs in the calling thread, outside the
+     * mutex, with the two hashes and FAULT_DMISS; the other event fields are
+     * 0. Call set_callback() before the first call. Works without start().
      */
     void add_dmiss(uint64_t workload_id_hash, uint64_t task_id_hash,
                    uint32_t n);
@@ -66,7 +73,9 @@ public:
      * Key: (workload_id_hash, task_id_hash), Value: max allowed dmiss count.
      * When a task's cumulative dmiss exceeds its current_limit, the fault
      * callback is invoked for the workload (workload-level policy): once
-     * per workload, decided by the DmissReportGate.
+     * per workload, decided by the DmissReportGate. A later miss over the
+     * limit of a reported workload is counted and written to the node log
+     * only (tt_dmiss_decision.h).
      */
     void update_current_limits(
         const std::map<std::pair<uint64_t, uint64_t>, uint32_t>& limits);
@@ -91,14 +100,19 @@ public:
     void set_dmiss_gate(DmissReportGate* gate);
 
   private:
+    /// Counted TT deadline misses of one task: the new count of the task,
+    /// what to do with them, and the gate that was asked.
+    struct DmissJudgement {
+        uint32_t count;
+        TtDmissDecision decision;
+        DmissReportGate* gate;
+    };
+
     void poll_loop();
     static int ring_buf_callback(void* ctx, void* data, size_t len);
-
-    /// Adds @n to the count of the task, writes the new count to @dmiss_count
-    /// and logs it. True when this call has to report the workload.
-    bool count_and_decide_dmiss(uint64_t workload_id_hash,
-                                uint64_t task_id_hash, uint32_t n,
-                                uint32_t* dmiss_count);
+    void handle_dmiss(const FaultEvent& event, uint32_t n);
+    DmissJudgement count_and_decide_dmiss(const FaultEvent& event, uint32_t n);
+    bool send(const FaultEvent& event, uint32_t dmiss_count) const;
 
     FaultCallback callback_;
     bool running_;

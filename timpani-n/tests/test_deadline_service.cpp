@@ -249,7 +249,11 @@ class DeadlineServiceTest : public ::testing::Test
         c.poll_period_ns = poll_period_ns;
         c.log = [this](const std::string& line) { logs.Add(line); };
         evt.reset(new EvtRuntime(
-            [this](const EvtRuntimeReport& r) { evt_reports.Add(r); }, c));
+            [this](const EvtRuntimeReport& r) {
+                evt_reports.Add(r);
+                return true;
+            },
+            c));
     }
 
     void MakeService(const DeadlineServiceConfig& config)
@@ -509,7 +513,8 @@ TEST_F(DeadlineServiceTest, RunsWhenTheEventObjectCannotBeCreated)
     EvtRuntimeConfig config;
     config.shm_name = "no_leading_slash";
     config.log = [this](const std::string& line) { logs.Add(line); };
-    evt.reset(new EvtRuntime([](const EvtRuntimeReport&) {}, config));
+    evt.reset(new EvtRuntime([](const EvtRuntimeReport&) { return true; },
+                             config));
     MakeService(Config());
 
     // Act

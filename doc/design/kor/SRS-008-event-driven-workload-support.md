@@ -5,8 +5,8 @@ SPDX-License-Identifier: MIT
 
 # SRS-008: Event-Driven Workload Support 소프트웨어 요구사항 명세 (SRS)
 
-**날짜:** 2026-11-11 (최초 작성 2026-11-09, Last Updated: 2026-12-14)
-**상태:** Draft (v4.4 — Phase는 DDR-008 D-26, Event 라이브러리는 D-25로 정함). P1(기본 동작, DDR-008 D-26)은 구현되었다: PR #87로 develop_1.0에 병합됨. 후속 작업은 열린 PR #104와 PR #105에 있다. 각 요구사항의 상태는 STATUS-008에 있다. 본 문서의 Phase는 범위이며 상태가 아니다.
+**날짜:** 2026-11-11 (최초 작성 2026-11-09, Last Updated: 2026-12-17)
+**상태:** Draft (v4.4 — Phase는 DDR-008 D-26, Event 라이브러리는 D-25로 정함). P1(기본 동작, DDR-008 D-26)은 PR #87, PR #104, PR #105로 develop_1.0에 병합되었다. 각 요구사항의 상태와 열린 P1 항목은 STATUS-008에 있다. 본 문서의 Phase는 범위이며 상태가 아니다.
 **작성:** Human + AI
 **상위 문서:** [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-000](SRS-000-timpani-system.md)
 **관련 문서:** [P1 계약 보강 합의](P1-008-event-job-contract-amendment.md), [DDR-001](DDR-001-workload-model.md), [DDR-003](DDR-003-interface-protocol.md), [DDR-004](DDR-004-resource-allocation.md), [DDR-005](DDR-005-sched-ext-bpf-scheduler.md), [DDR-006](DDR-006-communication-architecture.md), [DDR-007](DDR-007-tt-cbs-integrated-scheduling.md), [DDR-011](DDR-011-runtime-table-update.md), [DDR-012](DDR-012-fault-management.md)
@@ -29,7 +29,7 @@ SPDX-License-Identifier: MIT
 - 핵심(P1): (1) 어댑터·워커의 게시(post)·Event 대기(wait)·종료(done) 호출로 Event 게시, wait 내부의 Job 시작, Job 종료를 명시하고, 식별자 `(gen, seq)`, 생명주기 상태, 마감 결과(MISSED)를 서로 분리한다(FR-L-009~012). (2) 절대 마감은 도달 시각 + D로 수락 시 고정된다. TIMPANI-N의 DeadlineMonitor가 완료를 기다리지 않고, 큐 대기·실행·선점·스로틀 중에도 마감 경과를 감지하며 Job당 한 번 판정한다(FR-N-027, FR-N-028). (3) BPF는 CBS 예산 집행, CPU 고정, TT 보호, 실행 구간 관측만 담당하며 L2 마감과 MIT를 판정하지 않는다(FR-B-024). (4) 수용 판정은 한 식을 모든 L2 태스크에 적용하며, 식의 가정을 명시한다(FR-O-013). (5) CBS 예산 관리와 Event/Job 관리는 같은 L2 워커의 상호 보완적 책임이다. 명시적 Event 연결 없이도 CBS 예산 관리·CPU 고정·실행 구간 관측은 유지되지만 Event/Job 관리의 정보는 얻지 못한다(FR-G-003). (6) 감지·보고·전달 지연(TMG-014~016)은 후보값이며 측정으로 확정하고, 필수 통계는 트레이싱과 무관하게 유지한다(FR-N-030).
 - 2026-12-07 프로젝트 리더 승인: 자체 객체 `/timpani_evt`를 가진 라이브러리 `libtimpani_evt`의 공개 API(DDR-008 D-25), 그리고 P1의 최소 protobuf 변경(FaultType 값 `BUDGET_EXCEED`와 `MIT_VIOLATION`, FaultInfo `count`; DDR-008 D-29). 아직 열려 있는 항목: MIT 입력 필드, schedinfo FaultInfo의 `timestamp_ns`(Pullpiri로 가는 보고의 폴트 시각), 표식, `job_seq`와 `job_gen`(P2, 승인 필요), 그리고 후보값인 빌드 상수(큐 깊이, 페이로드 상한).
 - P2로 미룬 것: 다중 게시자와 큰 페이로드, SHM의 소스별 격리와 데몬 하트비트, 감시의 이벤트 구동 깨움, 감시 스레드와 Replenisher의 병합, EDF 순서, 태스크 단위 시간 클래스, 거부 사유 코드, NodeStatus 통계, watchdog·깨움 지연 폴트, HRTICK.
-- 상태: Draft v4.4 (Phase는 DDR-008 D-26, Event 라이브러리는 D-25로 정함). P1(기본 동작, DDR-008 D-26)은 구현되었다: PR #87로 develop_1.0에 병합됨. 후속 작업은 열린 PR #104와 PR #105에 있다. 각 요구사항의 상태는 STATUS-008에 있다. 수치는 후보값이다.
+- 상태: Draft v4.4 (Phase는 DDR-008 D-26, Event 라이브러리는 D-25로 정함). P1(기본 동작, DDR-008 D-26)은 PR #87, PR #104, PR #105로 develop_1.0에 병합되었다. 각 요구사항의 상태와 열린 P1 항목은 STATUS-008에 있다. 수치는 후보값이다.
 
 ---
 
@@ -261,7 +261,7 @@ flowchart LR
 | **SRS-008-FR-N-014** | TIMPANI-N은 MIT 위반을 Event source별로 계수하고, source당 $T_s$ 윈도우마다 최대 1건의 집계 보고(위반 횟수 포함)를 TIMPANI-O로 전송해야 한다(SHALL). 계수의 원천은 **도달 기준 카운터** `mit_viol`(FR-L-007)이다. 활성화 간격 근사는 쓰지 않으며, BPF는 `MIT_VIOLATION`을 발생시키지 않는다(FR-B-024). 집계의 기준값은 활성화 때 잡는다(FR-N-029(a)). 보고 윈도우 안의 `mit_viol` 증가분이 그 윈도우의 집계 횟수다. 재등록 경계에서 최대 한 건의 차이가 있을 수 있다(FR-L-009 한계). | PRT-004, PRT-005 | T | P1 |
 | **SRS-008-FR-N-031** | TIMPANI-N은 L2 폴트를 두 경로로 보고해야 한다(SHALL). **(a) count 경로(필수, 무손실)**: 각 FaultMonitor 주기(후보 100 ms, 기존 주기)마다 모든 Event source의 `missed`와 `mit_viol` 카운터를 읽고, 기준값 이후의 증가분을 현재 등록의 계수로 쓴다. 이 계수는 현재 한계 규칙(`max_dmiss`/`current_limit`)과 보고의 누적 값에 들어간다. 카운터는 누적이므로 주기 사이의 증가가 유실되지 않는다. **(b) detail 경로(최선 노력, 드롭 계수)**: 감시 스레드의 미스 기록과 워커의 MISSED 로그 항목이 `(gen, seq)`, 시각, 표식을 제공한다. 중복은 `(task, gen, seq)`로 제거하며, 가능할 때 보고에 붙인다. 드롭은 계수한다. **(c) 표식**: NOT_STARTED(감지 시점에 QUEUED), THROTTLED(감지 시점 CbsState; 워커나 닫기 과정이 설정한 실패에는 없다), MIT_RELATED(`last_viol_ns ≥ t_arr − T_s`), LATE_COMPLETION(워커 종료 전이가 설정), DETECTED_LATE(닫기 과정이 설정). 표식 값은 LLD-008이 정한다. **(d) 현재 등록만 보고**: FaultInfo는 태스크의 현재 등록에 대해서만 보낸다. 이전 세대의 실패(오래된 레코드를 닫을 때 발견된 것)는 기록과 통계에만 남긴다(SHALL). **(e) 제안 필드**: 카운트 필드는 승인되었다(DDR-008 D-29). 표식, `job_seq`, `job_gen`을 FaultInfo에 싣는 필드 추가는 프로젝트 리더 승인이 필요하다(P2). 그때까지 보고는 카운트만 전달한다. `count`는 보고가 덮는 발생 횟수이며, 기존 누적 검증 필드(`dmiss_count`, `cumulative_dmiss`)와 재사용하지 않는다(A19). | PRT-002, PRT-007, IF-004 | T | P1* |
 | **SRS-008-FR-N-032** | TIMPANI-N의 백업 보충(Replenisher), 마감 감시(DeadlineMonitor), 늦은 스레드의 재식별·바인딩(FR-N-003)은 Timer Master에 TT 슬롯이 있는지와 무관하게 동작해야 한다(SHALL). TT_START/TT_END 이벤트나 hyperperiod 경계를 이들의 실행 조건으로 삼지 않는다. 테이블 갱신의 적용 시점은 이 요구의 범위가 아니다(REQ-008 RTU-003, OI-25). | CBS-007, PRT-003, PRT-009 | T | P1 |
-| **SRS-008-FR-N-015** | TIMPANI-N은 폴트 보고 시 `task_id`, `node_id`, `timestamp_ns`를 채워야 한다(SHALL, 현행 미설정 보완). `timestamp_ns`는 node_control FaultInfo의 기존 필드(5번, 현재 미설정)를 쓴다. P1에서는 schedinfo FaultInfo에 타임스탬프 필드를 추가하지 않는다(필드 6은 비워 둔다, DDR-008 D-29)(A19). | IF-004 | T | P1 |
+| **SRS-008-FR-N-015** | TIMPANI-N은 폴트 보고 시 `task_id`, `node_id`, `timestamp_ns`를 채워야 한다(SHALL, 미설정이던 필드 보완). `timestamp_ns`는 node_control FaultInfo의 기존 필드(5번)를 쓴다. P1에서는 schedinfo FaultInfo에 타임스탬프 필드를 추가하지 않는다(필드 6은 비워 둔다, DDR-008 D-29)(A19). | IF-004 | T | P1 |
 
 ### 3.6 관측성 (N)
 
@@ -376,7 +376,7 @@ flowchart LR
 | **SRS-008-IF-ON-001** | L2 엔트리는 `LayerConfig.model = EVENT_DRIVEN`인 레이어에 실려야 하며(SHALL), TT 레이어(`TIME_TRIGGERED`)에는 `cbs_entries`가 비어 있어야 한다(SHALL). TIMPANI-N은 레이어 모델 값을 읽어 처리 경로를 분기해야 한다(SHALL). | IF-003 | T | P2 |
 | **SRS-008-IF-ON-002** | P1에서 L2 소스의 MIT는 `CbsConfig.period_us`이다(DDR-008 D-29). MIT 정보 요소는 $T_s$(`period_us`)와 **별도 필드**로, protobuf 변경을 프로젝트 리더가 승인할 때 `CbsConfig`에 추가해야 한다(SHALL, P2). 그 필드가 생긴 뒤에는 값 0을 MIT = $T_s$로 해석한다(SHOULD). | IF-003 | T | P2 |
 | **SRS-008-IF-ON-003** | P1에서 각 엔트리의 CPU는 파티션 cpuset의 첫 CPU이다(DDR-008 D-29). 배정 CPU 정보 요소는 protobuf 변경을 프로젝트 리더가 승인할 때 `CbsConfig`에 명시해야 한다(SHALL, P2, 현행 파티션 cpuset 첫 원소 암묵 사용 제거). CPU 0을 "미지정"과 구분할 수 있도록 필드 존재 여부를 표현해야 한다(SHALL). TIMPANI-N은 필드가 없거나 Isolated CPU가 아닌 엔트리를 적용 오류로 처리한다(SHALL). | CBS-005 | T | P1* |
-| **SRS-008-IF-ON-004** | `node_control.FaultType`에 `MIT_VIOLATION`을 추가해야 하며(SHALL), `WAKEUP_LATENCY_EXCEED`를 예약해야 한다(SHOULD). 기존 `WATCHDOG` 값은 유지하며 P2까지 사용하지 않는다. `FaultInfo`에 집계 카운트 정보 요소를 추가해야 한다(SHALL, 승인됨, DDR-008 D-29). 표식(`flags`), `job_seq`, `job_gen`은 P2다(DDR-008 D-26, D-29). 승인되기 전까지 보고는 카운트만 전달한다(FR-N-031(e)). 폴트 보고의 시각은 node_control `FaultInfo`의 기존 `timestamp_ns`이며, 열린 PR #104가 이를 채운다. | PRT-005, PRT-007 | T | P1* |
+| **SRS-008-IF-ON-004** | `node_control.FaultType`에 `MIT_VIOLATION`을 추가해야 하며(SHALL), `WAKEUP_LATENCY_EXCEED`를 예약해야 한다(SHOULD). 기존 `WATCHDOG` 값은 유지하며 P2까지 사용하지 않는다. `FaultInfo`에 집계 카운트 정보 요소를 추가해야 한다(SHALL, 승인됨, DDR-008 D-29). 표식(`flags`), `job_seq`, `job_gen`은 P2다(DDR-008 D-26, D-29). 승인되기 전까지 보고는 카운트만 전달한다(FR-N-031(e)). 폴트 보고의 시각은 node_control `FaultInfo`의 기존 `timestamp_ns`다(FR-N-015). | PRT-005, PRT-007 | T | P1* |
 | **SRS-008-IF-ON-005** | `NodeStatus`에 L2 태스크별 통계 요약(FR-N-020/021) 정보 요소를 추가해야 한다(SHOULD). | OBS-003 | T | P2 |
 | **SRS-008-IF-ON-006** | `HierarchicalScheduleTable.table_id`는 발행마다 단조 증가하는 식별자여야 한다(SHOULD, 현행 고정 `"table_v1"` 개선; `TableApplied` 상관을 위함). | RTU-002 | T | P2 |
 
