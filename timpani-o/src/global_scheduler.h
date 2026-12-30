@@ -113,6 +113,9 @@ enum class InfeasibleReason {
     TtSlotCapacityExceeded,  // Total unrolled TT slots exceed node capacity
                              // (DDR-011)
     ParamInvalid,            // Request values break FR-O-003 (any class)
+    NodeUnknown,             // Node is not a key of the loaded node
+                             // configuration (FR-O-004)
+    NoNodeCpu,               // Node is configured with an empty CPU list
 };
 
 /**
@@ -135,7 +138,12 @@ inline const char* infeasible_reason_code(InfeasibleReason reason)
         // Not in the LLD table: the node table has no room left for the
         // TT slots, the same kind of outcome as TtSlotConflict.
         case InfeasibleReason::TtSlotCapacityExceeded:
+        // Not in the LLD table either: the node is known, but its
+        // configuration gives it no CPU to place anything on.
+        case InfeasibleReason::NoNodeCpu:
             return "NO_CPU";
+        case InfeasibleReason::NodeUnknown:
+            return "NODE_UNKNOWN";
         case InfeasibleReason::NonHarmonicPeriod:
             return "NON_HARMONIC";
     }
@@ -238,6 +246,16 @@ public:
 
 private:
     // ── Step 2: CPU assignment ──
+  /**
+   * @brief CPUs the node configuration gives to a node (FR-O-004).
+   *
+   * Without a loaded configuration the default CPUs [2, 3] are used. With
+   * one, a node that is not a key of it, or whose CPU list is empty, is an
+   * error: nothing is placed on CPUs that nobody configured.
+   */
+  bool resolve_node_cpus(const std::string& node_id, std::vector<int>& cpus,
+                         InfeasibleError& error) const;
+
   bool assign_cpus(const std::string& node_id,
                    std::vector<ClassifiedTask>& tt_tasks,
                    std::vector<ClassifiedTask>& cbs_tasks,
