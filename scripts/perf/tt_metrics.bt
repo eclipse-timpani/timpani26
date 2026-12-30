@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+// SPDX-License-Identifier: MIT
+// In-kernel aggregation for the observe runs, no per-event output.
+//   *_wake_us: sched_waking -> first switch-in of the job (us)
+//   *_run_us:  on-CPU time of the job until it sleeps (us)
+//   tt_win_us: first switch-in -> last switch-out of the job (us)
+// TT threads are tt_p0..tt_p3, the L2 worker is cbs_task.
+// Map key = value in us below 1,000 us, else 1,000 + us / 100 (100 us bins).
+
+tracepoint:sched:sched_waking
+/args->comm == "tt_p0" || args->comm == "tt_p1" || args->comm == "tt_p2" ||
+ args->comm == "tt_p3" || args->comm == "cbs_task"/
+{
+    // Overwrite until the job has started: while the probes attach, a waking
+    // can be seen without its switch-in.
+    if (!@first[args->pid]) {
+        @woke[args->pid] = nsecs;
+        @is_tt[args->pid] = args->comm != "cbs_task";
+    }
+}
+
+tracepoint:sched:sched_switch
+/@on[args->prev_pid]/
+{
+    $pid = args->prev_pid;
+    @acc[$pid] += nsecs - @on[$pid];
+    delete(@on[$pid]);
+    // low byte 0: still runnable (preempted); otherwise the job went to sleep
+    if ((args->prev_state & 0xff) != 0) {
+        if (@is_tt[$pid]) {
+            $r = @acc[$pid] / 1000;
+            @tt_run_us[$r < 1000 ? $r : 1000 + $r / 100] = count();
+            $w = (nsecs - @first[$pid]) / 1000;
+            @tt_win_us[$w < 1000 ? $w : 1000 + $w / 100] = count();
+        } else {
+            $r = @acc[$pid] / 1000;
+            @l2_run_us[$r < 1000 ? $r : 1000 + $r / 100] = count();
+        }
+        delete(@acc[$pid]);
+        delete(@first[$pid]);
+        delete(@woke[$pid]);
+    }
+}
+
+tracepoint:sched:sched_switch
+/@woke[args->next_pid]/
+{
+    $pid = args->next_pid;
+    if (!@first[$pid]) {
+        $lat = (nsecs - @woke[$pid]) / 1000;
+        if (@is_tt[$pid]) {
+            @tt_wake_us[$lat < 1000 ? $lat : 1000 + $lat / 100] = count();
+        } else {
+            @l2_wake_us[$lat < 1000 ? $lat : 1000 + $lat / 100] = count();
+        }
+        @first[$pid] = nsecs;
+    }
+    @on[$pid] = nsecs;
+}
+
+END
+{
+    clear(@woke);
+    clear(@first);
+    clear(@on);
+    clear(@acc);
+    clear(@is_tt);
+}

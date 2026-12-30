@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+# Four 50 Hz TT tasks with 2 ms slots on one CPU (U = 0.40).
+workloads:
+  - workload_id: perf_tt
+    temporal_class: TEMPORAL_PERIODIC
+    tasks:
+      - {name: tt_p0, priority: 20, policy: FIFO, cpu_affinity: 0x1, period: 20000, runtime: 2000, deadline: 20000, release_time: 0, max_dmiss: 2, node_id: perf}
+      - {name: tt_p1, priority: 20, policy: FIFO, cpu_affinity: 0x1, period: 20000, runtime: 2000, deadline: 20000, release_time: 0, max_dmiss: 2, node_id: perf}
+      - {name: tt_p2, priority: 20, policy: FIFO, cpu_affinity: 0x1, period: 20000, runtime: 2000, deadline: 20000, release_time: 0, max_dmiss: 2, node_id: perf}
+      - {name: tt_p3, priority: 20, policy: FIFO, cpu_affinity: 0x1, period: 20000, runtime: 2000, deadline: 20000, release_time: 0, max_dmiss: 2, node_id: perf}
