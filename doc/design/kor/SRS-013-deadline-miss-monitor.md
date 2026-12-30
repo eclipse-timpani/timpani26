@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # SRS-013: Deadline Miss Monitor 소프트웨어 요구사항 명세 (SRS)
 
-**날짜:** 2026-12-28
-**버전:** 0.2
-**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). 문장에 [Current] 표시가 없으면 이 문서의 어떤 내용도 구현되어 있지 않다.
+**날짜:** 2026-12-30
+**버전:** 0.3
+**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). P1 부분은 구현되어 있다. 어느 PR이 구현했고 무엇이 빠졌는지는 LLD-013 머리말에 있다. [Current] 표시가 있는 문장은 구현하기 전의 코드를 서술한다.
 **작성:** Human + AI
 **관련 이슈:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **상위 문서:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-000](SRS-000-timpani-system.md)
@@ -26,7 +26,7 @@ SPDX-License-Identifier: MIT
 
 ### 1.2 범위와 컴포넌트
 
-범위는 REQ-013 §1의 범위이며, REQ-013 §1.2의 항목은 범위 밖이다. 아래 표는 컴포넌트와 각 컴포넌트의 ID 그룹을 나타낸다. TIMPANI-O, Pullpiri, protobuf 메시지, `libtimpani_evt`, 009 객체에는 이들을 변경하는 요구사항을 두지 않는다. 각 그룹의 번호는 001부터 매긴다. ID는 항상 전체를 적으며 번호를 다시 매기지 않는다. 다른 문서 세트의 ID는 문서와 함께 적는다. 예: "SRS-008 FR-N-027".
+범위는 REQ-013 §1의 범위이며, REQ-013 §1.2의 항목은 범위 밖이다. 아래 표는 컴포넌트와 각 컴포넌트의 ID 그룹을 나타낸다. Pullpiri, protobuf 메시지, `libtimpani_evt`, 009 객체에는 이들을 변경하는 요구사항을 두지 않는다. 각 그룹의 번호는 001부터 매긴다. ID는 항상 전체를 적으며 번호를 다시 매기지 않는다. 다른 문서 세트의 ID는 문서와 함께 적는다. 예: "SRS-008 FR-N-027".
 
 | 컴포넌트 | ID 그룹 | 이 기능에서의 책임 |
 |:--|:--|:--|
@@ -34,6 +34,7 @@ SPDX-License-Identifier: MIT
 | TIMPANI-N | `SRS-013-FR-N-NNN` | 모니터 코어, 마감 소스, TT 릴리스 로그, 소유자 표, TT 마감 실패 보고 스레드, 시작과 정지, 노드 로그 |
 | `libttsched` | `SRS-013-FR-L-NNN` | 바인드, 종료 쓰기, TT 완료 객체의 매핑; 공개 함수는 변경하지 않는다 |
 | BPF 스케줄러 | `SRS-013-FR-B-NNN` | D-DM-07 옵션 B (approved)에 따른 `fentry/futex_wake` 프로그램 제거 |
+| TIMPANI-O | `SRS-013-FR-O-NNN` | 슬롯마다 보내는 TT 마감의 값 |
 | 인터페이스 | `SRS-013-IF-NNN` | TT 완료 객체 (approved); TIMPANI-N 내부에 추가하는 메서드 (approved); 변경하지 않는 것 |
 | 비기능 | `SRS-013-NFR-NNN` | 실시간 규율과 용량 |
 
@@ -49,7 +50,7 @@ SPDX-License-Identifier: MIT
 
 ### 1.4 표시
 
-표시는 REQ-013 §0.2의 것이다. **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 지금 이렇게 동작한다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정하지 않았고 승인받지 않은 수치. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08). TIMPANI 코드에 관한 문장에 [Current] 표시가 없으면 그 문장은 코드가 아니라 제안하는 설계를 기술한다. (approved) 표시는 항목을 도입하는 요구사항에 붙이며, 그 요구사항의 Phase 칸에도 반복한다. 요구사항의 일부만 승인이 필요했으면 표시는 본문의 그 부분에 붙이고 Phase 칸에는 반복하지 않는다(SRS-013-FR-N-003, SRS-013-FR-N-016, SRS-013-IF-004). 그런 항목을 쓰기만 하는 요구사항(예: TT 완료 객체를 읽는 요구사항)도 같은 승인에 의존한다.
+표시는 REQ-013 §0.2의 것이다. **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 이렇게 동작한다. 이 문서 세트를 구현하기 전의 코드다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정하지 않았고 승인받지 않은 수치. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08). TIMPANI 코드에 관한 문장에 [Current] 표시가 없으면 그 문장은 설계를 기술한다. (approved) 표시는 항목을 도입하는 요구사항에 붙이며, 그 요구사항의 Phase 칸에도 반복한다. 요구사항의 일부만 승인이 필요했으면 표시는 본문의 그 부분에 붙이고 Phase 칸에는 반복하지 않는다(SRS-013-FR-N-003, SRS-013-FR-N-016, SRS-013-IF-004). 그런 항목을 쓰기만 하는 요구사항(예: TT 완료 객체를 읽는 요구사항)도 같은 승인에 의존한다.
 
 ### 1.5 Phase 구분
 
@@ -89,7 +90,7 @@ flowchart LR
   FM -- "DMISS 보고, 기존 규칙" --> O
 ```
 
-이 그림은 제안하는 설계를 나타내며, 코드의 모습이 아니다. 다음 부분은 코드에 있다 [Current]: `/timpani_ttsched`에 게시하는 Timer Master, Event 객체를 스캔하는 모니터 스레드(`DeadlineMonitor`), `EvtFaultPoller`, `FaultMonitor`, 공통 DMISS 보고 게이트. 다음 부분은 새로 생긴다: TT 릴리스 로그, 소유자 표, TT 완료 객체, TT 마감 소스, TT 마감 실패 보고 스레드, 그리고 이 보고 스레드에서 `FaultMonitor`로 가는 경로. TT 마감 소스도 소유자 표를 읽는다. 그림은 이 표를 보고 스레드 쪽에만 그렸다. D-DM-07 옵션 B (approved)에서는 그림에 TT 마감을 위한 BPF 부분이 없다. `FaultMonitor`는 BUDGET_EXCEED를 위해 여전히 BPF 링 버퍼를 읽지만, 그림에는 이를 그리지 않았다.
+이 그림은 설계를 나타낸다. 다음 부분은 구현하기 전의 코드에 있었다 [Current]: `/timpani_ttsched`에 게시하는 Timer Master, Event 객체를 스캔하는 모니터 스레드(`DeadlineMonitor`), `EvtFaultPoller`, `FaultMonitor`, 공통 DMISS 보고 게이트. 다음 부분은 새로 생긴다: TT 릴리스 로그, 소유자 표, TT 완료 객체, TT 마감 소스, TT 마감 실패 보고 스레드, 그리고 이 보고 스레드에서 `FaultMonitor`로 가는 경로. TT 마감 소스도 소유자 표를 읽는다. 그림은 이 표를 보고 스레드 쪽에만 그렸다. D-DM-07 옵션 B (approved)에서는 그림에 TT 마감을 위한 BPF 부분이 없다. `FaultMonitor`는 BUDGET_EXCEED를 위해 여전히 BPF 링 버퍼를 읽지만, 그림에는 이를 그리지 않았다.
 
 ## 3. 기능 요구사항
 
@@ -113,7 +114,7 @@ flowchart LR
 
 ### 3.2 TIMPANI-N (N)
 
-[Current] `DeadlineMonitor`는 Event 객체만 받으며 Event 런타임만이 이를 만든다(`timpani-n/src/deadline_monitor.h`, `timpani-n/src/evt_runtime.cpp`). 또한 TIMPANI-N은 011 Phase 0 모드에서 Event 런타임을 시작하지 않는다(`timpani-n/src/main.cpp`). 아래 요구사항은 제안하는 설계를 기술한다.
+[Current] `DeadlineMonitor`는 Event 객체만 받으며 Event 런타임만이 이를 만든다(`timpani-n/src/deadline_monitor.h`, `timpani-n/src/evt_runtime.cpp`). 또한 TIMPANI-N은 011 Phase 0 모드에서 Event 런타임을 시작하지 않는다(`timpani-n/src/main.cpp`). 아래 요구사항은 설계를 기술한다.
 
 | ID | 요구사항 | 상위 | Phase | 검증 | AC |
 |:--|:--|:--|:--|:--|:--|
@@ -123,7 +124,7 @@ flowchart LR
 | **SRS-013-FR-N-004** | EVT 마감 소스는 008의 규칙과 기록을 변경 없이 `/timpani_evt`에 적용해야 한다(SHALL)(SRS-008 FR-N-027, SRS-008 FR-N-028, SRS-008 FR-N-029). `EvtFaultPoller`는 구현된 그대로 Event 마감 실패의 보고 경로로 남아야 한다(SHALL). | REQ-013-EVT-001, REQ-013-EVT-002 | P1 | 호스트 테스트, 타깃 실행 | AC-013-11 |
 | **SRS-013-FR-N-005** | (approved, OI-DM-03) Timer Master는 레거시 모드와 Phase 0 모드 모두에서 모든 TT 릴리스를 TT 릴리스 로그에 기록해야 한다(SHALL). 항목은 `/timpani_ttsched`의 릴리스 기록이 받는 카운터와 마감, 그리고 그 릴리스의 TT 게시 세대를 담아야 한다(SHALL). | REQ-013-TT-001, REQ-013-NFR-003 | P1 (approved) | 호스트 테스트, 타깃 실행 | AC-013-01 |
 | **SRS-013-FR-N-006** | (approved, OI-DM-03) TT 릴리스 로그는 공유 객체도 ABI도 아닌 TIMPANI-N의 전용 메모리여야 하며(SHALL), 태스크마다 최근 릴리스 16개 (candidate)를 보관해야 한다(SHALL). 로그의 깊이는 2의 거듭제곱이어야 한다(SHALL). 판정 전에 로그 항목이나 완료 기록이 덮어쓰인 릴리스는 `unjudged`로 세어야 하며(SHALL), 스캔은 루프를 돌며 재시도하지 않아야 한다(SHALL). 완료 기록이 더 새로운 Job의 것인지(덮어쓰임) 더 오래된 Job의 것인지(종료 없음)는 카운터만으로가 아니라 Job 순서로 정해야 한다(SHALL). Job 순서는 TT 게시 세대가 먼저이고 그다음이 카운터다. 레거시 모드가 새 TT 게시 때 모든 카운터에 1을 더하기 때문이다 [Current]. 진행 중인 기록에는 아직 유효한 TT 게시 세대가 없으므로, 이 기록은 카운터만 비교해야 한다(SHALL)(부호 있는 차이): 카운터가 더 새로운 진행 중 기록은 덮어쓰인 것이고(`unjudged`), 카운터가 더 오래된 진행 중 기록은 종료 없음이다. 읽기 규칙은 LLD-013에 있다. | REQ-013-DET-005, REQ-013-NFR-005 | P1 (approved) | 호스트 테스트 | AC-013-09 |
-| **SRS-013-FR-N-007** | TT Job의 식별자는 (릴리스의 TT 게시 세대, 태스크 인덱스, 릴리스 카운터)여야 하며(SHALL), 그 `t_dl`은 Timer Master가 그 릴리스에 대해 `CLOCK_TAI`로 게시하는 `deadline_ns`여야 한다(SHALL). 그 기준점은 주기 시작이다 (approved, OI-DM-14). [Current] Timer Master는 슬롯 시작 + D를 게시하며, 값을 바꾸는 일은 TIMPANI-O의 별도 단계이고 그 요구사항은 그때 적는다. TT 마감 소스는 `t_dl`을 TT 릴리스 로그에서 가져와야 하며, TT 완료 객체에서는 결코 가져오지 않아야 한다(SHALL). | REQ-013-MOD-001, REQ-013-MOD-002, REQ-013-TT-001 | P1 | 호스트 테스트 | AC-013-01 |
+| **SRS-013-FR-N-007** | TT Job의 식별자는 (릴리스의 TT 게시 세대, 태스크 인덱스, 릴리스 카운터)여야 하며(SHALL), 그 `t_dl`은 Timer Master가 그 릴리스에 대해 `CLOCK_TAI`로 게시하는 `deadline_ns`여야 한다(SHALL). 그 기준점은 주기 시작이다 (approved, OI-DM-14). TIMPANI-O가 이에 맞는 `deadline_us`를 보낸다(SRS-013-FR-O-001). [Current] Timer Master는 슬롯 시작 + D를 게시한다. TT 마감 소스는 `t_dl`을 TT 릴리스 로그에서 가져와야 하며, TT 완료 객체에서는 결코 가져오지 않아야 한다(SHALL). | REQ-013-MOD-001, REQ-013-MOD-002, REQ-013-TT-001 | P1 | 호스트 테스트 | AC-013-01 |
 | **SRS-013-FR-N-008** | Timer Master는 TT 게시마다 소유자 표를 넘겨야 한다(SHALL): 슬롯마다 소유자(워크로드 해시, 태스크 해시) 또는 "미사용", 그리고 슬롯의 소유자가 바뀔 때 1씩 올라가는 소유자 epoch. 이 표는 릴리스 경로에 있지 않은 테이블 적용 단계(레거시 모드: Timer Master의 테이블 적용; Phase 0 모드: 인계의 조정자 단계)에서 써야 하며, 상주 실시간 스레드에서는 결코 쓰지 않아야 한다(SHALL). | REQ-013-RPT-001, REQ-013-RTU-001, REQ-013-RTU-002 | P1 | 호스트 테스트, 타깃 실행 | AC-013-07 |
 | **SRS-013-FR-N-009** | TT 태스크는 그 클라이언트가 슬롯의 현재 소유자에 대해 유효한 바인드 워드를 썼을 때 바인드된 것이어야 한다(SHALL). 판정은 바인드 시점보다 새롭고 스캔이 아직 `unbound`로 세지 않은 첫 릴리스부터 시작해야 한다(SHALL). 바인드 뒤에 판정되지 않는 Job은 많아야 첫 Job 하나다. 바인드되지 않은 태스크의 릴리스는 `unbound`로 세어야 하고(SHALL) 판정하지 않아야 하며(SHALL), TIMPANI-N은 바인드되지 않은 태스크를 한 번 로그에 남겨야 한다(SHALL). | REQ-013-TT-006 | P1 | 호스트 테스트, 타깃 실행 | AC-013-08 |
 | **SRS-013-FR-N-010** | 바인드된 태스크는 슬롯이 그 소유자를 유지하는 동안(같은 워크로드와 태스크) 바인드된 상태로 남아야 하며(SHALL), 새 TT 게시를 넘어서도 그렇다. 그 태스크의 열린 Job은 게시를 넘어 열린 채로 남아야 하고(SHALL), 평소대로 정확히 한 번 판정해야 한다(SHALL). | REQ-013-RTU-001, REQ-013-TT-002 | P1 | 호스트 테스트, 타깃 실행 | AC-013-07 |
@@ -155,6 +156,12 @@ flowchart LR
 | **SRS-013-FR-B-001** | (approved, OI-DM-05) D-DM-07 옵션 B에서는 완료 기록을 도입하는 바로 그 단계에서 BPF 프로그램 `fentry/futex_wake`(`timpani-n/src/bpf/timpani.bpf.c`)를 제거해야 한다(SHALL). 이 프로그램은 `FAULT_DMISS`를 내보내는 유일한 BPF 코드이다 [Current]. 제거한 뒤에는 모니터가 TT Job의 유일한 판정 주체여야 하며(SHALL), BPF는 TT 마감 판정을 하지 않아야 한다(SHALL). | REQ-013-TT-006, REQ-013-TT-007 | P1 (approved) | 검사, 타깃 실행 | AC-013-16 |
 | **SRS-013-FR-B-002** | `FaultEvent`의 레이아웃과 기존 `fault_type` 값(`timpani-n/src/bpf/maps.h`)은 바뀌지 않아야 하며(SHALL), TT 마감 실패의 값(`FAULT_DMISS`, 0 [Current])은 다른 폴트 유형에 다시 쓰지 않아야 한다(SHALL). BPF는 BUDGET_EXCEED를 폴트 링 버퍼로 계속 내보내야 하며(SHALL), `FaultMonitor`는 이를 계속 읽어야 한다(SHALL). | REQ-013-TT-007 | P1 | 검사, 타깃 실행 | 없음 |
 
+### 3.5 TIMPANI-O (O)
+
+| ID | 요구사항 | 상위 | Phase | 검증 | AC |
+|:--|:--|:--|:--|:--|:--|
+| **SRS-013-FR-O-001** | (approved, OI-DM-14) TIMPANI-O는 각 TT 슬롯의 `deadline_us`에 슬롯 시작부터 주기 시작 + D까지의 시간을 보내야 한다(SHALL). 여기서 주기는 그 슬롯이 속한 주기다. CBS 항목의 `deadline_us`는 그 태스크의 D를 유지해야 한다(SHALL). | REQ-013-MOD-001 | P1 (approved) | 호스트 테스트 | 없음 |
+
 ## 4. 인터페이스 요구사항
 
 | ID | 요구사항 | 상위 | Phase | 검증 | AC |
@@ -183,7 +190,7 @@ flowchart LR
 
 | REQ-013 ID | Phase | SRS-013 ID | AC |
 |:--|:--|:--|:--|
-| REQ-013-MOD-001 | P1 | SRS-013-FR-G-001, SRS-013-FR-N-007 | 없음 |
+| REQ-013-MOD-001 | P1 | SRS-013-FR-G-001, SRS-013-FR-N-007, SRS-013-FR-O-001 | 없음 |
 | REQ-013-MOD-002 | P1 | SRS-013-FR-G-001, SRS-013-FR-N-007 | 없음 |
 | REQ-013-MOD-003 | P1 | SRS-013-FR-G-002, SRS-013-FR-G-003, SRS-013-FR-N-011 | AC-013-02, AC-013-04 |
 | REQ-013-MOD-004 | P1 | SRS-013-FR-G-004, SRS-013-FR-N-012, SRS-013-FR-L-002, SRS-013-IF-002 | AC-013-03, AC-013-04, AC-013-15 |
@@ -243,7 +250,7 @@ flowchart LR
 
 ## 8. 미결 항목
 
-항목 OI-DM-01~OI-DM-14와 그 결정은 REQ-013 §11에 있다. 이 문서는 항목을 정의하지 않는다. 승인이나 계수 규칙에 근거하는 요구사항, 또는 한계를 적는 요구사항은 본문에 자신의 항목을 적으며(OI-DM-02, OI-DM-03, OI-DM-04, OI-DM-05, OI-DM-10, OI-DM-12), 모든 (candidate) 수치의 최종값은 OI-DM-06에서 정한다. OI-DM-12는 SRS-013-IF-003의 데몬 재시작 한계와 SRS-013-FR-N-009의 바인드되지 않은 태스크를 다룬다. 그 밖에 네 항목은 요구사항의 본문을 바꾸지 않으면서 요구사항과 관련된다: OI-DM-09(SRS-013-FR-N-016이 증가분을 더하는 보고 계수), OI-DM-11(SRS-013-IF-001의 신뢰 경계, §4), OI-DM-13(레거시 모드의 SRS-013-FR-N-010; 한계는 REQ-013 AC-013-07에 있다), OI-DM-14(SRS-013-FR-N-007의 `t_dl` 값). OI-DM-01은 이 문서의 ID와 파일 이름을 다룬다. OI-DM-07과 OI-DM-08은 REQ-013의 P2 요구사항만 다룬다.
+항목 OI-DM-01~OI-DM-14와 그 결정은 REQ-013 §11에 있다. 이 문서는 항목을 정의하지 않는다. 승인이나 계수 규칙에 근거하는 요구사항, 또는 한계를 적는 요구사항은 본문에 자신의 항목을 적으며(OI-DM-02, OI-DM-03, OI-DM-04, OI-DM-05, OI-DM-10, OI-DM-12, OI-DM-14), 모든 (candidate) 수치의 최종값은 OI-DM-06에서 정한다. OI-DM-12는 SRS-013-IF-003의 데몬 재시작 한계와 SRS-013-FR-N-009의 바인드되지 않은 태스크를 다룬다. OI-DM-14는 SRS-013-FR-N-007과 SRS-013-FR-O-001의 `t_dl` 값을 정한다. 그 밖에 세 항목은 요구사항의 본문을 바꾸지 않으면서 요구사항과 관련된다: OI-DM-09(SRS-013-FR-N-016이 증가분을 더하는 보고 계수), OI-DM-11(SRS-013-IF-001의 신뢰 경계, §4), OI-DM-13(레거시 모드의 SRS-013-FR-N-010; 한계는 REQ-013 AC-013-07에 있다). OI-DM-01은 이 문서의 ID와 파일 이름을 다룬다. OI-DM-07과 OI-DM-08은 REQ-013의 P2 요구사항만 다룬다.
 
 ## 개정 이력 (Revision History)
 
@@ -251,3 +258,4 @@ flowchart LR
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | 검토용 첫 초안 (이슈 #59). |
 | 0.2 | 2026-12-28 | OI-DM-01~OI-DM-14에 대한 프로젝트 리더 결정을 기록했다(REQ-013 §11). |
+| 0.3 | 2026-12-30 | TT 마감 값을 TIMPANI-O가 정하는 것으로 고쳤다(주기 시작 + D, PR #134). 구현 상태를 갱신했다. SRS-013-FR-O-001을 추가했다. |

@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # DDR-004: TIMPANI-O Resource Allocation Algorithm
 
-**날짜:** 2026-04-24 (Last Updated: 2026-12-02)
+**날짜:** 2026-04-24 (Last Updated: 2026-12-30)
 **상태:** Accepted
 **작성:** Human (Lead Architect) + AI
 
@@ -262,7 +262,8 @@ for each task in sorted_tasks:  // RM/DM 순서로 정렬된 태스크
         // 충돌하지 않는 오프셋 찾기
         slot.offset_us = find_non_overlapping_offset(base_offset, task.wcet_us)
         slot.duration_us = task.wcet_us
-        slot.deadline_us = base_offset + task.deadline_us
+        // 슬롯 시작부터 주기 시작 + D까지 (DDR-013 D-DM-04)
+        slot.deadline_us = base_offset + task.deadline_us - slot.offset_us
         slots.push(slot)
 ```
 

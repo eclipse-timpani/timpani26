@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # HLD-013: Deadline Miss Monitor — High-Level Design
 
-**Date:** 2026-12-28
-**Version:** 0.2
-**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). Nothing in this document is implemented unless a sentence carries the marker [Current].
+**Date:** 2026-12-30
+**Version:** 0.3
+**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). The P1 part is implemented; the header of LLD-013 names the pull requests and what is missing. A sentence with the marker [Current] describes the code before the implementation.
 **Author:** Human + AI
 **Related issue:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **Parent documents:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-013](SRS-013-deadline-miss-monitor.md), [DDR-013](DDR-013-deadline-miss-monitor.md)
@@ -16,13 +16,13 @@ SPDX-License-Identifier: MIT
 
 > This document gives the high-level design of the Deadline Miss Monitor (feature set 013): the components and their responsibilities, the threads, the runtime sequences, the modes, and the difference between the code of today and the design. It does not argue a decision again; it cites the decision of DDR-013 (D-DM-NN) and the requirement of SRS-013. Byte layouts, field orders and store orders are in LLD-013.
 >
-> **Markers.** **[Current]** = the code of `develop_1.0` at `a912c6b` does this today. **(approved)** = approved by the Project Leader (REQ-013 §11); it states a decision, not that the code has it. **(candidate)** = a number that is not measured and not approved. **(open)** = left to P2 with the 009 owner (OI-DM-08). A sentence about TIMPANI code without the marker [Current] describes the proposed design, not the code.
+> **Markers.** **[Current]** = the code of `develop_1.0` at `a912c6b` does this; it is the code before the implementation of this set. **(approved)** = approved by the Project Leader (REQ-013 §11); it states a decision, not that the code has it. **(candidate)** = a number that is not measured and not approved. **(open)** = left to P2 with the 009 owner (OI-DM-08). A sentence about TIMPANI code without the marker [Current] describes the design.
 >
 > **Phases.** **P1** = basic operation: detect, count and report a deadline miss for every job class that runs in the code today. **P2** = everything else. A phase is scope, not state (REQ-013 §0.1).
 >
 > **IDs and words.** IDs of this set are written in full. An ID of another set is written with its document, for example "DDR-008 D-20". "Job" is used for TT and Event only; for 009 the word is "chain instance". "TT publication generation" is the generation word of `/timpani_ttsched`. The terms are those of REQ-013 §2.
 >
-> **Diagrams.** Every diagram shows the proposed design, not the code. The text after a diagram names what is in the code [Current].
+> **Diagrams.** Every diagram shows the design. The text after a diagram names what was in the code before the implementation [Current].
 
 ## 1. Overview
 
@@ -100,7 +100,8 @@ CPU placement: only the TT worker threads and the L2 worker threads run on isola
 | Event runtime | Creates the Event object and starts the Event poller. | Does not create the monitor any more. | Changed | D-DM-03 |
 | TIMPANI-N main | Creates and initializes the TT completion object, and creates the TT release log and the owner table, at start. Starts the monitor in every mode and then the reporters; stops the reporters before the monitor (§4.6). | — | Changed | D-DM-03, D-DM-06 |
 | `fentry/futex_wake` program and marker (`sample-apps/src/tt_completion.h`) | Under D-DM-07 option B: nothing; the program and the marker are removed in the same step in which the completion record is introduced. [Current] It is the only judge of a TT Job, at the end of the Job. | Makes no TT deadline judgment. | Removed (approved): option B, OI-DM-05 | D-DM-07 |
-| `/timpani_ttsched`, `/timpani_evt`, `/timpani_data`, protobuf messages, TIMPANI-O, Pullpiri | As today. | No layout, size, version, mapping, field or public function changes. | Unchanged | D-DM-01, D-DM-06, D-DM-10, D-DM-12 |
+| `/timpani_ttsched`, `/timpani_evt`, `/timpani_data`, protobuf messages, Pullpiri | As today. | No layout, size, version, mapping, field or public function changes. | Unchanged | D-DM-01, D-DM-06, D-DM-10, D-DM-12 |
+| TIMPANI-O | Sends in `deadline_us` of a TT slot the time from the slot start to period start + D (§8). | Does not change a protobuf message or a CBS entry. | Changed value (approved), OI-DM-14 | D-DM-04 |
 
 ## 3. Threads
 
@@ -307,7 +308,7 @@ The monitor judges each record on the clock of its `t_dl` and converts nothing (
 | Time | Clock | Who reads the clock | Marker |
 |:--|:--|:--|:--|
 | TT release sleep and `epoch_ns` | `CLOCK_REALTIME` | Timer Master | [Current]; unchanged in P1 |
-| TT `t_dl` (`deadline_ns`) | `CLOCK_TAI`: period start + kernel TAI offset + D | Timer Master | (approved), OI-DM-14. [Current] Planned slot start + kernel TAI offset + D; a separate step changes it (D-DM-04) |
+| TT `t_dl` (`deadline_ns`) | `CLOCK_TAI`: period start + kernel TAI offset + D | Timer Master | (approved), OI-DM-14. The sum is planned slot start + kernel TAI offset + `deadline_us` of the slot; TIMPANI-O sends the matching `deadline_us` (D-DM-04). [Current] Planned slot start + kernel TAI offset + D |
 | TT `t_end` | `CLOCK_TAI` | `libttsched`, at the end of the Job | (approved). [Current] The BPF program stamps the end with `bpf_ktime_get_tai_ns()`. |
 | `now` of a TT verdict | `CLOCK_TAI` | Monitor, once per scan | None; new in this design |
 | Event `t_arr`, `t_dl` and end | `CLOCK_MONOTONIC` | Poster and worker through `libtimpani_evt` | [Current]; unchanged |
@@ -353,7 +354,7 @@ Every cell of the column [Current] is a statement about the code of `develop_1.0
 | Clocks | TT release sleeps on `CLOCK_REALTIME`, TT deadline and BPF stamp on `CLOCK_TAI`, Event times on `CLOCK_MONOTONIC`. | Each record is judged on the clock of its `t_dl` (§8). | P1 precondition; P2 items in OI-DM-07 |
 | Thread placement | No TIMPANI-N thread sets its own CPU affinity. | The monitor thread runs on a non-isolated CPU. | (approved), OI-DM-10: a CPU list in the service unit |
 | Data-driven (009) | Only the client library side and a sample are in the code; no file under `timpani-n/src` refers to `/timpani_data`. | L1 Pipeline Task as TT Job, specified; chain deadline source in P2 (§7). | (open), OI-DM-08, for chains |
-| TIMPANI-O admission and TIMPANI-N publication | TIMPANI-O places a slot against period start + D (`timpani-o/src/global_scheduler.cpp`); TIMPANI-N publishes slot start + D. | Period start + D in both; the model does not depend on the value (D-DM-04). | (approved), OI-DM-14: a separate step in TIMPANI-O |
+| TIMPANI-O admission and TIMPANI-N publication | TIMPANI-O places a slot against period start + D (`timpani-o/src/global_scheduler.cpp`); TIMPANI-N publishes slot start + D. | Period start + D in both: TIMPANI-O sends the time from the slot start to period start + D. The model does not depend on the value (D-DM-04). | (approved), OI-DM-14 |
 
 The table is a starting point for the design. It is not a task list and not a statement that any row is built.
 
@@ -374,7 +375,7 @@ The table is a starting point for the design. It is not a task list and not a st
 | §7 Data-driven | SRS-013-FR-L-005, SRS-013-FR-L-006, SRS-013-IF-005 | D-DM-12 |
 | §8 Time base | SRS-013-FR-G-009 | D-DM-09 |
 | §9 Counting and reporting | SRS-013-FR-G-005, SRS-013-FR-G-008, SRS-013-FR-N-015, SRS-013-FR-N-016, SRS-013-FR-N-017, SRS-013-IF-004 | D-DM-10, D-DM-13 |
-| §10 Current code and this design | SRS-013-FR-L-007, SRS-013-FR-B-001, SRS-013-FR-B-002 | D-DM-07 |
+| §10 Current code and this design | SRS-013-FR-L-007, SRS-013-FR-B-001, SRS-013-FR-B-002, SRS-013-FR-O-001 | D-DM-04, D-DM-07 |
 
 Every requirement of SRS-013 appears in at least one row. The acceptance criteria are in REQ-013 §5.
 
@@ -393,3 +394,4 @@ This document defines no item. The items OI-DM-01 to OI-DM-14 and their decision
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | First draft for review (issue #59). |
 | 0.2 | 2026-12-28 | Project Leader decisions on OI-DM-01 to OI-DM-14 recorded (REQ-013 §11). |
+| 0.3 | 2026-12-30 | TT deadline value described as set by TIMPANI-O (period start + D, PR #134); state of the implementation updated. |

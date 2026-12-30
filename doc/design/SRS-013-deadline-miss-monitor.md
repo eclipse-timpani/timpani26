@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # SRS-013: Deadline Miss Monitor — Software Requirements Specification
 
-**Date:** 2026-12-28
-**Version:** 0.2
-**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). Nothing in this document is implemented unless a sentence carries the marker [Current].
+**Date:** 2026-12-30
+**Version:** 0.3
+**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). The P1 part is implemented; the header of LLD-013 names the pull requests and what is missing. A sentence with the marker [Current] describes the code before the implementation.
 **Author:** Human + AI
 **Related issue:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **Parent documents:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-000](SRS-000-timpani-system.md)
@@ -26,7 +26,7 @@ This document gives each requirement of the Deadline Miss Monitor an owning comp
 
 ### 1.2 Scope and Components
 
-The scope is the scope of REQ-013 §1, and the items of REQ-013 §1.2 are out of scope. The table gives the components and the ID group of each. TIMPANI-O, Pullpiri, the protobuf messages, `libtimpani_evt` and the 009 objects get no requirement that changes them. Each group is numbered from 001. An ID is always written in full and is never renumbered. An ID of another document set is written with its document, for example "SRS-008 FR-N-027".
+The scope is the scope of REQ-013 §1, and the items of REQ-013 §1.2 are out of scope. The table gives the components and the ID group of each. Pullpiri, the protobuf messages, `libtimpani_evt` and the 009 objects get no requirement that changes them. Each group is numbered from 001. An ID is always written in full and is never renumbered. An ID of another document set is written with its document, for example "SRS-008 FR-N-027".
 
 | Component | ID group | Responsibility in this feature |
 |:--|:--|:--|
@@ -34,6 +34,7 @@ The scope is the scope of REQ-013 §1, and the items of REQ-013 §1.2 are out of
 | TIMPANI-N | `SRS-013-FR-N-NNN` | Monitor core, deadline sources, TT release log, owner table, TT miss reporter, start and stop, node log |
 | `libttsched` | `SRS-013-FR-L-NNN` | Bind, end write, mapping of the TT completion object; no change of a public function |
 | BPF scheduler | `SRS-013-FR-B-NNN` | Removal of the `fentry/futex_wake` program under D-DM-07 option B (approved) |
+| TIMPANI-O | `SRS-013-FR-O-NNN` | The value of the TT deadline that it sends for each slot |
 | Interfaces | `SRS-013-IF-NNN` | The TT completion object (approved); the added methods inside TIMPANI-N (approved); what does not change |
 | Non-functional | `SRS-013-NFR-NNN` | Real-time discipline and capacity |
 
@@ -49,7 +50,7 @@ The terms and the common model are those of REQ-013 §2: Job, chain instance, an
 
 ### 1.4 Markers
 
-The markers are those of REQ-013 §0.2. **[Current]** = the code of `develop_1.0` at `a912c6b` does this today. **(approved)** = approved by the Project Leader (REQ-013 §11); it states a decision, not that the code has it. **(candidate)** = a number that is not measured and not approved. **(open)** = left to P2 with the 009 owner (OI-DM-08). A sentence about TIMPANI code that does not carry the marker [Current] describes the proposed design, not the code. The marker (approved) stands at the requirement that introduces an item, and its Phase cell repeats it. Where only a part of a requirement needed the approval, the marker stands at that part in the text and the Phase cell does not repeat it (SRS-013-FR-N-003, SRS-013-FR-N-016, SRS-013-IF-004). A requirement that only uses such an item (for example one that reads the TT completion object) depends on the same approval.
+The markers are those of REQ-013 §0.2. **[Current]** = the code of `develop_1.0` at `a912c6b` does this; it is the code before the implementation of this set. **(approved)** = approved by the Project Leader (REQ-013 §11); it states a decision, not that the code has it. **(candidate)** = a number that is not measured and not approved. **(open)** = left to P2 with the 009 owner (OI-DM-08). A sentence about TIMPANI code that does not carry the marker [Current] describes the design. The marker (approved) stands at the requirement that introduces an item, and its Phase cell repeats it. Where only a part of a requirement needed the approval, the marker stands at that part in the text and the Phase cell does not repeat it (SRS-013-FR-N-003, SRS-013-FR-N-016, SRS-013-IF-004). A requirement that only uses such an item (for example one that reads the TT completion object) depends on the same approval.
 
 ### 1.5 Phase Cut
 
@@ -89,7 +90,7 @@ flowchart LR
   FM -- "DMISS report, existing rule" --> O
 ```
 
-The diagram shows the proposed design; it is not a picture of the code. These parts are in the code [Current]: Timer Master with its publication in `/timpani_ttsched`, the monitor thread (`DeadlineMonitor`) with its scan of the Event object, `EvtFaultPoller`, `FaultMonitor` and the common DMISS report gate. These parts are new: the TT release log, the owner table, the TT completion object, the TT deadline source, the TT miss reporter and the path from the reporter to `FaultMonitor`. The TT deadline source reads the owner table as well; the diagram shows the table only at the reporter. Under D-DM-07 option B (approved) the diagram has no BPF part for a TT deadline; `FaultMonitor` still reads the BPF ring buffer for BUDGET_EXCEED, which the diagram does not show.
+The diagram shows the design. These parts were in the code before the implementation [Current]: Timer Master with its publication in `/timpani_ttsched`, the monitor thread (`DeadlineMonitor`) with its scan of the Event object, `EvtFaultPoller`, `FaultMonitor` and the common DMISS report gate. These parts are new: the TT release log, the owner table, the TT completion object, the TT deadline source, the TT miss reporter and the path from the reporter to `FaultMonitor`. The TT deadline source reads the owner table as well; the diagram shows the table only at the reporter. Under D-DM-07 option B (approved) the diagram has no BPF part for a TT deadline; `FaultMonitor` still reads the BPF ring buffer for BUDGET_EXCEED, which the diagram does not show.
 
 ## 3. Functional Requirements
 
@@ -113,7 +114,7 @@ The diagram shows the proposed design; it is not a picture of the code. These pa
 
 ### 3.2 TIMPANI-N (N)
 
-[Current] `DeadlineMonitor` takes only the Event object and is created only by the Event runtime (`timpani-n/src/deadline_monitor.h`, `timpani-n/src/evt_runtime.cpp`), and TIMPANI-N does not start the Event runtime in the 011 Phase 0 mode (`timpani-n/src/main.cpp`). The requirements below describe the proposed design.
+[Current] `DeadlineMonitor` takes only the Event object and is created only by the Event runtime (`timpani-n/src/deadline_monitor.h`, `timpani-n/src/evt_runtime.cpp`), and TIMPANI-N does not start the Event runtime in the 011 Phase 0 mode (`timpani-n/src/main.cpp`). The requirements below describe the design.
 
 | ID | Requirement | Parent | Phase | Verification | AC |
 |:--|:--|:--|:--|:--|:--|
@@ -123,7 +124,7 @@ The diagram shows the proposed design; it is not a picture of the code. These pa
 | **SRS-013-FR-N-004** | The EVT deadline source SHALL apply the rule and the record of 008 to `/timpani_evt` without a change (SRS-008 FR-N-027, SRS-008 FR-N-028, SRS-008 FR-N-029). `EvtFaultPoller` SHALL stay the report path of an Event miss, as built. | REQ-013-EVT-001, REQ-013-EVT-002 | P1 | host test, target run | AC-013-11 |
 | **SRS-013-FR-N-005** | (approved, OI-DM-03) Timer Master SHALL record every TT release in the TT release log, in the legacy mode and in the Phase 0 mode. The entry SHALL carry the counter and the deadline that the release record in `/timpani_ttsched` gets, and the TT publication generation of the release. | REQ-013-TT-001, REQ-013-NFR-003 | P1 (approved) | host test, target run | AC-013-01 |
 | **SRS-013-FR-N-006** | (approved, OI-DM-03) The TT release log SHALL be private memory of TIMPANI-N, not a shared object and not an ABI, and SHALL hold the last 16 (candidate) releases of each task; its depth SHALL be a power of two. A release whose log entry or completion record was overwritten before the verdict SHALL be counted in `unjudged`, and the scan SHALL NOT retry in a loop. Whether a completion record belongs to a newer Job (overwritten) or to an older Job (no end) SHALL be decided by the Job order, and not by the counter alone. The Job order is the TT publication generation first and then the counter. The reason is that the legacy mode adds one to every counter at a new TT publication [Current]. A record in progress carries no valid TT publication generation yet, so for it only the counter SHALL be compared (signed difference): a record in progress with a newer counter is overwritten (`unjudged`), and a record in progress with an older counter is no end. The read rule is in LLD-013. | REQ-013-DET-005, REQ-013-NFR-005 | P1 (approved) | host test | AC-013-09 |
-| **SRS-013-FR-N-007** | The identity of a TT Job SHALL be (TT publication generation of the release, task index, release counter), and its `t_dl` SHALL be the `deadline_ns` that Timer Master publishes for the release on `CLOCK_TAI`. Its reference point is the period start (approved), OI-DM-14; [Current] Timer Master publishes slot start + D, and the change of the value in TIMPANI-O is a separate step and gets its requirement there. The TT deadline source SHALL take `t_dl` from the TT release log and never from the TT completion object. | REQ-013-MOD-001, REQ-013-MOD-002, REQ-013-TT-001 | P1 | host test | AC-013-01 |
+| **SRS-013-FR-N-007** | The identity of a TT Job SHALL be (TT publication generation of the release, task index, release counter), and its `t_dl` SHALL be the `deadline_ns` that Timer Master publishes for the release on `CLOCK_TAI`. Its reference point is the period start (approved), OI-DM-14; TIMPANI-O sends the matching `deadline_us` (SRS-013-FR-O-001). [Current] Timer Master publishes slot start + D. The TT deadline source SHALL take `t_dl` from the TT release log and never from the TT completion object. | REQ-013-MOD-001, REQ-013-MOD-002, REQ-013-TT-001 | P1 | host test | AC-013-01 |
 | **SRS-013-FR-N-008** | With each TT publication Timer Master SHALL hand over an owner table: for each slot the owner (workload hash, task hash) or "free", and an owner epoch that goes up by one when the owner of the slot changes. The table SHALL be written in the step that applies a table (legacy mode: the table apply of Timer Master; Phase 0 mode: the coordinator step of the handover), which is not on the release path, and never in the resident real-time thread. | REQ-013-RPT-001, REQ-013-RTU-001, REQ-013-RTU-002 | P1 | host test, target run | AC-013-07 |
 | **SRS-013-FR-N-009** | A TT task SHALL be bound when its client has written a bind word that is valid for the current owner of the slot. Judging SHALL start with the first release that is newer than the bind point and that the scan has not yet counted as `unbound`; at most the first Job after a bind is not judged. The releases of an unbound task SHALL be counted in `unbound` and SHALL NOT be judged, and TIMPANI-N SHALL log the unbound task once. | REQ-013-TT-006 | P1 | host test, target run | AC-013-08 |
 | **SRS-013-FR-N-010** | A bound task SHALL stay bound while the slot keeps its owner (same workload and task), also across a new TT publication. Its open Jobs SHALL stay open across the publication and SHALL be judged as usual, exactly once. | REQ-013-RTU-001, REQ-013-TT-002 | P1 | host test, target run | AC-013-07 |
@@ -155,6 +156,12 @@ The diagram shows the proposed design; it is not a picture of the code. These pa
 | **SRS-013-FR-B-001** | (approved, OI-DM-05) Under D-DM-07 option B the BPF program `fentry/futex_wake` (`timpani-n/src/bpf/timpani.bpf.c`), which is the only BPF code that emits `FAULT_DMISS` [Current], SHALL be removed in the same step in which the completion record is introduced. After the removal the monitor SHALL be the only judge of a TT Job, and BPF SHALL make no TT deadline judgment. | REQ-013-TT-006, REQ-013-TT-007 | P1 (approved) | inspection, target run | AC-013-16 |
 | **SRS-013-FR-B-002** | The layout of `FaultEvent` and the existing `fault_type` values (`timpani-n/src/bpf/maps.h`) SHALL NOT change, and the value of the TT deadline miss (`FAULT_DMISS`, 0 [Current]) SHALL NOT be reused for another fault type. BPF SHALL keep emitting BUDGET_EXCEED through the fault ring buffer, and `FaultMonitor` SHALL keep reading it. | REQ-013-TT-007 | P1 | inspection, target run | none |
 
+### 3.5 TIMPANI-O (O)
+
+| ID | Requirement | Parent | Phase | Verification | AC |
+|:--|:--|:--|:--|:--|:--|
+| **SRS-013-FR-O-001** | (approved, OI-DM-14) TIMPANI-O SHALL send in `deadline_us` of each TT slot the time from the slot start to period start + D, where the period is the one that the slot belongs to. The `deadline_us` of a CBS entry SHALL stay the D of the task. | REQ-013-MOD-001 | P1 (approved) | host test | none |
+
 ## 4. Interface Requirements
 
 | ID | Requirement | Parent | Phase | Verification | AC |
@@ -183,7 +190,7 @@ The table goes from each requirement of REQ-013 to the requirements of this docu
 
 | REQ-013 ID | Phase | SRS-013 IDs | AC |
 |:--|:--|:--|:--|
-| REQ-013-MOD-001 | P1 | SRS-013-FR-G-001, SRS-013-FR-N-007 | none |
+| REQ-013-MOD-001 | P1 | SRS-013-FR-G-001, SRS-013-FR-N-007, SRS-013-FR-O-001 | none |
 | REQ-013-MOD-002 | P1 | SRS-013-FR-G-001, SRS-013-FR-N-007 | none |
 | REQ-013-MOD-003 | P1 | SRS-013-FR-G-002, SRS-013-FR-G-003, SRS-013-FR-N-011 | AC-013-02, AC-013-04 |
 | REQ-013-MOD-004 | P1 | SRS-013-FR-G-004, SRS-013-FR-N-012, SRS-013-FR-L-002, SRS-013-IF-002 | AC-013-03, AC-013-04, AC-013-15 |
@@ -243,7 +250,7 @@ This section is a plan, not a result. SRS-013-FR-L-006 can be shown only by a ho
 
 ## 8. Open Items
 
-The items OI-DM-01 to OI-DM-14 and their decisions are in REQ-013 §11. This document defines no item. A requirement that rests on an approval or on the count rule, or that states a limit, names its item in its text (OI-DM-02, OI-DM-03, OI-DM-04, OI-DM-05, OI-DM-10, OI-DM-12), and every (candidate) number gets its final value under OI-DM-06. OI-DM-12 holds the daemon restart limits of SRS-013-IF-003 and the unbound task of SRS-013-FR-N-009. Four more items touch a requirement without a change of its text: OI-DM-09 (the report count that SRS-013-FR-N-016 adds to), OI-DM-11 (the trust boundary of SRS-013-IF-001, §4), OI-DM-13 (SRS-013-FR-N-010 in the legacy mode; the limit is in REQ-013 AC-013-07) and OI-DM-14 (the value of `t_dl` in SRS-013-FR-N-007). OI-DM-01 holds the IDs and the file name of this document. OI-DM-07 and OI-DM-08 hold only P2 requirements of REQ-013.
+The items OI-DM-01 to OI-DM-14 and their decisions are in REQ-013 §11. This document defines no item. A requirement that rests on an approval or on the count rule, or that states a limit, names its item in its text (OI-DM-02, OI-DM-03, OI-DM-04, OI-DM-05, OI-DM-10, OI-DM-12, OI-DM-14), and every (candidate) number gets its final value under OI-DM-06. OI-DM-12 holds the daemon restart limits of SRS-013-IF-003 and the unbound task of SRS-013-FR-N-009. OI-DM-14 sets the value of `t_dl` in SRS-013-FR-N-007 and SRS-013-FR-O-001. Three more items touch a requirement without a change of its text: OI-DM-09 (the report count that SRS-013-FR-N-016 adds to), OI-DM-11 (the trust boundary of SRS-013-IF-001, §4) and OI-DM-13 (SRS-013-FR-N-010 in the legacy mode; the limit is in REQ-013 AC-013-07). OI-DM-01 holds the IDs and the file name of this document. OI-DM-07 and OI-DM-08 hold only P2 requirements of REQ-013.
 
 ## Revision History
 
@@ -251,3 +258,4 @@ The items OI-DM-01 to OI-DM-14 and their decisions are in REQ-013 §11. This doc
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | First draft for review (issue #59). |
 | 0.2 | 2026-12-28 | Project Leader decisions on OI-DM-01 to OI-DM-14 recorded (REQ-013 §11). |
+| 0.3 | 2026-12-30 | TT deadline value described as set by TIMPANI-O (period start + D, PR #134); state of the implementation updated. SRS-013-FR-O-001 added. |

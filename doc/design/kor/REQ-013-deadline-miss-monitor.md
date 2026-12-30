@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # REQ-013: Deadline Miss Monitor 요구사항 정의서
 
-**날짜:** 2026-12-28
-**버전:** 0.2
-**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). [Current] 표시가 붙은 문장을 제외하면, 이 문서의 어떤 내용도 구현되어 있지 않다.
+**날짜:** 2026-12-30
+**버전:** 0.3
+**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). P1 부분은 구현되어 있다. 어느 PR이 구현했고 무엇이 빠졌는지는 LLD-013 머리말에 있다. [Current] 표시가 있는 문장은 구현하기 전의 코드를 서술한다.
 **작성:** Human + AI
 **관련 이슈:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **관련 문서:** [SRS-000](SRS-000-timpani-system.md), [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md), [STATUS-008](STATUS-008-event-driven-workload-support.md), [REQ-009](REQ-009-data-driven-workload.md), [SRS-009](SRS-009-data-driven-workload.md), [DDR-009](DDR-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [REQ-011](REQ-011-runtime-table-update.md), [DDR-011](DDR-011-runtime-table-update.md), [HLD-011](HLD-011-runtime-table-update.md), [LLD-011](LLD-011-runtime-table-update.md), [DDR-012](DDR-012-fault-management.md), [DDR-005](DDR-005-sched-ext-bpf-scheduler.md), [DDR-006](DDR-006-communication-architecture.md), [DDR-007](DDR-007-tt-cbs-integrated-scheduling.md)
@@ -33,13 +33,13 @@ SPDX-License-Identifier: MIT
 
 | 표시 | 의미 |
 |:--|:--|
-| **[Current]** | `a912c6b` 시점의 `develop_1.0` 코드가 현재 이렇게 동작한다. |
+| **[Current]** | `a912c6b` 시점의 `develop_1.0` 코드가 이렇게 동작한다. 이 문서 세트를 구현하기 전의 코드다. |
 | **(proposal)** | 구현 전에 프로젝트 리더의 승인이 필요하다(새 공유 메모리 객체, 라이브러리 내부, Timer Master 릴리스 경로, BPF, TIMPANI-N 클래스에 추가되는 공개 메서드). |
 | **(approved)** | 프로젝트 리더가 승인했다(§11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. |
 | **(candidate)** | 측정되지 않았고 승인되지 않은 수치. |
 | **(open)** | 009 담당자와 함께 P2에서 정한다(OI-DM-08). |
 
-TIMPANI 코드에 관한 문장에 [Current] 표시가 없으면, 그 문장은 코드가 아니라 제안하는 설계를 기술한다.
+TIMPANI 코드에 관한 문장에 [Current] 표시가 없으면, 그 문장은 설계를 기술한다.
 
 ### 0.3 ID와 용어 규칙
 
@@ -68,7 +68,7 @@ TIMPANI는 마감 실패를 일부만 감지한다 [Current] (§3.1). 이 문서
 |:--|:--|
 | 마감 실패의 원인, 반응과 복구 | 모니터는 감지하고 세기만 한다. 원인과 반응은 DDR-008 D-23과 DDR-012 §4.4의 P2 맥락이다. |
 | 종료되지 않은 TT Job에 대한 정책(중지, 건너뛰기, 계속) | DDR-007 §4.3.1(P2)에 그대로 둔다. 이 문서는 계수 규칙만 정한다(REQ-013-TT-003). |
-| TT 마감의 재정의 | Timer Master는 릴리스마다 `deadline_ns`를 게시한다 [Current]. 이 설계는 그 값을 `t_dl`로 받아들인다. 그 값의 기준점은 주기 시작이다 (approved, OI-DM-14). 값을 바꾸는 일은 TIMPANI-O의 별도 단계이며 이 문서 세트에 들지 않는다. |
+| TT 마감의 재정의 | Timer Master는 릴리스마다 `deadline_ns`를 게시한다 [Current]. 이 설계는 그 값을 `t_dl`로 받아들인다. 그 값의 기준점은 주기 시작이다 (approved, OI-DM-14). 값은 TIMPANI-O가 정하며(SRS-013-FR-O-001), TIMPANI-N은 스스로 마감을 계산하지 않는다. |
 | L1 Pipeline Task의 릴리스 누락 | 009 Phase 2의 `DATA_TIMEOUT`과 backlog 주제이며, 이 설계의 마감 실패가 아니다. |
 | CBS 예산 집행, BUDGET_EXCEED, MIT 위반 | 008에 속하며 바뀌지 않는다. |
 | protobuf 변경, 011 객체나 공개 함수나 009 객체의 변경 | P1에서는 §6의 제약에 따라 제외한다. |
@@ -128,7 +128,7 @@ TT Job의 식별자는 (릴리스의 TT 게시 세대, 태스크 인덱스, 릴�
 3. **TT 릴리스 기록.** [Current] Timer Master는 `/timpani_ttsched`에 태스크마다 덮어쓰기만 하는 기록 하나를 게시한다(`releases[idx]`: `version`, `counter`, `deadline_ns`; `sample-apps/src/libttsched.h`, `sample-apps/src/ttsched_shm.h`). `deadline_ns`는 `CLOCK_TAI`다: 계획된 슬롯 시작(`CLOCK_REALTIME`)에 커널 TAI 오프셋과 슬롯의 `deadline_us`를 더한 값이다(`timpani-n/src/timer_master.cpp`). Timer Master가 늦게 깨어나도 이 값은 옮겨지지 않는다. `libttsched`는 이 객체를 읽기 전용으로 매핑한다. 객체는 1296 바이트, 버전 2다.
 4. **릴리스 카운터.** [Current] 한 TT 게시 세대 안에서 태스크의 카운터는 릴리스마다 1씩 올라간다. 새 게시 때 레거시 모드는 릴리스 없이 모든 카운터에 1을 더하고 새 태스크의 카운터를 0으로 둔다. Phase 0 모드는 슬롯의 소유자가 바뀔 때 카운터를 0으로 둔다. 유지되는 태스크의 슬롯 인덱스는 두 모드 모두에서 바뀌지 않는다.
 5. **초과 실행.** [Current] 라이브러리는 `ttsched_wait_next_period()` 호출마다 자기 카운터의 스냅샷을 새로 뜨고 다음 변화를 기다린다. 그래서 일반 TT 태스크의 이전 Job이 아직 실행 중일 때 게시된 릴리스는 결코 시작되지 않는다. 라이브러리는 wait 호출 뒤의 다음 릴리스를 기다린다. 009 L1 Source는 wait 함수를 호출할 때 이미 게시되어 있는 릴리스를 취득하고, 009의 wait 함수들은 대기 중인 디스패치 토큰 하나를 취득한다. 이런 태스크에서는 그런 릴리스가 늦게 시작될 뿐 건너뛰어지지 않는다. 클라이언트가 테이블 게시를 처리하는 동안 게시된 릴리스도 취득되지 않는다. 이때 wait는 -1을 반환하고 객체는 다시 매핑된다. 레거시 모드에서는 여기에 더해, 게시 때 카운터가 한 번 올라가면서 아직 읽지 않은 릴리스가 낡은(stale) 것이 된다.
-6. **두 기준점.** [Current] TIMPANI-O는 TT 슬롯이 주기 시작 + D 전에 끝나도록 배치한다(`timpani-o/src/global_scheduler.cpp`). TIMPANI-N은 `t_dl` = 슬롯 시작 + D를 게시한다. 슬롯이 주기 시작에서 시작하지 않으면 둘은 서로 다르다.
+6. **두 기준점.** [Current] TIMPANI-O는 TT 슬롯이 주기 시작 + D 전에 끝나도록 배치한다(`timpani-o/src/global_scheduler.cpp`). TIMPANI-N은 `t_dl` = 슬롯 시작 + D를 게시한다. 슬롯이 주기 시작에서 시작하지 않으면 둘은 서로 다르며, D-DM-04가 이 차이를 없앤다.
 7. **Event-driven (L2, 008).** [Current] `DeadlineMonitor`(`timpani-n/src/deadline_monitor.cpp`)는 스레드 하나이며 `SCHED_FIFO` 97, 주기 1 ms, `CLOCK_MONOTONIC`이다. 스캔마다 `/timpani_evt`에서 이름이 있는 모든 슬롯의 모든 기록에 `timpani_evt_shm_mark_missed()`를 적용한다. 모니터의 루프는 시계 읽기나 수면이 실패하면 종류마다 한 번씩 오류 스트림에 한 줄을 쓴다. `EvtFaultPoller`(주기 100 ms, 자체 스케줄링 정책을 설정하지 않는다)는 슬롯 카운터를 DMISS 보고로 바꾼다. 모니터는 Event 객체만 받으며 Event 런타임만이 모니터를 만든다. TIMPANI-N은 011 Phase 0 모드에서 Event 런타임을 시작하지 않는다(`timpani-n/src/main.cpp`).
 8. **Data-driven (009).** [Current] 코드에는 클라이언트 라이브러리 쪽과 샘플 하나만 있다(`sample-apps/src`). `timpani-n/src` 아래의 어떤 파일도 `/timpani_data`를 참조하지 않는다. 체인 기준 시각, Sink 종료 기록, 선언된 종단 간 마감을 싣는 인터페이스는 없다.
 9. **보고.** [Current] `FaultMonitor`(`timpani-n/src/fault_monitor.cpp`)는 DMISS를 (워크로드 해시, 태스크 해시)별로 센다. 계수가 `current_limit`보다 크고 그 한도가 0보다 클 때 보고하며, TT와 L2가 함께 쓰는 `DmissReportGate`를 거쳐 워크로드당 한 번 보고한다. `clear_state()`는 테이블을 적용할 때마다 계수, 한도, 게이트를 지운다. FaultInfo 메시지는 Job 식별자, 마감, 종료 시각을 싣지 않는다. TIMPANI-N에서 TIMPANI-O로 가는 메시지는 보고 시각(`timestamp_ns`, 보낼 때 설정됨)을 싣는다. Pullpiri로 가는 메시지에는 시각 필드가 없다.
@@ -353,7 +353,7 @@ TT Job의 식별자는 (릴리스의 TT 게시 세대, 태스크 인덱스, 릴�
 | **OI-DM-11** | TT 완료 객체의 신뢰 경계: 결함이 있거나 악의적인 애플리케이션의 잘못된 쓰기. | **P1은 객체를 매핑하는 모든 애플리케이션을 신뢰한다**(§7). 보호는 P2다. | 프로젝트 리더 | §7의 신뢰 가정 |
 | **OI-DM-12** | 바인드된 클라이언트가 없는 태스크, 데몬 다운, 워커 종료(exit); FaultType WATCHDOG(어떤 TIMPANI-N 코드도 만들지 않는다 [Current])과의 관계. 이 항목은 데몬 재시작의 두 가지 한계도 담는다. 종료 쓰기는 데몬이 TT 완료 객체의 슬롯을 초기화하기 전에 라이브러리의 종료 쓰기 가드(SRS-013-FR-L-004)를 통과하고 초기화 뒤에 저장할 수 있다. 009의 wait 함수로만 기다리는 태스크는 애플리케이션이 `ttsched_init()`을 호출한 뒤에야 다시 바인드된다. | **P2.** 데몬 재시작의 두 가지 한계는 P1의 알려진 한계로 남는다. | 프로젝트 리더 | REQ-013-TT-008 |
 | **OI-DM-13** | 이슈 #60의 레거시 교체 경합: 옛 테이블의 스레드가 새 TT 게시 세대에 게시할 수 있다 [Current]. 레거시 모드에서 테이블 게시 무렵의 릴리스는 취득되지 않을 수 있으며, 그 경우 유지되는 태스크에 대해 `expired`로 센다(§3.1 항목 5). | **이슈 #60과 함께 해결한다.** 그때까지 레거시 모드의 한계로 남는다. | 프로젝트 리더, 011 담당자와 함께 | 레거시 모드의 REQ-013-RTU-001; AC-013-07 |
-| **OI-DM-14** | TT 마감의 기준점: TIMPANI-N이 게시하는 대로 슬롯 시작 + D [Current], 또는 TIMPANI-O가 수용 판정하는 대로 주기 시작 + D [Current]. | **주기 시작 + D.** 이 변경은 이 문서 세트를 처음 구현한 뒤의 별도 단계다. 그때까지 `t_dl`은 슬롯 시작 + D다(D-DM-04). | 프로젝트 리더 | TT `t_dl`의 값; 모델은 그 답에 의존하지 않는다(D-DM-04) |
+| **OI-DM-14** | TT 마감의 기준점: TIMPANI-N이 게시하는 대로 슬롯 시작 + D [Current], 또는 TIMPANI-O가 수용 판정하는 대로 주기 시작 + D [Current]. | **주기 시작 + D.** 값은 TIMPANI-O가 정한다(PR [#134](https://github.com/eclipse-timpani/timpani26/pull/134)). 이 변경이 없으면 `t_dl`은 슬롯 시작 + D다(D-DM-04). | 프로젝트 리더 | TT `t_dl`의 값; 모델은 그 답에 의존하지 않는다(D-DM-04) |
 
 ## 12. 참고 문서
 
@@ -371,3 +371,4 @@ TT Job의 식별자는 (릴리스의 TT 게시 세대, 태스크 인덱스, 릴�
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | 검토용 첫 초안(이슈 #59). |
 | 0.2 | 2026-12-28 | OI-DM-01~OI-DM-14에 대한 프로젝트 리더 결정을 기록했다(REQ-013 §11). |
+| 0.3 | 2026-12-30 | TT 마감 값을 TIMPANI-O가 정하는 것으로 고쳤다(주기 시작 + D, PR #134). 구현 상태를 갱신했다. |

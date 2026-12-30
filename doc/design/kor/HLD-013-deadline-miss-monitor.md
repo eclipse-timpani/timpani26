@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # HLD-013: Deadline Miss Monitor — 상위 설계 (High-Level Design)
 
-**날짜:** 2026-12-28
-**버전:** 0.2
-**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). [Current] 표시가 붙은 문장을 제외하면, 이 문서의 어떤 내용도 구현되어 있지 않다.
+**날짜:** 2026-12-30
+**버전:** 0.3
+**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). P1 부분은 구현되어 있다. 어느 PR이 구현했고 무엇이 빠졌는지는 LLD-013 머리말에 있다. [Current] 표시가 있는 문장은 구현하기 전의 코드를 서술한다.
 **작성:** Human + AI
 **관련 이슈:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **상위 문서:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-013](SRS-013-deadline-miss-monitor.md), [DDR-013](DDR-013-deadline-miss-monitor.md)
@@ -16,13 +16,13 @@ SPDX-License-Identifier: MIT
 
 > 이 문서는 Deadline Miss Monitor(기능 013)의 상위 설계를 제시한다. 다루는 것은 컴포넌트와 그 책임, 스레드, 런타임 시퀀스, 모드, 그리고 현재 코드와 설계의 차이다. 결정을 다시 논증하지 않고, DDR-013의 결정(D-DM-NN)과 SRS-013의 요구사항을 인용한다. 바이트 레이아웃, 필드 순서, 저장 순서는 LLD-013에 있다.
 >
-> **표시.** **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 현재 이렇게 동작한다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정되지 않았고 승인되지 않은 수치다. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08). TIMPANI 코드에 관한 문장에 [Current] 표시가 없으면, 그 문장은 코드가 아니라 제안된 설계를 서술한다.
+> **표시.** **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 이렇게 동작한다. 이 문서 세트를 구현하기 전의 코드다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정되지 않았고 승인되지 않은 수치다. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08). TIMPANI 코드에 관한 문장에 [Current] 표시가 없으면, 그 문장은 설계를 서술한다.
 >
 > **Phase.** **P1** = 기본 동작: 현재 코드에서 실행되는 모든 Job 클래스에 대해 마감 실패를 감지하고 세고 보고한다. **P2** = 그 밖의 모든 것. Phase는 범위이며 상태가 아니다(REQ-013 §0.1).
 >
 > **ID와 용어.** 이 문서 세트의 ID는 줄이지 않고 전체를 쓴다. 다른 문서 세트의 ID는 그 문서 이름과 함께 쓴다. 예: "DDR-008 D-20". "Job"은 TT와 Event에만 쓰며, 009에는 "체인 인스턴스"라는 말을 쓴다. "TT 게시 세대"는 `/timpani_ttsched`의 세대 워드다. 용어는 REQ-013 §2의 용어다.
 >
-> **그림.** 모든 그림은 코드가 아니라 제안된 설계를 보여 준다. 그림 뒤의 본문이 코드에 있는 것을 밝힌다 [Current].
+> **그림.** 모든 그림은 설계를 보여 준다. 그림 뒤의 본문이 구현하기 전의 코드에 있던 것을 밝힌다 [Current].
 
 ## 1. 개요
 
@@ -100,7 +100,8 @@ CPU 배치: TT 워커 스레드와 L2 워커 스레드만 격리 CPU에서 실�
 | Event 런타임 | Event 객체를 만들고 Event 폴러를 시작한다. | 더 이상 모니터를 만들지 않는다. | 변경 | D-DM-03 |
 | TIMPANI-N main | 시작할 때 TT 완료 객체를 만들어 초기화하고, TT 릴리스 로그와 소유자 표를 만든다. 모든 모드에서 모니터를 시작하고 그다음에 보고 스레드들을 시작한다. 정지할 때는 모니터보다 보고 스레드들을 먼저 정지한다(§4.6). | — | 변경 | D-DM-03, D-DM-06 |
 | `fentry/futex_wake` 프로그램과 마커(`sample-apps/src/tt_completion.h`) | D-DM-07 옵션 B에서는 아무것도 하지 않는다. 이 프로그램과 마커는 완료 기록을 도입하는 바로 그 단계에서 제거된다. [Current] TT Job의 유일한 판정 주체이며, Job이 끝날 때 판정한다. | TT 마감 판정을 하지 않는다. | 제거 (approved): 옵션 B, OI-DM-05 | D-DM-07 |
-| `/timpani_ttsched`, `/timpani_evt`, `/timpani_data`, protobuf 메시지, TIMPANI-O, Pullpiri | 현재와 같다. | 레이아웃, 크기, 버전, 매핑, 필드, 공개 함수 어느 것도 바뀌지 않는다. | 변경 없음 | D-DM-01, D-DM-06, D-DM-10, D-DM-12 |
+| `/timpani_ttsched`, `/timpani_evt`, `/timpani_data`, protobuf 메시지, Pullpiri | 현재와 같다. | 레이아웃, 크기, 버전, 매핑, 필드, 공개 함수 어느 것도 바뀌지 않는다. | 변경 없음 | D-DM-01, D-DM-06, D-DM-10, D-DM-12 |
+| TIMPANI-O | TT 슬롯의 `deadline_us`에 슬롯 시작부터 주기 시작 + D까지의 시간을 보낸다(§8). | protobuf 메시지와 CBS 항목을 바꾸지 않는다. | 값 변경 (approved), OI-DM-14 | D-DM-04 |
 
 ## 3. 스레드
 
@@ -307,7 +308,7 @@ Event 경로는 자신의 규칙, 기록, 보고 경로를 유지한다(D-DM-01;
 | 시각 | 시계 | 시계를 읽는 주체 | 표시 |
 |:--|:--|:--|:--|
 | TT 릴리스 수면과 `epoch_ns` | `CLOCK_REALTIME` | Timer Master | [Current]; P1에서 변경 없음 |
-| TT `t_dl`(`deadline_ns`) | `CLOCK_TAI`: 주기 시작 + 커널 TAI 오프셋 + D | Timer Master | (approved), OI-DM-14. [Current] 계획된 슬롯 시작 + 커널 TAI 오프셋 + D; 별도 단계에서 바꾼다(D-DM-04) |
+| TT `t_dl`(`deadline_ns`) | `CLOCK_TAI`: 주기 시작 + 커널 TAI 오프셋 + D | Timer Master | (approved), OI-DM-14. 합은 계획된 슬롯 시작 + 커널 TAI 오프셋 + 슬롯의 `deadline_us`이며, TIMPANI-O가 이에 맞는 `deadline_us`를 보낸다(D-DM-04). [Current] 계획된 슬롯 시작 + 커널 TAI 오프셋 + D |
 | TT `t_end` | `CLOCK_TAI` | `libttsched`, Job이 종료할 때 | (approved). [Current] BPF 프로그램이 `bpf_ktime_get_tai_ns()`로 종료 시각을 찍는다. |
 | TT 판정의 `now` | `CLOCK_TAI` | 모니터, 스캔마다 한 번 | 없음; 이 설계에서 새로 생긴다 |
 | Event의 `t_arr`, `t_dl`, 종료 | `CLOCK_MONOTONIC` | `libtimpani_evt`를 통한 게시자와 워커 | [Current]; 변경 없음 |
@@ -353,7 +354,7 @@ Event 경로는 자신의 규칙, 기록, 보고 경로를 유지한다(D-DM-01;
 | 시계 | TT 릴리스 수면은 `CLOCK_REALTIME`, TT 마감과 BPF 스탬프는 `CLOCK_TAI`, Event 시각은 `CLOCK_MONOTONIC` 기준이다. | 각 기록은 그 `t_dl`의 시계로 판정한다(§8). | P1 전제 조건; P2 항목은 OI-DM-07 |
 | 스레드 배치 | 자신의 CPU affinity를 설정하는 TIMPANI-N 스레드는 없다. | 모니터 스레드는 비격리 CPU에서 실행된다. | (approved), OI-DM-10: 서비스 유닛의 CPU 목록 |
 | Data-driven (009) | 코드에는 클라이언트 라이브러리 쪽과 샘플 하나만 있다. `timpani-n/src` 아래의 어떤 파일도 `/timpani_data`를 참조하지 않는다. | L1 Pipeline Task를 TT Job으로 다루며, 명세만 한다. 체인 마감 소스는 P2다(§7). | 체인에 대해 (open), OI-DM-08 |
-| TIMPANI-O 수용 판정과 TIMPANI-N 게시 | TIMPANI-O는 슬롯을 주기 시작 + D를 기준으로 배치한다(`timpani-o/src/global_scheduler.cpp`). TIMPANI-N은 슬롯 시작 + D를 게시한다. | 양쪽 모두 주기 시작 + D다. 모델은 이 값에 의존하지 않는다(D-DM-04). | (approved), OI-DM-14: TIMPANI-O의 별도 단계 |
+| TIMPANI-O 수용 판정과 TIMPANI-N 게시 | TIMPANI-O는 슬롯을 주기 시작 + D를 기준으로 배치한다(`timpani-o/src/global_scheduler.cpp`). TIMPANI-N은 슬롯 시작 + D를 게시한다. | 양쪽 모두 주기 시작 + D다. TIMPANI-O가 슬롯 시작부터 주기 시작 + D까지의 시간을 보낸다. 모델은 이 값에 의존하지 않는다(D-DM-04). | (approved), OI-DM-14 |
 
 이 표는 설계의 출발점이다. 작업 목록이 아니며, 어느 행이 구현되었다는 서술도 아니다.
 
@@ -374,7 +375,7 @@ Event 경로는 자신의 규칙, 기록, 보고 경로를 유지한다(D-DM-01;
 | §7 Data-driven | SRS-013-FR-L-005, SRS-013-FR-L-006, SRS-013-IF-005 | D-DM-12 |
 | §8 시간 기준 | SRS-013-FR-G-009 | D-DM-09 |
 | §9 계수와 보고 | SRS-013-FR-G-005, SRS-013-FR-G-008, SRS-013-FR-N-015, SRS-013-FR-N-016, SRS-013-FR-N-017, SRS-013-IF-004 | D-DM-10, D-DM-13 |
-| §10 현재 코드와 이 설계 | SRS-013-FR-L-007, SRS-013-FR-B-001, SRS-013-FR-B-002 | D-DM-07 |
+| §10 현재 코드와 이 설계 | SRS-013-FR-L-007, SRS-013-FR-B-001, SRS-013-FR-B-002, SRS-013-FR-O-001 | D-DM-04, D-DM-07 |
 
 SRS-013의 모든 요구사항은 적어도 한 행에 나온다. 수용 기준은 REQ-013 §5에 있다.
 
@@ -393,3 +394,4 @@ SRS-013의 모든 요구사항은 적어도 한 행에 나온다. 수용 기준�
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | 검토용 첫 초안(이슈 #59). |
 | 0.2 | 2026-12-28 | OI-DM-01~OI-DM-14에 대한 프로젝트 리더 결정을 기록했다(REQ-013 §11). |
+| 0.3 | 2026-12-30 | TT 마감 값을 TIMPANI-O가 정하는 것으로 고쳤다(주기 시작 + D, PR #134). 구현 상태를 갱신했다. |

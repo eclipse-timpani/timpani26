@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # REQ-013: Deadline Miss Monitor — Requirements Definition
 
-**Date:** 2026-12-28
-**Version:** 0.2
-**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). Nothing in this document is implemented unless a sentence carries the marker [Current].
+**Date:** 2026-12-30
+**Version:** 0.3
+**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). The P1 part is implemented; the header of LLD-013 names the pull requests and what is missing. A sentence with the marker [Current] describes the code before the implementation.
 **Author:** Human + AI
 **Related issue:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **Related documents:** [SRS-000](SRS-000-timpani-system.md), [REQ-008](REQ-008-event-driven-workload-support.md), [SRS-008](SRS-008-event-driven-workload-support.md), [DDR-008](DDR-008-event-driven-workload-support.md), [STATUS-008](STATUS-008-event-driven-workload-support.md), [REQ-009](REQ-009-data-driven-workload.md), [SRS-009](SRS-009-data-driven-workload.md), [DDR-009](DDR-009-data-driven-workload.md), [LLD-009](LLD-009-data-driven-workload.md), [REQ-011](REQ-011-runtime-table-update.md), [DDR-011](DDR-011-runtime-table-update.md), [HLD-011](HLD-011-runtime-table-update.md), [LLD-011](LLD-011-runtime-table-update.md), [DDR-012](DDR-012-fault-management.md), [DDR-005](DDR-005-sched-ext-bpf-scheduler.md), [DDR-006](DDR-006-communication-architecture.md), [DDR-007](DDR-007-tt-cbs-integrated-scheduling.md)
@@ -33,13 +33,13 @@ This is the P1 / P2 meaning of REQ-008 §0.1 and DDR-008 D-26. A phase is scope,
 
 | Marker | Meaning |
 |:--|:--|
-| **[Current]** | The code of `develop_1.0` at `a912c6b` does this today. |
+| **[Current]** | The code of `develop_1.0` at `a912c6b` does this. It is the code before the implementation of this set. |
 | **(proposal)** | Needs Project Leader approval before implementation (new shared memory object, library internals, Timer Master release path, BPF, an added public method of a TIMPANI-N class). |
 | **(approved)** | Approved by the Project Leader (§11). The marker states a decision, not that the code has it. |
 | **(candidate)** | A number that is not measured and not approved. |
 | **(open)** | Left to P2 with the 009 owner (OI-DM-08). |
 
-A sentence about TIMPANI code that does not carry the marker [Current] describes the proposed design, not the code.
+A sentence about TIMPANI code that does not carry the marker [Current] describes the design.
 
 ### 0.3 ID and Word Rules
 
@@ -68,7 +68,7 @@ TIMPANI detects a deadline miss only in part [Current] (§3.1). This document de
 |:--|:--|
 | Cause of a miss, reaction and recovery | The monitor only detects and counts. Cause and reaction are P2 context of DDR-008 D-23 and DDR-012 §4.4. |
 | Policy for an unfinished TT Job (stop, skip, continue) | It stays with DDR-007 §4.3.1 (P2). This document fixes only a counting rule (REQ-013-TT-003). |
-| Redefinition of the TT deadline | Timer Master publishes `deadline_ns` for each release [Current]. This design takes that value as `t_dl`. Its reference point is the period start (approved), OI-DM-14; the change of the value is a separate step in TIMPANI-O and not part of this set. |
+| Redefinition of the TT deadline | Timer Master publishes `deadline_ns` for each release [Current]. This design takes that value as `t_dl`. Its reference point is the period start (approved), OI-DM-14; TIMPANI-O sets the value (SRS-013-FR-O-001), and TIMPANI-N computes no deadline of its own. |
 | A missing release of an L1 Pipeline Task | It is the `DATA_TIMEOUT` and backlog topic of 009 Phase 2, not a deadline miss of this design. |
 | CBS budget enforcement, BUDGET_EXCEED, MIT violation | They belong to 008 and are unchanged. |
 | A protobuf change, a change of the 011 object, of a public function or of a 009 object | Excluded in P1 by the constraints of §6. |
@@ -128,7 +128,7 @@ The items below describe the code of `develop_1.0` at `a912c6b`. Each item carri
 3. **TT release record.** [Current] Timer Master publishes one overwrite-only record per task in `/timpani_ttsched` (`releases[idx]`: `version`, `counter`, `deadline_ns`; `sample-apps/src/libttsched.h`, `sample-apps/src/ttsched_shm.h`). `deadline_ns` is `CLOCK_TAI`: planned slot start (`CLOCK_REALTIME`) plus the kernel TAI offset plus `deadline_us` of the slot (`timpani-n/src/timer_master.cpp`). A late Timer Master wake does not move it. `libttsched` maps the object read-only. The object is 1296 bytes, version 2.
 4. **Release counter.** [Current] Inside one TT publication generation the counter of a task goes up by one per release. At a new publication the legacy mode adds one to every counter without a release and sets the counter of a new task to 0; the Phase 0 mode sets the counter to 0 when a slot changes its owner. The slot index of a retained task is stable in both modes.
 5. **Overrun.** [Current] At every `ttsched_wait_next_period()` call the library takes a fresh snapshot of its counter and waits for the next change. A release that is published while the previous Job of an ordinary TT task still runs is therefore never started; the library waits for the next release after its wait call. A 009 L1 Source takes a release that is already published when it calls the wait function, and the 009 wait functions take one pending dispatch token; for these tasks such a release starts late and is not skipped. A release is also not taken when it is published while the client handles a table publication: the wait returns -1 and the object is mapped again. In the legacy mode the counter step of the publication also makes a release that was not read yet stale.
-6. **Two reference points.** [Current] TIMPANI-O places a TT slot so that it ends before period start + D (`timpani-o/src/global_scheduler.cpp`); TIMPANI-N publishes `t_dl` = slot start + D. The two differ when the slot does not start at the period start.
+6. **Two reference points.** [Current] TIMPANI-O places a TT slot so that it ends before period start + D (`timpani-o/src/global_scheduler.cpp`); TIMPANI-N publishes `t_dl` = slot start + D. The two differ when the slot does not start at the period start; D-DM-04 removes this difference.
 7. **Event-driven (L2, 008).** [Current] `DeadlineMonitor` (`timpani-n/src/deadline_monitor.cpp`) is one thread, `SCHED_FIFO` 97, period 1 ms, `CLOCK_MONOTONIC`. Each scan applies `timpani_evt_shm_mark_missed()` to every record of every slot of `/timpani_evt` that has a name. The loop of the monitor writes one line to the error stream when a clock read or the sleep fails, once per kind. `EvtFaultPoller` (period 100 ms; it sets no scheduling policy of its own) turns the slot counter into a DMISS report. The monitor takes only the Event object and is created only by the Event runtime, which TIMPANI-N does not start in the 011 Phase 0 mode (`timpani-n/src/main.cpp`).
 8. **Data-driven (009).** [Current] Only the client library side and a sample are in the code (`sample-apps/src`). No file under `timpani-n/src` refers to `/timpani_data`. No interface carries a chain anchor time, a Sink end record or a declared end-to-end deadline.
 9. **Report.** [Current] `FaultMonitor` (`timpani-n/src/fault_monitor.cpp`) counts DMISS per (workload hash, task hash). It reports when the count is greater than `current_limit` and the limit is greater than 0, once per workload through `DmissReportGate`, which TT and L2 use together. `clear_state()` clears counts, limits and the gate on every table apply. The FaultInfo message carries no Job identity, no deadline and no end time. The message from TIMPANI-N to TIMPANI-O carries the time of the report (`timestamp_ns`, set when it is sent); the message to Pullpiri has no time field.
@@ -353,7 +353,7 @@ The Project Leader decided the items of this table on 2026-12-28; OI-DM-05 had b
 | **OI-DM-11** | Trust boundary of the TT completion object: a wrong write by a faulty or hostile application. | **P1 trusts every application that maps the object** (§7). Protection is P2. | Project Leader | The trust assumption of §7 |
 | **OI-DM-12** | Task with no bound client, daemon down, worker exit; relation to FaultType WATCHDOG, which no TIMPANI-N code produces [Current]. The item also holds two limits of a daemon restart. An end write can pass the end write guard of the library (SRS-013-FR-L-004) before the daemon initializes the slot of the TT completion object and store after it. A task that waits only through the 009 wait functions binds again only after the application calls `ttsched_init()`. | **P2.** The two limits of a daemon restart stay known limits of P1. | Project Leader | REQ-013-TT-008 |
 | **OI-DM-13** | Legacy replacement race of issue #60: an old-table thread can publish into the new TT publication generation [Current]. In the legacy mode a release around a table publication may not be taken and is then counted as `expired` for a retained task (§3.1 item 5). | **Solved together with issue #60.** The limit stays in the legacy mode until then. | Project Leader, with the 011 owner | REQ-013-RTU-001 in the legacy mode; AC-013-07 |
-| **OI-DM-14** | Reference point of the TT deadline: slot start + D, as TIMPANI-N publishes it [Current], or period start + D, as TIMPANI-O admits it [Current]. | **Period start + D.** The change is a separate step after the first implementation of this set; until then `t_dl` is slot start + D (D-DM-04). | Project Leader | The value of the TT `t_dl`; the model does not depend on the answer (D-DM-04) |
+| **OI-DM-14** | Reference point of the TT deadline: slot start + D, as TIMPANI-N publishes it [Current], or period start + D, as TIMPANI-O admits it [Current]. | **Period start + D.** TIMPANI-O sets the value (PR [#134](https://github.com/eclipse-timpani/timpani26/pull/134)); without that change `t_dl` is slot start + D (D-DM-04). | Project Leader | The value of the TT `t_dl`; the model does not depend on the answer (D-DM-04) |
 
 ## 12. References
 
@@ -371,3 +371,4 @@ The Project Leader decided the items of this table on 2026-12-28; OI-DM-05 had b
 |:--|:--|:--|
 | 0.1 | 2026-12-25 | First draft for review (issue #59). |
 | 0.2 | 2026-12-28 | Project Leader decisions on OI-DM-01 to OI-DM-14 recorded (REQ-013 §11). |
+| 0.3 | 2026-12-30 | TT deadline value described as set by TIMPANI-O (period start + D, PR #134); state of the implementation updated. |
