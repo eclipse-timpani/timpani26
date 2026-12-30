@@ -21,6 +21,7 @@
 #include <vsomeip/vsomeip.hpp>
 
 #include "calc_workload.h"
+#include "memory_lock.h"
 #include "spsc_ring.h"
 
 /* Same real-time signal number as sample-apps/src/sample_apps.h's SIGNO_TT,
@@ -291,6 +292,9 @@ int main(int argc, char* argv[])
 
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
+
+    // Before any thread starts; the producer does not run without it.
+    if (!lock_process_memory("[mock_radar_producer]")) return 1;
 
     // Block our local periodic-timer signal in this (main) thread BEFORE
     // spawning the other threads, so they inherit the blocked mask.

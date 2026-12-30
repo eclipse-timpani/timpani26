@@ -19,6 +19,7 @@
 #include <vsomeip/vsomeip.hpp>
 
 #include "calc_workload.h"
+#include "memory_lock.h"
 #include "spsc_ring.h"
 
 /* Injected CPU time: above the 2 ms CBS budget but below the 5 ms deadline, so an unthrottled run is budget-exceeded only. */
@@ -285,6 +286,9 @@ int main(int argc, char* argv[])
 
     std::signal(SIGINT, signal_handler);
     std::signal(SIGTERM, signal_handler);
+
+    // Before any thread starts; the consumer does not run without it.
+    if (!lock_process_memory("[fcw]")) return 1;
 
     // The rx thread is the only poster of this source.
     event_source = timpani_evt_open(CBS_TASK_NAME);

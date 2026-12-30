@@ -37,8 +37,9 @@ StartLimitBurst=3
 # CAP_SYS_ADMIN: sched_ext, BPF map operations
 # CAP_SYS_NICE: Real-time priority (SCHED_FIFO), nice values
 # CAP_SYS_RESOURCE: setrlimit for memlock (BPF maps)
-CapabilityBoundingSet=CAP_BPF CAP_SYS_ADMIN CAP_SYS_NICE CAP_SYS_RESOURCE
-AmbientCapabilities=CAP_BPF CAP_SYS_ADMIN CAP_SYS_NICE CAP_SYS_RESOURCE
+# CAP_IPC_LOCK: mlockall at start (the daemon does not start without it)
+CapabilityBoundingSet=CAP_BPF CAP_SYS_ADMIN CAP_SYS_NICE CAP_SYS_RESOURCE CAP_IPC_LOCK
+AmbientCapabilities=CAP_BPF CAP_SYS_ADMIN CAP_SYS_NICE CAP_SYS_RESOURCE CAP_IPC_LOCK
 
 # Security hardening (allow necessary access)
 NoNewPrivileges=yes
