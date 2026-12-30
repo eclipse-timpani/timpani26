@@ -448,8 +448,8 @@ endif()
     set(CPACK_PACKAGE_VENDOR "LG Electronics")
     set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "TIMPANI Node Executor - Real-time Scheduler with BPF/sched_ext")
     set(CPACK_PACKAGE_DESCRIPTION "TIMPANI-N is a real-time task executor that uses eBPF and sched_ext for deterministic scheduling. It connects to TIMPANI-O orchestrator via gRPC to receive schedule tables and executes time-triggered tasks with microsecond precision.")
-    set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/mco-piccolo/timpani")
-    set(CPACK_PACKAGE_CONTACT "seokhee.han@lge.com")
+    set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/eclipse-timpani/timpani26")
+    set(CPACK_PACKAGE_CONTACT "Timpani Developers")
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
     set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/../LICENSE")
 
@@ -460,7 +460,7 @@ endif()
     # DEB Package Configuration
     # ============================================================================
 
-    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Seokhee Han <seokhee.han@lge.com>")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Timpani Developers")
     set(CPACK_DEBIAN_PACKAGE_SECTION "admin")
     set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 
