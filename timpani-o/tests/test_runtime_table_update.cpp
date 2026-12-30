@@ -337,19 +337,20 @@ TEST_F(Phase0Test, FourOperationsPreserveGridSlotsAndRepetitionsAfterClear)
 {
     Seed();
     const auto baseline = Confirmed();
+    // The deadline of a slot counts from its offset to period start + D.
     const std::vector<Slot> expected = {{"w1_fast", 0, 1000, 2000, 2},
-                                        {"w1_anchor", 1000, 8000, 9000, 2},
+                                        {"w1_anchor", 1000, 8000, 8000, 2},
                                         {"w1_fast", 10000, 1000, 2000, 2}};
     EXPECT_EQ(baseline.hyperperiod_us(), 20000u);
     EXPECT_EQ(slots(baseline, "W1"), expected);
     EXPECT_EQ(slots(baseline, "W2"),
-              (std::vector<Slot>{{"w2_task", 9000, 1000, 10000, 2}}));
+              (std::vector<Slot>{{"w2_task", 9000, 1000, 1000, 2}}));
     ASSERT_EQ(Add(w3()), 0);
     auto added = Send();
     EXPECT_EQ(slots(added, "W1"), expected);
     EXPECT_EQ(slots(added, "W2"), slots(baseline, "W2"));
     EXPECT_EQ(slots(added, "W3"),
-              (std::vector<Slot>{{"w3_task", 11000, 2000, 20000, 2}}));
+              (std::vector<Slot>{{"w3_task", 11000, 2000, 9000, 2}}));
     Ack(added);
     ASSERT_TRUE(server_->RemoveWorkload("W2"));
     const auto removed = Send();

@@ -469,8 +469,8 @@ void SchedInfoServer::DumpSchedInfo()
                     TLOG_DEBUG("      TT Slot: task_id=", slot.task_id(),
                                ", offset=", slot.offset_us(), "us",
                                ", duration=", slot.duration_us(), "us",
-                               ", deadline=", slot.deadline_us(), "us",
-                               ", CPU=", slot.cpu());
+                               ", deadline=", slot.deadline_us(),
+                               "us after offset", ", CPU=", slot.cpu());
                 }
                 for (int c = 0; c < layer.cbs_entries_size(); ++c) {
                     const auto& cbs = layer.cbs_entries(c);

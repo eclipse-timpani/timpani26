@@ -586,7 +586,10 @@ bool GlobalScheduler::place_tt_slots(
             slot.task_id     = task.task_id;
             slot.offset_us   = static_cast<uint32_t>(offset);
             slot.duration_us = task.wcet_us;
-            slot.deadline_us = task.deadline_us;
+            // The rest of the deadline at the slot start: the node adds it to
+            // the slot start and gets the frame end this slot was placed
+            // against (period start + D, DDR-013 D-DM-04).
+            slot.deadline_us = frame_end - slot.offset_us;
             slot.max_dmiss   = task.max_dmiss;
             slot.cpu         = cpu;
 
