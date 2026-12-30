@@ -12,7 +12,7 @@ report is plain text, one fact per line, so that two runs can be compared
 with diff. A request states which value it expects.
 
 The matched strings are the ones in timpani-n/src (main.cpp, bpf_loader.cpp,
-replenisher.cpp, replenish_report.cpp, fault_monitor.cpp,
+replenisher.cpp, replenish_report.cpp, fault_monitor.cpp, l2_cpu_check.h,
 tt_miss_reporter.cpp). A log of a build that does not print a line gives 0
 or "-" for it.
 
@@ -74,6 +74,10 @@ COUNTED_LINES = (
     ("cbs_tasks_registered", "[main] Registered CBS task in BPF: "),
     ("cbs_cpu_not_isolated", " is not an isolated CPU, no "),
     ("cbs_entries_rejected", "[main] CBS entry rejected"),
+    # l2_cpu_check.h l2_not_bound_line: one line per task and cause
+    ("l2_not_bound_lines", "[main] L2 task not bound: "),
+    # main.cpp run_late_binding_scan: one line per re-apply of the table
+    ("late_binding_found_lines", "[main] Late binding: found "),
     ("recovery_evictions", "[main] Evicting workload "),
     ("cbs_states_deleted", "[main] Deleted CBS state "),
     ("shutdown_seen", "Shutting down..."),
@@ -85,6 +89,10 @@ COUNTED_LINES = (
     # tt_miss_reporter.cpp:138 and main.cpp:75 at 4ae62c2 (feature 013)
     ("tt_counter_lines", "[TtMissReporter] TT counters: "),
     ("memory_locked", "[main] memory locked: mlockall("),
+    # tt_dmiss_decision.h tt_dmiss_not_reported_line and fault_send_result.h
+    # fault_not_sent_line (PR #121); not part of the DMISS keys below
+    ("tt_dmiss_not_reported", "[FaultMonitor] Dmiss not reported: "),
+    ("fault_reports_not_sent", "[main] Fault report not sent: "),
 )
 # The DMISS lines counted in the window, and the one that ends the reports
 # of a workload (fault_monitor.cpp:83-98).

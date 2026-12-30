@@ -33,7 +33,9 @@ from r_precheck_sys import (bound_udp_ports, listening_tcp_ports,
                             read_word)
 from r_proc import read_stamped
 
-EARLY_WATCH = ("sink", "o", "consumer", "producer", "n")
+# "o2": the second timpani-o of E-olost; a label that was not started, or
+# that the runner ended itself (E-olost, "o"), is not in ctx.children.
+EARLY_WATCH = ("sink", "o", "o2", "consumer", "producer", "n")
 SAMPLE_PREFIX = "sample "
 SINK_PREFIX = f"listening port={PORT_SINK} "
 O_LINES = (f"SchedInfoServer (with RecoveryService) listening on port "
@@ -137,11 +139,11 @@ def sink_ready(ctx: RunContext) -> bool:
         PORT_SINK in listening_tcp_ports(ctx.deps.roots.proc)
 
 
-def o_ready(ctx: RunContext) -> bool:
+def o_ready(ctx: RunContext, label: str = "o") -> bool:
     node = (f"Node: {NODE_NAME} | CPUs: {len(task_cpus(ctx.device))} |")
     cpus = f"Available CPUs: {node_cpu_text(ctx.device)}"
     ports = listening_tcp_ports(ctx.deps.roots.proc)
-    return has_all(texts_of(ctx.run_file("o.log")),
+    return has_all(texts_of(ctx.run_file(f"{label}.log")),
                    O_LINES + (node, cpus)) and \
         PORT_SCHEDINFO in ports and PORT_ORCHESTRATOR in ports
 

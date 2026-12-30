@@ -277,10 +277,11 @@ def test_late_t_run_binds_late_and_keeps_tt_cpu_free_of_other_threads(
 
 # ------------------------------------------- summary: the new CPU check
 
-def late_t_row(tmp_path, **result):
+def late_t_row(tmp_path, found="2", **result):
     run_dir = tb.make_b_run(tmp_path / "r", "B-norm-on", result={
         **tp1.NEW, **tp1.LATE_OK, "n_cbs_cpu": "2",
-        **{key: "2" for key in EXPECTED_KEYS}, **result})
+        **{key: "2" for key in EXPECTED_KEYS}, **result},
+        n={"late_binding_found_lines": found})
     run_dir.rename(run_dir.with_name(run_dir.name.replace("B-norm-on",
                                                           LATE_T)))
     return tb.row(tb.summarise(tmp_path), LATE_T)

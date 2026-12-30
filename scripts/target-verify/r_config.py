@@ -24,7 +24,7 @@ build directories); every even rep records a scheduler trace
 
 Series D (Deadline Miss Monitor, feature 013, faults made on purpose):
 D-late and D-hang, run one by one with r_case.py. Their code references
-are to commit 4ae62c2.
+are to commit a0e6e8d.
 """
 
 from __future__ import annotations
@@ -36,11 +36,12 @@ from pathlib import Path
 from typing import FrozenSet, Mapping, Optional, Tuple
 
 RUNNER_VERSION = 1
-# The source under test: branch verify/59-dm-lock, the head of PR #127
-# (b7e6770) merged with the memory lock (3191a5a). The tools are checked
-# out apart from it (Paths.tools_tree), at their own commit.
-CODE_COMMIT = "4ae62c268b5609dea0d08afa5601bc981b5d2468"
-CODE_COMMIT7 = "4ae62c2"
+# The source under test: the head of PR #127 (branch
+# feat/59-deadline-monitor), feature 013 merged with develop_1.0 at 98a2a98.
+# The tools are checked out apart from it (Paths.tools_tree), at their own
+# commit.
+CODE_COMMIT = "a0e6e8da32d1422796d4624a6aa73fb8beb29a8d"
+CODE_COMMIT7 = "a0e6e8d"
 # develop_1.0 before PR #87 (the "dev" tree of series S).
 DEV_COMMIT = "2487a6009725f7a22ecfbb4412e76690c7b2727c"
 COMMIT7_LEN = 7
@@ -146,6 +147,7 @@ B_WINDOW_S = 60                           # bundle B D6
 B_REPS = 1
 E_WINDOW_S = 30
 E_STOP_OFFSET_S = 25                      # S2 = window middle = T0+25 s
+OLOST_WINDOW_S = 15                       # E-olost: from "Node connected"
 # evttask options of the E cases (NOTES "case table"). The worker thread is
 # named cbs_task, so r_data/wl_both.yaml stays unchanged.
 EVT_BASE = ("--name", CBS_TASK, "--drain-ms", "5000")
@@ -157,7 +159,8 @@ EVT_FULL = EVT_BASE + ("--period-us", "40000", "--work-us", "10000",
                        "--burst", "12", "--burst-gap-us", "0")
 # Series D (feature 013, stage 2). Every TT Job of D-late needs more CPU
 # time than the 20 ms period and deadline of tt_task (r_data/wl_both.yaml):
-# mock_radar_producer.cpp:255, the option adds CPU time to every TT Job.
+# mock_radar_producer.cpp:255, the option adds CPU time to every TT Job. E-olost
+# uses it too.
 TT_OVERRUN = ("--tt-overrun-ms", "25")
 D_WINDOW_S = 30                           # as series E; S2 = T0+25 s
 D_REPS = 1
@@ -277,6 +280,12 @@ class Case:
     late_apps: bool = False   # start the applications after the table
     # SIGSTOP to the producer at S2, SIGCONT in the stop path (D-hang)
     freeze_producer: bool = False
+    # Start the consumer outside the run cgroup, without an affinity call,
+    # and move it in after the table (E-cpuset, r_case_cpuset.py).
+    consumer_outside: bool = False
+    # End timpani-o after the table, start the applications without it and
+    # start a second one later (E-olost, r_case_olost.py).
+    o_restart: bool = False
 
 
 @dataclass(frozen=True)
@@ -334,6 +343,17 @@ class Limits:
     # long after the last start. The 3 s judgement is in r_summary_b.py.
     late_app_delay_s: float = 5.0
     late_bind_wait_s: float = 10.0
+    # E-cpuset: how long the task stays blocked after the table, five
+    # scans of the 1 s late binding period of timpani-n.
+    cpuset_hold_s: float = 5.0
+    # E-olost. lost: timpani-n sees the closed connection at once. unsent:
+    # three misses of each task (tt_task one per 40 ms, cbs_task one per
+    # 250 ms) and the 100 ms tick of the fault poller. reconnect: its
+    # derivation is in r_case_olost.py.
+    olost_lost_wait_s: float = 10.0
+    olost_unsent_wait_s: float = 20.0
+    olost_hold_s: float = 5.0
+    olost_reconnect_s: float = 150.0
 
 
 @dataclass(frozen=True)
@@ -407,7 +427,9 @@ def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
           devices: FrozenSet[str] = ALL_DEVICES, pin_exact: bool = False,
           sampler: bool = True, app: str = APP_FCW,
           producer: bool = True, late_apps: bool = False,
+          consumer_outside: bool = False,
           producer_args: Tuple[str, ...] = (),
+          o_restart: bool = False,
           freeze_producer: bool = False) -> Case:
     return Case(name=name, build=build, layout=layout, workload=workload,
                 consumer=consumer, consumer_args=consumer_args,
@@ -415,6 +437,7 @@ def _case(name: str, build: str, layout: str, consumer_args: Tuple[str, ...],
                 stop_offset_s=stop_offset_s, devices=devices,
                 pin_exact=pin_exact, sampler=sampler, app=app,
                 producer=producer, late_apps=late_apps,
+                consumer_outside=consumer_outside, o_restart=o_restart,
                 freeze_producer=freeze_producer)
 
 
@@ -436,13 +459,17 @@ B_CASES: Tuple[Case, ...] = (
 
 def _e_case(name: str, evt_args: Tuple[str, ...],
             stop_offset_s: Optional[int] = None, workload: str = WL_BOTH,
-            producer: bool = True, layout: str = "L-C") -> Case:
+            producer: bool = True, layout: str = "L-C",
+            consumer_outside: bool = False, window_s: int = E_WINDOW_S,
+            producer_args: Tuple[str, ...] = (),
+            o_restart: bool = False) -> Case:
     """An E case: build and layout of B-lone-on (ON build, cbs_task alone
     on its CPU), evttask in place of the FCW consumer."""
-    return _case(name, "n-on-norm", layout, evt_args, E_WINDOW_S, B_REPS,
+    return _case(name, "n-on-norm", layout, evt_args, window_s, B_REPS,
                  workload=workload, stop_offset_s=stop_offset_s,
                  pin_exact=True, sampler=False, app=APP_EVT,
-                 producer=producer)
+                 producer=producer, consumer_outside=consumer_outside,
+                 producer_args=producer_args, o_restart=o_restart)
 
 
 E_CASES: Tuple[Case, ...] = (
@@ -462,21 +489,34 @@ E_CASES: Tuple[Case, ...] = (
 # whose node file has one CPU, so timpani-o can only place cbs_task on the
 # CPU the runner pins it to; B-late-t is B-late on layout L-T (the other
 # threads of the applications on the CPU of cbs_task, not of tt_task).
+# For the allowed-CPU check of timpani-n (FR-N-033, AC-008-19): E-cpuset is
+# E-norm with evttask outside the isolated cpuset when the table comes; the
+# runner moves it in cpuset_hold_s after the table (r_case_cpuset.py).
+# For the DMISS report that could not be sent (PR #121): E-olost ends
+# timpani-o after the table, lets both tasks miss their deadlines without
+# it, and starts a second timpani-o (r_case_olost.py). Layout L-T as in
+# B-late-t: evttask starts on the CPU of cbs_task, so the late binding
+# finds cbs_task where it may run and writes no "not bound" line.
 LATE_CASE = "B-late"
 LATE_T_CASE = "B-late-t"
 LATE_CASES = (LATE_CASE, LATE_T_CASE)
 L2ONLY_CASE = "E-l2only"
 L2ONLY_LAYOUT = "L-1"
+CPUSET_CASE = "E-cpuset"
+OLOST_CASE = "E-olost"
 LATE_T_LAYOUT = "L-T"
 # The P1 cases whose summary row judges the CPU of the CBS registration
 # against the runner's pin (r_summary_p1.check_cbs_cpu_is_table_cpu).
-TABLE_CPU_CASES = (L2ONLY_CASE, LATE_T_CASE)
+TABLE_CPU_CASES = (L2ONLY_CASE, LATE_T_CASE, OLOST_CASE)
 P1_CASES: Tuple[Case, ...] = (
     _b_case(LATE_CASE, "n-on-norm", "L-C", (), B_WINDOW_S, late_apps=True),
     _e_case(L2ONLY_CASE, EVT_NORM, workload=WL_L2ONLY, producer=False,
             layout=L2ONLY_LAYOUT),
     _b_case(LATE_T_CASE, "n-on-norm", LATE_T_LAYOUT, (), B_WINDOW_S,
             late_apps=True),
+    _e_case(CPUSET_CASE, EVT_NORM, consumer_outside=True),
+    _e_case(OLOST_CASE, EVT_MISS, layout=LATE_T_LAYOUT,
+            window_s=OLOST_WINDOW_S, producer_args=TT_OVERRUN, o_restart=True),
 )
 
 
@@ -640,7 +680,8 @@ def is_traced(series: Optional[str], rep: int) -> bool:
 
 # The series whose summary lists a run of a P1 case.
 P1_CASE_SERIES: Mapping[str, str] = types.MappingProxyType({
-    LATE_CASE: SERIES_B, LATE_T_CASE: SERIES_B, L2ONLY_CASE: SERIES_E})
+    LATE_CASE: SERIES_B, LATE_T_CASE: SERIES_B, L2ONLY_CASE: SERIES_E,
+    CPUSET_CASE: SERIES_E, OLOST_CASE: SERIES_E})
 
 
 def series_of_case(case_name: str) -> Optional[str]:

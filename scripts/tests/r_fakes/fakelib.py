@@ -13,13 +13,16 @@ read only by the fakes, never by production code.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import shutil
 import signal
 import sys
 import time
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import (Callable, Iterable, Iterator, List, Optional, Sequence,
+                    Tuple)
 
 FIELDS_AFTER_COMM = 50          # stat fields 3..52
 FIELD_PROCESSOR = 39
@@ -60,6 +63,14 @@ def say(text: str, stream=None) -> None:
     out = stream or sys.stdout
     out.write(text + "\n")
     out.flush()
+
+
+def say_memory_locked(prefix: str, stream=None) -> None:
+    """Mode mem_lock: the line of the source with PR #128 (main.cpp of
+    timpani-n, memory_lock.h, evttask.c)."""
+    if has("mem_lock"):
+        say(f"{prefix} memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)",
+            stream)
 
 
 def stat_text(tid: int, comm: str, last_cpu: int, policy: int = 0,
@@ -135,15 +146,25 @@ def find_tid(comm: str) -> Optional[Tuple[int, int]]:
     return None
 
 
+@contextlib.contextmanager
+def stat_lock(shared_dir: Path) -> Iterator[None]:
+    """One writer at a time for the stat files of the fake /proc: the fake
+    timpani-n sets a policy while the fake kernel (world.py) changes the
+    CPUs of the same thread, and each rewrites the whole file."""
+    with open(shared_dir / "stat.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def set_policy(pid: int, tid: int, policy: int,
                rt_priority: int = 0) -> None:
     task = proc() / str(pid) / "task" / str(tid)
-    text = (task / "stat").read_text()
-    head, _, rest = text.rpartition(")")
-    fields = rest.split()
-    fields[FIELD_POLICY - FIRST_FIELD] = str(policy)
-    fields[FIELD_RT_PRIORITY - FIRST_FIELD] = str(rt_priority)
-    atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
+    with stat_lock(shared()):
+        head, _, rest = (task / "stat").read_text().rpartition(")")
+        fields = rest.split()
+        fields[FIELD_POLICY - FIRST_FIELD] = str(policy)
+        fields[FIELD_RT_PRIORITY - FIRST_FIELD] = str(rt_priority)
+        atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
 
 
 def add_run_time(pid: int, tid: int, run_ns: int) -> None:

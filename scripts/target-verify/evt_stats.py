@@ -127,12 +127,14 @@ def report_pairs(lines: Sequence[Line], task: str) -> Pairs:
 
 
 def poller_pairs(lines: Sequence[Line], task: str) -> Pairs:
-    dmiss = [d for d in (lp.dmiss_line(line.text) for line in lines)
-             if d is not None and d.task == task]
+    found = [(line.t_us, lp.dmiss_line(line.text)) for line in lines]
+    ours = [(t, d) for t, d in found if d is not None and d.task == task]
+    dmiss = [d for _, d in ours]
     reported = [d.dmiss for d in dmiss if d.reported]
     over = [o for o in (lp.overflow_line(line.text) for line in lines)
             if o is not None and o.task == task]
     return (("n_dmiss_lines", str(len(dmiss))),
+            ("n_dmiss_first_unix", unix(ours[0][0] if ours else None)),
             ("n_dmiss_last", _text(dmiss[-1].dmiss if dmiss else None)),
             ("n_dmiss_reported_lines", str(len(reported))),
             ("n_dmiss_reported_value", lp.counts_text(tuple(reported))),

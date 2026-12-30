@@ -27,7 +27,8 @@ r_summary.run_checks to the checks of every run:
   task in BPF: cbs_task ... cpu=<n>" (result.txt n_cbs_cpu) equals the
   CPU the runner expects for cbs_task in every snapshot
   (cbs_task_expected_cpus_S0..S3), so the run shows cbs_task on the CPU
-  of the table (verdict 3.4).
+  of the table (verdict 3.4). E-olost has it too (layout of B-late-t).
+- The allowed-CPU check of timpani-n: r_summary_l2.py.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ from r_summary_b import BUDGET_CASES, is_b_case
 from r_summary_core import (PASS, RECORD, Check, Run, check_keys, equals,
                             value)
 from r_summary_e import is_e_case
+from r_summary_l2 import L2_RECORDS, l2_checks
+from r_summary_olost import OLOST_RECORDS
 
 TREE_NEW = "new"
 TREE_UNKNOWN = "unknown"
@@ -171,7 +174,7 @@ def adjust(run: Run, checks: Sequence[Check]) -> Tuple[Check, ...]:
         adjusted += late_checks(run)
     if run.case in TABLE_CPU_CASES:
         adjusted.append(check_cbs_cpu_is_table_cpu(run))
-    return tuple(adjusted)
+    return tuple(adjusted + l2_checks(run))
 
 
 # ---------------------------------------------------------------- records
@@ -181,9 +184,15 @@ IDENTITY_RECORDS: Tuple[Key, ...] = tuple(
     for part in ("tasks", "node_time_ns_last"))
 LATE_RECORDS: Tuple[Key, ...] = tuple(("R", k) for k in (
     "late_unresolved_lines", "late_found_lines", "late_done_after_app_s"))
+# The memory lock line of each program (r_case_steps.note_memory_lock) and
+# the lines of a report that was not sent or held back (timpani-n).
+RUN_RECORDS: Tuple[Key, ...] = (("R", "tree_kind"),) + tuple(
+    ("R", f"memory_locked_lines_{label}")
+    for label in ("n", "producer", "consumer")) + (
+    ("N", "fault_reports_not_sent"), ("N", "tt_dmiss_not_reported"))
 P1_RECORDS: Tuple[Tuple[Callable[[str], bool], Tuple[Key, ...]], ...] = (
-    (lambda c: is_b_case(c) or is_e_case(c), (("R", "tree_kind"),)),
+    (lambda c: is_b_case(c) or is_e_case(c), RUN_RECORDS),
     (lambda c: c in BUDGET_CASES or is_e_case(c), IDENTITY_RECORDS),
     (lambda c: c in LATE_CASES, LATE_RECORDS),
     (lambda c: c in TABLE_CPU_CASES, (N_CBS_CPU,)),
-)
+) + L2_RECORDS + OLOST_RECORDS

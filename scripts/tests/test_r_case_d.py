@@ -90,7 +90,7 @@ def test_monitor_lines_of_timpani_n_reach_n_stats(late):
 
     assert (stats["tt_final_lines"], stats["tt_missed"], stats["tt_open"],
             stats["tt_scans"], stats["memory_locked"]) == (
-                "1", "39", "1", "2000", "1")
+                "1", "39", "1", "2000", "0")
     assert float(stats["tt_dmiss_first_unix"]) > 0
 
 

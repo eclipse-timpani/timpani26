@@ -23,12 +23,15 @@ yet is applied with the lines of main.cpp apply_table_from_o
 ("Table applied with unresolved task(s): "), and each tick binds the
 tasks that appeared ("Late binding: found ", the registration lines,
 "Late binding done: unresolved=<names or ->"), with no second
-TableApplied, as run_late_binding_scan does.
+TableApplied, as run_late_binding_scan does. With mode l2_check (the
+source at a0e6e8d) every table goes that way, tasks that exist are bound
+at once, and cbs_task only when it may run on its CPU (fake_l2_check.py,
+which has the modes l2_*). Mode olost: fake_olost.py.
 Modes: n_ignores_sigint, n_ignores_sigterm, n_no_enable, n_bpf_fails,
 task_not_found, two_tables, n_no_gpdata_file, n_exits_on_recovery,
-evt_object, late_binding, tt_monitor (the memory lock line of main.cpp:75
-at start, a SCHED_FIFO 97 thread that uses CPU time, and the final lines
-of the Deadline Miss Monitor at stop, tt_miss_reporter.cpp:141-180).
+evt_object, late_binding, l2_check, tt_monitor (a SCHED_FIFO 97 thread that
+uses CPU time, and the final lines of the Deadline Miss Monitor at stop,
+tt_miss_reporter.cpp:141-180).
 """
 import os
 import signal
@@ -36,6 +39,8 @@ import struct
 import sys
 import time
 
+import fake_l2_check
+import fake_olost
 import fakelib as fk
 
 N_ALLOWED = "0-1"
@@ -48,7 +53,6 @@ FINAL_STATS = ("[main] Backup replenisher stats: running=1 runs=3 kicks=0 "
                "late_le_100us=0 late_le_500us=0 late_le_1000us=0 "
                "late_le_5000us=0 late_gt_5000us=0 final=1")
 EARLY_DMISS = "[FaultMonitor] Dmiss within limit: task_hash=0x1 dmiss=1/2"
-MEMORY_LOCKED = "[main] memory locked: mlockall(MCL_CURRENT | MCL_FUTURE)"
 TT_FINAL = ("[TtMissReporter] TT final counters: idx=0 workload_hash=0x1 "
             "task_hash=0x2 owner_epoch=1 released=100 on_time=60 late=1 "
             "expired=38 unjudged=0 closed_by_update=0 unbound=0")
@@ -145,6 +149,54 @@ def wanted(ids):
             if wid in ids]
 
 
+def bind_present(names, state):
+    """Bind the tasks that exist (and, with l2_check, may run on their
+    CPU); the names left over."""
+    left = []
+    for name in names:
+        task = fk.find_tid(name)
+        if task is None:
+            fk.say(NOT_FOUND[name], sys.stderr)
+            left.append(name)
+        elif name == "tt_task":
+            say_tt(task)
+        elif fk.has("l2_check") and not fake_l2_check.may_bind(
+                task, table_cbs_cpu(), state):
+            left.append(name)
+        else:
+            say_cbs(task)
+    return left
+
+
+def apply_checked(ids, state, number=1):
+    """A table of the source with the allowed-CPU check."""
+    fk.say("[main] Received table: 1 hyperperiod=180000us partitions=2")
+    left = bind_present(wanted(ids), state)
+    if left:
+        fk.say("[main] Table applied with unresolved task(s): " +
+               ",".join(left))
+    state["ids"], state["unresolved"] = ids, left
+    (fk.shared() / f"applied_{number}").write_text("")
+
+
+def apply_tables(ids, state):
+    """One table, or with l2_two_tables the TT workload alone first (the
+    two calls of mock_pullpiri on both sides of a poll of timpani-o)."""
+    if not fk.has("l2_two_tables"):
+        apply_checked(ids, state)
+        return
+    apply_checked([TT_ID], state)
+    time.sleep(0.3)
+    apply_checked(ids, state, 2)
+
+
+def is_found(name, state):
+    task = fk.find_tid(name)
+    if task is None or name != "cbs_task" or not fk.has("l2_check"):
+        return task is not None
+    return fake_l2_check.may_bind(task, table_cbs_cpu(), state)
+
+
 def apply_late(ids, state):
     """A table before its tasks: unresolved names, TableApplied success."""
     names = [name for name in wanted(ids) if fk.find_tid(name) is None]
@@ -156,24 +208,26 @@ def apply_late(ids, state):
 
 
 def late_scan(state):
-    found = [n for n in state.get("unresolved", ()) if fk.find_tid(n)]
+    found = [n for n in state.get("unresolved", ()) if is_found(n, state)]
+    if fk.has("l2_reapplies") and state.get("bound"):
+        found = ["cbs_task"]
     if not found:
         return
     fk.say(f"[main] Late binding: found {','.join(found)}; applying the "
            "stored table again")
-    present = {n: fk.find_tid(n) for n in wanted(state["ids"])}
-    if present.get("tt_task"):
-        say_tt(present["tt_task"])
-    if present.get("cbs_task"):
-        say_cbs(present["cbs_task"])
-    state["unresolved"] = [n for n, tid in present.items() if tid is None]
+    if fk.has("olost"):       # main.cpp apply_full_table, every apply
+        fk.say(fake_olost.RECEIVED)
+    if fk.has("l2_apply_error"):
+        fk.say("[main] Late binding apply error: CBS state update failed: "
+               "cbs_task", sys.stderr)
+    state["unresolved"] = bind_present(wanted(state["ids"]), state)
+    state["bound"] = not state["unresolved"]
     fk.say("[main] Late binding done: unresolved=" +
            (",".join(state["unresolved"]) or "-"))
 
 
 def start_monitor(pid, tid):
     if fk.has("tt_monitor"):
-        fk.say(MEMORY_LOCKED)
         fk.set_policy(pid, tid, MONITOR_POLICY, MONITOR_PRIORITY)
 
 
@@ -190,6 +244,7 @@ def main():
                          (signal.SIGTERM, "n_ignores_sigterm")):
         if not fk.has(mode):
             fk.on_signals(lambda num: detach_and_exit(0), [number])
+    fk.say_memory_locked("[main]")
     if fk.has("n_bpf_fails"):
         # The runner answers the line with its stop signal: the status
         # stays 1 also when the signal arrives before the exit.
@@ -212,7 +267,9 @@ def main():
     state = {}
     if fk.wait_file(fk.shared() / "injected", 60):
         ids = (fk.shared() / "injected").read_text().split()
-        if fk.has("late_binding"):
+        if fk.has("l2_check"):
+            apply_tables(ids, state)
+        elif fk.has("late_binding"):
             apply_late(ids, state)
         else:
             register(ids)
@@ -224,6 +281,8 @@ def main():
         late_scan(state)
         if fk.has("tt_monitor"):
             fk.add_run_time(pid, monitor, MONITOR_SLICE_NS)
+        if fk.has("olost"):
+            fake_olost.n_tick(state)
 
     fk.sleep_forever(tick)
 

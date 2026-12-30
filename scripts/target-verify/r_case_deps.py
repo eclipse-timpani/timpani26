@@ -28,6 +28,7 @@ from typing import Callable, FrozenSet, Mapping, Optional, Tuple
 from r_config import (ALLOW_SIGKILL_TIMPANI_N, DEFAULT_CONFIG, Roots,
                       RunnerConfig, paths_for)
 from r_place_cpus import format_cpu_list
+from r_place_exec import write_procs
 from r_precheck import ProbeResult
 from r_precheck_sys import our_processes
 from r_proc import REAL_CLOCK, Clock
@@ -40,13 +41,20 @@ PROBE_FAILED = -1
 PLACE_EXEC = "r_place_exec.py"
 NO_BYTECODE_ENV = (("PYTHONDONTWRITEBYTECODE", "1"),)
 
+
 ScanFn = Callable[[Path], Tuple[Tuple[str, int], ...]]
+
+
+def join_cgroup(directory: Path, pid: int) -> None:
+    """Move the process pid with all its threads into the cgroup."""
+    write_procs(directory / "cgroup.procs", f"{pid}\n")
 
 
 @dataclass(frozen=True)
 class CgroupOps:
     mkdir: Callable[[Path], None]
     rmdir: Callable[[Path], None]
+    join: Callable[[Path, int], None] = join_cgroup
 
 
 @dataclass(frozen=True)

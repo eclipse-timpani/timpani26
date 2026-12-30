@@ -139,7 +139,8 @@ def _reported_once(threshold: str, forwarded: str, without_dmiss: str,
 
 def monitor_checks(run: Run) -> List[Check]:
     """The checks of both cases: every release has a verdict, one report,
-    a monitor that scanned all the time, a daemon with locked memory."""
+    a monitor that scanned all the time. The memory lock is a record: the
+    pinned source has none (PR #128)."""
     unjudged_max = HANG_UNJUDGED_MAX if run.case == D_HANG_CASE else 0
     return [
         check_keys("check_tt_final", run, (("N", "tt_final_lines"),),
@@ -156,8 +157,6 @@ def monitor_checks(run: Run) -> List[Check]:
         check_keys("check_scan", run, (("N", "tt_scans"), T0, WINDOW_END),
                    lambda scans, t0, end: int(scans) >=
                    SCAN_SHARE * SCANS_PER_S * (float(end) - float(t0))),
-        check_keys("check_memory_locked", run, (("N", "memory_locked"),),
-                   equals("1")),
     ]
 
 
@@ -247,7 +246,8 @@ D_RECORD_KEYS: Tuple[Key, ...] = (
         "tt_dmiss_threshold", "tt_dmiss_lines_in_window",
         "tt_dmiss_threshold_before_window", "tt_dmiss_first_unix",
         "tt_dmiss_threshold_first_unix", "faults_forwarded",
-        "faults_forwarded_without_dmiss", "tables_received"))
+        "faults_forwarded_without_dmiss", "tables_received",
+        "tt_dmiss_not_reported", "memory_locked"))
     + tuple(("O", f"o_faults_received_type_{t}")
             for t in ("0", "1", "2", "3", "4", "other"))
     + (("O", "o_fault_type_1_task_counts"), SINK_FAULTS, SINK_DMISS,

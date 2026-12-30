@@ -2,8 +2,9 @@
 # SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
 # SPDX-License-Identifier: MIT
 """Fake evttask (sample-apps/src/evttask.c): threads evttask, cbs_task
-(--name) and evt_poster, no output until SIGINT, then the EVTTASK summary
-line (evttask.c:556-561) and exit 0. Mode: evttask_wrong_threads."""
+(--name) and evt_poster, no output until SIGINT (with mode mem_lock the
+memory lock line first), then the EVTTASK summary line (evttask.c:556-561)
+and exit 0. Mode: evttask_wrong_threads."""
 import os
 import signal
 import sys
@@ -25,6 +26,7 @@ def main():
                (pid * 10 + 1, "evt_poster", allowed)]
     if not fk.has("evttask_wrong_threads"):
         threads.append((pid * 10 + 2, name, allowed))
+    fk.say_memory_locked("evttask:", sys.stderr)
     fk.write_process(sys.argv, threads)
     fk.on_signals(lambda num: (fk.say(SUMMARY.format(name=name)),
                                fk.exit_cleanly(0)), [signal.SIGINT])

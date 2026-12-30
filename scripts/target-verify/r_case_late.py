@@ -89,8 +89,10 @@ def applied_stamp(ctx: RunContext) -> Optional[float]:
     return applied[0] if applied else None
 
 
-def _wait(ctx: RunContext, is_ready, limit_s: float,
-          failures=()) -> Optional[str]:
+def wait_watching(ctx: RunContext, is_ready, limit_s: float,
+                  failures=()) -> Optional[str]:
+    """Wait for a condition; the abort watches the started processes and
+    the failure lines. None, or the miss detail."""
     result = wait_until(is_ready, ready.abort_for(ctx, None, failures),
                         limit_s, ctx.deps.clock, ctx.limits.poll_s)
     return None if result.ok else result.reason
@@ -99,8 +101,8 @@ def _wait(ctx: RunContext, is_ready, limit_s: float,
 def wait_first_table(ctx: RunContext) -> Optional[str]:
     failures = (("o.log", ready.TABLE_FAILURES_O),
                 ("n.log", TABLE_FAILURES_N))
-    detail = _wait(ctx, lambda: applied_stamp(ctx) is not None,
-                   ctx.limits.table_ready_s, failures)
+    detail = wait_watching(ctx, lambda: applied_stamp(ctx) is not None,
+                           ctx.limits.table_ready_s, failures)
     stamp = applied_stamp(ctx)
     ctx.note("late_table_applied_ok", int(stamp is not None))
     ctx.note("late_table_applied_unix", NA if stamp is None else fmt6(stamp))
@@ -114,8 +116,9 @@ def wait_app_delay(ctx: RunContext) -> Optional[str]:
     if start is None:
         return "no applied table"
     target = start + ctx.limits.late_app_delay_s
-    return _wait(ctx, lambda: ctx.wall() >= target,
-                 ctx.limits.late_app_delay_s + ctx.limits.table_ready_s)
+    return wait_watching(
+        ctx, lambda: ctx.wall() >= target,
+        ctx.limits.late_app_delay_s + ctx.limits.table_ready_s)
 
 
 def last_app_start(ctx: RunContext) -> Optional[float]:
@@ -141,9 +144,9 @@ def wait_late_binding(ctx: RunContext, with_tt: bool, with_cbs: bool
     since = last_app_start(ctx)
     if since is None:
         return "no application started", None
-    detail = _wait(ctx, lambda: _bound(ctx, with_tt, with_cbs, since)
-                   is not None, ctx.limits.late_bind_wait_s,
-                   (("n.log", TABLE_FAILURES_N),))
+    detail = wait_watching(
+        ctx, lambda: _bound(ctx, with_tt, with_cbs, since) is not None,
+        ctx.limits.late_bind_wait_s, (("n.log", TABLE_FAILURES_N),))
     for key, value in late_keys(late_facts(_n_lines(ctx)), since):
         ctx.note(key, value)
     return detail, _bound(ctx, with_tt, with_cbs, since)

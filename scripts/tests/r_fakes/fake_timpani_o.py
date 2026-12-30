@@ -15,7 +15,10 @@ the table (the TT task takes the first), else the first CPU. It ignores
 SIGINT, so the tests show that the runner stops timpani-o with SIGTERM
 (runner.md 6.6 step 4); SIGTERM ends it by the default action, as for
 the real program (no handler, timpani-o/src/main.cpp:210).
-Modes: o_never_listens, o_bad_config, table_fails.
+In mode olost a second instance of the run answers as a timpani-o without a
+schedule (fake_olost.py).
+Modes: o_never_listens, o2_never_listens, o_bad_config, table_fails,
+table_never (no TableApplied line).
 """
 import os
 import re
@@ -23,6 +26,7 @@ import signal
 import sys
 import time
 
+import fake_olost
 import fakelib as fk
 
 
@@ -51,7 +55,8 @@ def main():
     if fk.has("o_bad_config"):
         log("Failed to load node configuration")
         fk.exit_cleanly(1)
-    if fk.has("o_never_listens"):
+    second = fake_olost.is_second_o()
+    if fk.has("o2_never_listens" if second else "o_never_listens"):
         fk.sleep_forever()
     cpus = node_cpus(fk.option(argv, "-c"))
     log("SchedInfoServer (with RecoveryService) listening on port 50052")
@@ -62,6 +67,10 @@ def main():
     fk.add_net_row("tcp", 50052, "0A")
     fk.add_net_row("tcp", 50060, "0A")
     state = {"connected": False, "injected": False, "applied": 0}
+
+    if second:
+        fk.atomic_write(fk.shared() / "o2_ready", "")
+        fk.sleep_forever(lambda: fake_olost.second_o_tick(state))
 
     def tick():
         shared = fk.shared()
@@ -80,9 +89,12 @@ def main():
                        "(util 0.10)")
                 # The table to timpani-n carries this CPU (partition_cpu).
                 fk.atomic_write(shared / "o_cbs_cpu", str(cbs_cpu))
-        while (shared / f"applied_{state['applied'] + 1}").exists():
+        while not fk.has("table_never") and \
+                (shared / f"applied_{state['applied'] + 1}").exists():
             state["applied"] += 1
-            ok = 0 if fk.has("table_fails") else 1
+            failed = fk.has("table_fails") or (
+                fk.has("table2_fails") and state["applied"] == 2)
+            ok = 0 if failed else 1
             fk.say(f"[Orchestrator] TableApplied from t26s2 "
                    f"table=t{state['applied']} success={ok}")
 

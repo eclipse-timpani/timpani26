@@ -48,6 +48,7 @@ def main():
     if overrun:
         lines.insert(0, (f"[mock_radar_producer] Injected TT overrun: "
                          f"+{overrun} ms CPU per period", None))
+    fk.say_memory_locked("[mock_radar_producer]")
     fake_apps.create_shm("timpani_ttsched")
     fake_apps.run(threads, lines, "[radar]", frame_text=frame_text())
 

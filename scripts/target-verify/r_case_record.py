@@ -38,6 +38,7 @@ CLOCK_FILE = "clock.txt"
 STAT_KEYS = ("n_stats", "o_stats", "app_stats", "irq_stats", "kmsg_stats",
              "gp_stats", "gpev_tt", "gpev_cbs")
 EVT_STATS_KEY = "evt_stats"           # series E only, after STAT_KEYS
+O2_STATS_KEY = "o2_stats"             # E-olost only, after EVT_STATS_KEY
 
 
 def fmt3(value: Optional[float]) -> str:
@@ -206,6 +207,7 @@ class StatInputs:
     consumer: bool
     cpus: str                                # "<TT>,<CBS>[,<extra>]"
     evt: bool = False                        # a series E case
+    o_restart: bool = False                  # E-olost: there is an o2.log
 
 
 @dataclass(frozen=True)
@@ -296,14 +298,21 @@ def stat_calls(inputs: StatInputs) -> Tuple[StatCall, ...]:
                   for key in STAT_KEYS)
     if not inputs.evt:
         return calls
-    return calls + (StatCall(EVT_STATS_KEY, f"{EVT_STATS_KEY}.txt",
-                             _evt_call(inputs)),)
+    calls += (StatCall(EVT_STATS_KEY, f"{EVT_STATS_KEY}.txt",
+                       _evt_call(inputs)),)
+    if not inputs.o_restart:
+        return calls
+    return calls + (StatCall(O2_STATS_KEY, f"{O2_STATS_KEY}.txt",
+                             _tool(inputs, "o_log_stats.py", "o2.log")
+                             if _have(inputs, "o2.log") else None),)
 
 
 def _evt_call(inputs: StatInputs) -> Tuple[str, ...]:
-    """evt_stats.py over the run files; a missing file gives n/a keys."""
+    """evt_stats.py over the run files; a missing file gives n/a keys. In
+    E-olost every fault goes to the second timpani-o."""
+    o_log = "o2.log" if inputs.o_restart else "o.log"
     return _tool(inputs, "evt_stats.py", "--task", CBS_TASK,
-                 "--app", "consumer.log", "--n", "n.log", "--o", "o.log",
+                 "--app", "consumer.log", "--n", "n.log", "--o", o_log,
                  "--sink", "sink.txt", "--slot", "evt_slot.txt",
                  "--slot-mid", "evt_slot_mid.txt")
 

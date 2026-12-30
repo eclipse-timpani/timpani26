@@ -7,10 +7,10 @@ runs, stops only what was started, in a fixed order:
  1 timpani-n: SIGINT, SIGTERM, then SIGKILL (OPEN-3) -> timpani_n_sigkill
  2 wait for sched_ext "disabled"
  3 producer, then consumer: SIGINT, SIGTERM, SIGKILL (C-1: same limits)
- 4 mock, recovery, timpani-o, sink, scx_watch, clock sampler (each only
-   if started; no bundle B case starts recovery or the clock sampler):
-   SIGTERM, SIGKILL
- 5 the log reader, then tree_kind   6 env_after   7 rmdir of the run cgroup
+ 4 mock, recovery, timpani-o (o2: the second one of E-olost), sink,
+   scx_watch, clock sampler (each only if started; no bundle B case starts
+   recovery or the clock sampler): SIGTERM, SIGKILL
+ 5 the log reader, then tree_kind and the memory lock lines   6 env_after   7 rmdir of the run cgroup
  8 final scan of our processes -> left_running
  9 /dev/shm timpani files: recorded, then removed (only if no example
    process is left)   9b final state
@@ -24,6 +24,11 @@ A series S run has three more steps (r_case_trace.py): trace_off first,
 trace_save (save the trace, remove the instances) after the final state
 and stall (stall keys, trace excerpt) after the statistics.
 
+E-cpuset (consumer_outside) has the step cpuset before the placement: the
+DMISS lines of tt_task around the binding, from the complete n.log.
+E-olost (o_restart) has the step olost there: its facts from the complete
+logs (r_olost_facts.py).
+
 Each step runs on its own; a failing step is recorded and the next runs.
 """
 
@@ -36,6 +41,8 @@ from pathlib import Path
 from typing import (Callable, FrozenSet, List, Mapping, Optional, Sequence,
                     Tuple)
 
+import r_case_cpuset
+import r_case_olost
 import r_case_trace
 from r_case_ctx import RunContext
 from r_case_evt import is_evt_case, stop_evt_app
@@ -45,7 +52,7 @@ from r_case_record import (NA, StatInputs, fmt3, parse_scx,
                            scx_changes_before_stop,
                            scx_disabled_after_stop_s, scx_enabled_until_stop,
                            stat_calls)
-from r_case_steps import note_tree_kind, run_env
+from r_case_steps import note_memory_lock, note_tree_kind, run_env
 from r_case_threads import note_thread_keys
 from r_config import (APP_FCW, RT_CGROUP, RUN_CGROUP, SHM_FILES,
                       SHM_MAGIC_BYTES, STATE_DISABLED, Limits,
@@ -58,7 +65,7 @@ from r_place_report import (Registrations, format_placement,
 from r_proc import StopStep, run_tool, stop_child, wait_until
 
 APP_LABELS = ("producer", "consumer")
-TOOL_LABELS = ("mock", "recovery", "o", "sink", "scx", "clock")
+TOOL_LABELS = ("mock", "recovery", "o", "o2", "sink", "scx", "clock")
 EXAMPLE_NAMES = ("fcw_consumer", "mock_radar_producer", "evttask")
 GPDATA_FILE = "t26s2.gpdata"
 UNREADABLE = "unreadable"
@@ -138,6 +145,7 @@ def stop_reader(ctx: RunContext) -> None:
     for key, value in ctx.reader.report():
         ctx.note(key, value)
     note_tree_kind(ctx)
+    note_memory_lock(ctx)
     if ctx.reader.error is not None and \
             ctx.result in ("completed", "exited_early"):
         ctx.note("error", f"log reader: {ctx.reader.error}")
@@ -301,7 +309,7 @@ def statistics(ctx: RunContext) -> None:
                         window=ctx.window, gpdata=ctx.build.gpdata,
                         consumer=ctx.case.consumer and
                         ctx.case.app == APP_FCW, cpus=_stat_cpus(ctx),
-                        evt=is_evt_case(ctx))
+                        evt=is_evt_case(ctx), o_restart=ctx.case.o_restart)
     for call in stat_calls(inputs):
         if call.argv is None:
             ctx.note(f"{call.key}_exit_status", "skipped")
@@ -370,6 +378,12 @@ def run_stop_path(ctx: RunContext) -> None:
         if is_evt_case(ctx) else ())
     resume: Steps = ((("resume", lambda: resume_producer(ctx)),)
                      if ctx.case.freeze_producer else ())
+    cpuset: Steps = (
+        (("cpuset", lambda: r_case_cpuset.note_tt_dmiss(ctx)),)
+        if ctx.case.consumer_outside else ())
+    olost: Steps = (
+        (("olost", lambda: r_case_olost.note_facts(ctx)),)
+        if ctx.case.o_restart else ())
     trace_first: Steps = ()
     trace_save: Steps = ()
     stall: Steps = ()
@@ -384,7 +398,7 @@ def run_stop_path(ctx: RunContext) -> None:
         ("env_after", lambda: env_after(ctx)),
         ("cgroup", lambda: remove_cgroup(ctx)),
         ("scan", lambda: final_scan(ctx)), ("shm", lambda: clean_shm(ctx)),
-        ("final_state", lambda: final_state(ctx))) + trace_save + (
+        ("final_state", lambda: final_state(ctx))) + trace_save + cpuset + olost + (
         ("placement", lambda: write_placement(ctx)),
         ("statistics", lambda: statistics(ctx))) + stall + (
         ("scx", lambda: scx_keys(ctx, stop_started)),

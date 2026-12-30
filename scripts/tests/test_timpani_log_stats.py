@@ -83,7 +83,10 @@ def test_normal_run_reports_no_failure():
     for key in ("bpf_load_failed", "replenisher_probe_failed",
                 "replenisher_start_failed", "replenisher_not_running",
                 "replenisher_fifo_not_applied", "cbs_cpu_not_isolated",
-                "cbs_entries_rejected", "recovery_evictions"):
+                "cbs_entries_rejected", "l2_not_bound_lines",
+                "late_binding_found_lines",
+                "tt_dmiss_not_reported", "fault_reports_not_sent",
+                "recovery_evictions"):
         assert value_of(report, key) == "0", key
     assert value_of(report, "kick_runs_failed_last") == "-"
     assert value_of(report, "slowed_down_last") == "-"
@@ -126,6 +129,16 @@ def test_same_cbs_task_registered_twice_is_listed_once_but_counted_twice():
      "cbs_task", "cbs_cpu_not_isolated"),
     ("[main] CBS entry rejected, budget=0us period=20000us: cbs_task",
      "cbs_entries_rejected"),
+    ("[main] L2 task not bound: task=cbs_task cpu=2 allowed=0-1 "
+     "reason=CPU_NOT_ALLOWED", "l2_not_bound_lines"),
+    ("[main] Late binding: found cbs_task; applying the stored table again",
+     "late_binding_found_lines"),
+    ("[FaultMonitor] Dmiss not reported: workload_hash=0x1 task_hash=0x2 "
+     "dmiss=5 limit=2: workload already reported a deadline miss",
+     "tt_dmiss_not_reported"),
+    ("[main] Fault report not sent: type=DMISS task=cbs_task "
+     "workload_hash=0x1 task_hash=0x2 reason=NOT_CONNECTED",
+     "fault_reports_not_sent"),
     ("[main] Evicting workload verify_wl_cbs", "recovery_evictions"),
     ("[main] Deleted CBS state [key=0x1f] from BPF.", "cbs_states_deleted"),
 ])
