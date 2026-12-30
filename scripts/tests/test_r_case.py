@@ -267,7 +267,8 @@ def test_run_case_window_starts_settle_seconds_after_t0(completed):
     end = float(values["window_end_unix"])
     assert start == pytest.approx(t0 + fw.TEST_LIMITS.settle_s, abs=1e-6)
     assert end == pytest.approx(start + fw.TEST_WINDOW_S, abs=1e-6)
-    assert float(values["s3_unix"]) >= end
+    # s3_unix is rounded to 1 ms, window_end_unix to 1 us.
+    assert float(values["s3_unix"]) >= end - 0.001
     irq_t = float(completed.text("irq_start.txt").splitlines()[1]
                   .split("=")[1])
     assert irq_t >= start
