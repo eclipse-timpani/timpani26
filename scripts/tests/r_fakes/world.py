@@ -34,8 +34,10 @@ FAKES = Path(__file__).resolve().parent
 SCRIPTS = FAKES.parent.parent
 TV = SCRIPTS / "target-verify"
 sys.path.insert(0, str(TV))
+sys.path.insert(0, str(FAKES))
 
-import r_config  # noqa: E402  (path set above)
+import fakelib as fk  # noqa: E402  (path set above)
+import r_config  # noqa: E402
 from r_case_deps import CgroupOps, Deps  # noqa: E402
 from r_place_cpus import format_cpu_list  # noqa: E402
 from r_precheck import ProbeResult  # noqa: E402
@@ -56,7 +58,6 @@ TEST_LIMITS = r_config.Limits(
     stats_tool_s=20.0, recovery_s=5.0, reader_join_s=2.0,
     late_app_delay_s=0.3, late_bind_wait_s=3.0)
 SUDO_IDS = (4242, 4343)
-STAT_PROCESSOR_INDEX = 39 - 3     # field 39 (proc(5)), fields start at 3
 NET_HEADER = ("  sl  local_address rem_address   st tx_queue rx_queue tr "
               "tm->when retrnsmt   uid  timeout inode\n")
 PROGRAMS = (
@@ -215,11 +216,8 @@ def _rewrite_allowed(task: Path, cpus: FrozenSet[int]) -> None:
     tmp = task / ".status.tmp"
     tmp.write_text(text)
     os.replace(tmp, task / "status")
-    head, _, rest = (task / "stat").read_text().rpartition(")")
-    fields = rest.split()
-    fields[STAT_PROCESSOR_INDEX] = str(max(cpus))   # last CPU: the highest
-    (task / ".stat.tmp").write_text(head + ") " + " ".join(fields) + "\n")
-    os.replace(task / ".stat.tmp", task / "stat")
+    # last CPU: the highest
+    fk.set_stat_field(task, fk.FIELD_PROCESSOR, max(cpus))
 
 
 def fake_ops(world: World):

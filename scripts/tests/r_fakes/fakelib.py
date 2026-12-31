@@ -13,6 +13,7 @@ read only by the fakes, never by production code.
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import signal
@@ -135,13 +136,19 @@ def find_tid(comm: str) -> Optional[Tuple[int, int]]:
     return None
 
 
+def set_stat_field(task: Path, field: int, value: int) -> None:
+    """Change one field; the lock keeps the change of another process."""
+    with open(task / ".stat.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        head, _, rest = (task / "stat").read_text().rpartition(")")
+        fields = rest.split()
+        fields[field - FIRST_FIELD] = str(value)
+        atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
+
+
 def set_policy(pid: int, tid: int, policy: int) -> None:
-    task = proc() / str(pid) / "task" / str(tid)
-    text = (task / "stat").read_text()
-    head, _, rest = text.rpartition(")")
-    fields = rest.split()
-    fields[FIELD_POLICY - FIRST_FIELD] = str(policy)
-    atomic_write(task / "stat", head + ") " + " ".join(fields) + "\n")
+    set_stat_field(proc() / str(pid) / "task" / str(tid), FIELD_POLICY,
+                   policy)
 
 
 def wait_file(path: Path, timeout_s: float) -> bool:

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """
 Tests of the fakes of the case-runner tests (scripts/tests/r_fakes) at the
-two places where the order of two processes decided what a runner test
+three places where the order of two processes decided what a runner test
 saw. Each test fixes the order, so it does not depend on the load of the
 machine.
 
@@ -17,6 +17,12 @@ state file when the fake timpani-n is gone, while the runner reads that
 file. The file has to be replaced in one step; a file that is emptied and
 then written is read as "unreadable" in between.
 
+The stat file of a thread: the runner's CPU move (world) and the fake
+timpani-n's policy change (fakelib) read it and write it back. When the
+second one read it before the first one wrote it, one change was lost. The
+test starts the policy change when the CPU move has read the file and not
+yet written it.
+
 Run from the TIMPANI root:
     .venv/bin/python -m pytest scripts/tests -v
 """
@@ -24,6 +30,7 @@ Run from the TIMPANI root:
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -31,10 +38,14 @@ FAKES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                          "r_fakes")
 sys.path.insert(0, FAKES_DIR)
 
-import world as fw  # noqa: E402  (path set above)
+import fakelib as fk  # noqa: E402  (path set above)
+import world as fw  # noqa: E402
 
 BPF_FAILURE_STATUS = 1
 FAKE_EXIT_S = 30.0
+SCHED_EXT = 7
+# Time for the second change to finish if nothing holds it back.
+OVERLAP_S = 0.5
 # Runs the fake in this interpreter and raises the stop signal as soon as
 # the failure line is written (argv: the r_fakes directory, the signal).
 SIGNAL_AFTER_FAILURE_LINE = """
@@ -105,3 +116,31 @@ def test_fake_kernel_detach_replaces_the_state_file_in_one_step(tmp_path):
     # Assert: a new file under the old name, not the old one rewritten
     assert state.read_text() == "disabled\n"
     assert state.stat().st_ino != file_before
+
+
+def test_policy_change_during_a_cpu_move_keeps_both_changes(
+        tmp_path, monkeypatch):
+    # Arrange: a policy change that starts just before the move writes stat
+    monkeypatch.setenv("FAKE_ROOT", str(tmp_path))
+    fk.write_thread(1, 10, "cbs_task", "2-3")
+    task = fk.proc() / "1" / "task" / "10"
+    policy_change = threading.Thread(target=fk.set_policy,
+                                     args=(1, 10, SCHED_EXT))
+    real_replace = os.replace
+
+    def replace(source, target):
+        if target == task / "stat" and policy_change.ident is None:
+            policy_change.start()
+            policy_change.join(OVERLAP_S)
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    # Act
+    fw._rewrite_allowed(task, frozenset({3}))
+    policy_change.join()
+
+    # Assert
+    fields = (task / "stat").read_text().rpartition(")")[2].split()
+    assert fields[fk.FIELD_POLICY - fk.FIRST_FIELD] == str(SCHED_EXT)
+    assert fields[fk.FIELD_PROCESSOR - fk.FIRST_FIELD] == "3"
