@@ -201,6 +201,8 @@ static void unmap_data_shm(void)
 
 static void reset_data_tls(void)
 {
+    /* g_data_attached_before_publish survives a re-map: only binding to a
+     * publication clears it (SRS-009 pre-publication attach). */
     g_data_writable = 0;
     g_data_init_errno = 0;
     g_data_idx = -1;
@@ -211,7 +213,6 @@ static void reset_data_tls(void)
     g_data_has_consumed_token = 0;
     g_data_consumed_token = 0;
     g_data_late_attach = 0;
-    g_data_attached_before_publish = 0;
     g_data_instance_bound = 0;
     g_data_bound_tt_generation = 0;
     g_data_mapping_device = 0;
@@ -480,7 +481,8 @@ static void init_data_shm(void)
                     g_data_idx = snap.idx;
                     g_data_instance_id = instance_id;
                     g_data_publication_generation = publication_generation;
-                    g_data_late_attach = ready != 0ULL || dispatch != 0U;
+                    g_data_late_attach = !g_data_attached_before_publish &&
+                                         (ready != 0ULL || dispatch != 0U);
                     g_data_instance_bound = !g_data_late_attach;
                     g_data_object_seen = 1;
                     data_note_instance(instance_id);
@@ -829,7 +831,13 @@ static int data_read_stable_pair(struct ttsched_snapshot* tt_snapshot,
     if (!ttsched_shm_read(g_shm, g_name, tt_snapshot)) {
         const uint32_t generation =
             __atomic_load_n(&g_shm->generation, __ATOMIC_ACQUIRE);
-        return data_fail((generation & 1U) != 0U ? EAGAIN : ESTALE);
+        /* Unpublished, not stale, for a task still before its first
+         * publication (a first table is being handed over). */
+        return data_fail(
+            (generation & 1U) != 0U ||
+                    (!g_data_instance_bound && g_data_attached_before_publish)
+                ? EAGAIN
+                : ESTALE);
     }
     if (g_data_role == DATA_ROLE_ORDINARY_TT) {
         if (g_data_bound_tt_generation == tt_snapshot->generation)

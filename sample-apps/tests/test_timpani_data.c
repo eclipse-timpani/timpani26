@@ -430,6 +430,86 @@ static void test_layout(void)
     CHECK(sizeof(struct timpani_data_slot) == 72);
 }
 
+struct preattach_context {
+    atomic_int initialized;
+    atomic_int start;
+    uint32_t token;
+    int result;
+    int error_number;
+};
+
+static void* preattached_thread(void* argument)
+{
+    struct preattach_context* ctx = argument;
+    uint16_t model;
+
+    CHECK(prctl(PR_SET_NAME, "fusion", 0, 0, 0) == 0);
+    ttsched_init(); /* before the object exists */
+    atomic_store(&ctx->initialized, 1);
+    CHECK(wait_for_atomic(&ctx->start) == 0);
+    ctx->result = ttsched_data_metadata(&model, NULL); /* maps it */
+    if (ctx->result == 0)
+        ctx->result = ttsched_wait_data_until(
+            &ctx->token, monotonic_ns_test() + 1000000000ULL);
+    ctx->error_number = errno;
+    return NULL;
+}
+
+/* SRS-009: a task initialized before the publication enters the first
+ * generation at cursor 0, also when it maps the object only after the first
+ * Source release. */
+static void test_preattached_thread_joins_after_first_release(void)
+{
+    static const char name[] = "/dev/shm" TIMPANI_DATA_NAME;
+    static const char hidden[] = "/dev/shm" TIMPANI_DATA_NAME ".hidden";
+    struct preattach_context ctx = {.token = UINT32_MAX, .result = -999};
+    pthread_t thread;
+
+    CHECK(rename(name, hidden) == 0);
+    CHECK(pthread_create(&thread, NULL, preattached_thread, &ctx) == 0);
+    CHECK(wait_for_atomic(&ctx.initialized) == 0);
+    /* Job 0 of the predecessor is pending when the object appears. */
+    g_data_shm->pipeline[1].ready_state =
+        ((uint64_t)1U << TIMPANI_DATA_READY_SEQUENCE_SHIFT) |
+        TIMPANI_DATA_SLOT_ACTIVATED;
+    g_data_shm->pipeline[1].dispatch_counter = 1U;
+    CHECK(rename(hidden, name) == 0);
+    atomic_store(&ctx.start, 1);
+    CHECK(join_thread_bounded(thread) == 0);
+    if (ctx.result != 0)
+        fprintf(stderr, "preattached result=%d errno=%d\n", ctx.result,
+                ctx.error_number);
+    CHECK(ctx.result == 0 && ctx.token == 0U);
+    g_data_shm->pipeline[1].ready_state = 0ULL;
+    g_data_shm->pipeline[1].dispatch_counter = 0U;
+}
+
+/* A first table is being handed over: the 009 candidate exists, hidden, and
+ * the 011 object is not published yet. Polling is retryable. */
+static void test_preattached_poll_during_handover_is_retryable(void)
+{
+    static const char name[] = "/dev/shm" TIMPANI_DATA_NAME;
+    static const char hidden[] = "/dev/shm" TIMPANI_DATA_NAME ".hidden";
+    struct preattach_context ctx = {.token = UINT32_MAX, .result = -999};
+    pthread_t thread;
+
+    CHECK(rename(name, hidden) == 0);
+    CHECK(pthread_create(&thread, NULL, preattached_thread, &ctx) == 0);
+    CHECK(wait_for_atomic(&ctx.initialized) == 0);
+    __atomic_store_n(&g_data_shm->header.magic, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_tt_shm->magic, 0U, __ATOMIC_RELEASE);
+    CHECK(rename(hidden, name) == 0);
+    atomic_store(&ctx.start, 1);
+    CHECK(join_thread_bounded(thread) == 0);
+    if (ctx.error_number != EAGAIN)
+        fprintf(stderr, "handover poll result=%d errno=%d\n", ctx.result,
+                ctx.error_number);
+    CHECK(ctx.result == -1 && ctx.error_number == EAGAIN);
+    __atomic_store_n(&g_tt_shm->magic, TIMPANI_TTSCHED_MAGIC, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_data_shm->header.magic, TIMPANI_DATA_MAGIC,
+                     __ATOMIC_RELEASE);
+}
+
 static void test_source_and_successor(void)
 {
     struct consumer_context fusion = {
@@ -1946,6 +2026,8 @@ int main(void)
 {
     create_objects();
     test_layout();
+    test_preattached_thread_joins_after_first_release();
+    test_preattached_poll_during_handover_is_retryable();
     test_source_and_successor();
     test_pending_admission_returns_eagain();
     test_pending_admission_race_returns_eagain();
