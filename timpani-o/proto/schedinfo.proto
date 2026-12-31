@@ -47,6 +47,15 @@ enum TemporalClass {
   TEMPORAL_SPORADIC = 1;
 }
 
+// A direct data predecessor of a task (DDR-009).
+message TaskReference {
+  // Phase 0: empty means the enclosing SchedInfo.workload_id; another
+  // workload is rejected.
+  string workload_id = 1;
+  // Matches TaskInfo.name (field 1) 1:1.
+  string task_id = 2;
+}
+
 message TaskInfo {
   // Unique task name
   string name = 1;
@@ -68,6 +77,14 @@ message TaskInfo {
   string node_id = 9;
   // Maximum number of deadline misses allowed
   int32 max_dmiss = 10;
+  // 11 is not allocated here: DDR-008 keeps it for min_inter_arrival_us.
+  // Per-task class (DDR-009). Present: used as is, so an explicit
+  // TEMPORAL_PERIODIC selects L1. Absent: SchedInfo.temporal_class applies.
+  optional TemporalClass temporal_class = 12;
+  // Direct data predecessors; the task becomes ready once all of them are
+  // (DDR-009, trigger ALL). A task with predecessors, or named by one, is a
+  // member of a data-driven Pipeline.
+  repeated TaskReference predecessors = 13;
 }
 
 enum RecoveryPolicy {
@@ -85,8 +102,8 @@ message RecoveryCommand {
 message SchedInfo {
   string workload_id = 1;
   repeated TaskInfo tasks = 2;
-  // Workload temporal class — classifies the entire workload (DDR-007 §3.2)
-  // All tasks in a SchedInfo share the same scheduling level.
+  // Workload temporal class — the default for its tasks (DDR-007 §3.2).
+  // A task may override it with TaskInfo.temporal_class (DDR-009).
   // Default (0 = TEMPORAL_PERIODIC) → L1 TT for backward compatibility.
   TemporalClass temporal_class = 3;
 }
