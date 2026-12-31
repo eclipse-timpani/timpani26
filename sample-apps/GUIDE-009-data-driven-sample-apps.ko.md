@@ -92,12 +92,12 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-구현 후 다음 결과가 있어야 한다.
+빌드 후 다음 결과가 있어야 한다.
 
 ```text
 build/libttsched.so
 build/datatask
-build/tests/...
+build/test_timpani_data 등 host 시험 실행 파일
 ```
 
 기존 target도 계속 빌드되어야 한다.

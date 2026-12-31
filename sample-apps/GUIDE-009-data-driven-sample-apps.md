@@ -92,12 +92,12 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-After implementation, these outputs must exist:
+After the build, these outputs must exist:
 
 ```text
 build/libttsched.so
 build/datatask
-build/tests/...
+build/test_timpani_data and the other host test binaries
 ```
 
 The existing targets must continue to build:
