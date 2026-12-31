@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # LLD-013: Deadline Miss Monitor — 상세 설계 (Low-Level Design)
 
-**날짜:** 2026-12-28
-**버전:** 0.3
-**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). 이 설계는 PR [#127](https://github.com/eclipse-timpani/timpani26/pull/127)에 구현되어 있고, 여기의 세부 사항은 그 코드를 따른다. 그 PR은 기준 코드에 들어 있지 않다: [Current] 표시가 있는 문장만 `develop_1.0`을 서술한다.
+**날짜:** 2026-12-30
+**버전:** 0.4
+**상태:** 검토용 Draft다. 프로젝트 리더가 OI-DM-01~OI-DM-14를 결정했다(REQ-013 §11). PR [#127](https://github.com/eclipse-timpani/timpani26/pull/127)이 P1 부분을 구현하며, 여기의 세부 사항은 그 코드를 따른다. PR [#134](https://github.com/eclipse-timpani/timpani26/pull/134)는 TT 마감을 주기 시작 + D로 정한다(OI-DM-14). P1에서 빠진 것: 서비스 유닛의 CPU 목록(OI-DM-10). [Current] 표시가 있는 문장은 기준 코드, 즉 이 PR들 이전의 코드를 서술한다.
 **작성:** Human + AI
 **관련 이슈:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **상위 문서:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-013](SRS-013-deadline-miss-monitor.md), [DDR-013](DDR-013-deadline-miss-monitor.md), [HLD-013](HLD-013-deadline-miss-monitor.md)
@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT
 
 > 이 문서는 TT 마감 소스와 그 주변 부분의 상세를 다룬다. 크기를 포함한 자료 구조, 각 필드를 누가 쓰고 누가 읽는지, 각 기록의 저장과 로드 순서, 의사 코드로 적은 스캔을 다룬다. `libttsched`, Timer Master, `DeadlineMonitor`, `FaultMonitor`, BPF 스케줄러의 변경과 상수, 경합, 테스트 접점도 다룬다. 결정은 DDR-013(D-DM-01~D-DM-14)에 있으며 여기서 다시 논하지 않는다. 요구사항은 SRS-013에 있다.
 >
-> **표시.** **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 지금 이렇게 동작한다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정하지 않았고 승인되지 않은 수치다. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08).
+> **표시.** **[Current]** = `a912c6b` 시점의 `develop_1.0` 코드가 이렇게 동작한다. 이 문서 세트를 구현하기 전의 코드다. **(approved)** = 프로젝트 리더가 승인했다(REQ-013 §11). 결정되었다는 뜻이며, 코드에 있다는 뜻은 아니다. **(candidate)** = 측정하지 않았고 승인되지 않은 수치다. **(open)** = 009 담당자와 함께 P2에서 정한다(OI-DM-08).
 >
 > **스케치.** 코드 블록은 스케치다. 새 타입, 함수, 상수의 이름은 가칭이다. 다만 SRS-013이 쓰는 이름(`add_dmiss`, 카운터 이름, 가칭 `/timpani_ttjob`)은 예외다. 코딩 규칙: 저장소 스타일과 `.github/copilot-instructions.md`.
 
@@ -24,7 +24,7 @@ SPDX-License-Identifier: MIT
 
 이 문서는 TT 마감 소스의 P1을 다룬다: TT 릴리스 로그, 소유자 표, TT 완료 객체, TT 태스크 하나의 스캔, TT 마감 실패 보고 스레드, 그리고 마감 소스 목록을 가진 모니터 코어다. Event 기록과 그 규칙은 LLD-008의 것이며 바뀌지 않는다(D-DM-01). EVT 마감 소스는 그것들을 호출하기만 한다. 체인 마감 소스는 P2이며(D-DM-12) 여기에 상세가 없다.
 
-- 지금의 코드에 관한 문장에는 [Current] 표시가 붙는다. TIMPANI 코드에 관한 문장에 이 표시가 없으면 그 문장은 제안하는 설계를 서술한다. "Job"은 TT와 Event에만 쓰며, 필드 `tt_gen`은 항상 TT 게시 세대를 담는다.
+- 구현하기 전의 코드에 관한 문장에는 [Current] 표시가 붙는다. TIMPANI 코드에 관한 문장에 이 표시가 없으면 그 문장은 설계를 서술한다. "Job"은 TT와 Event에만 쓰며, 필드 `tt_gen`은 항상 TT 게시 세대를 담는다.
 - §2.1, §2.3, §3, §5, §6, §8은 (approved)인 항목을 서술한다. §7의 세 부분도 그렇다: 011 Phase 0 모드에서의 모니터 시작, 추가하는 메서드 `FaultMonitor::add_dmiss`, 바뀌는 `DeadlineMonitor` 생성자다. 항목은 다음과 같다. TT 완료 객체와 `libttsched` 내부의 변경(OI-DM-02). Timer Master 릴리스 경로에 더하는 것, 011 Phase 0 모드의 모니터 스레드, TIMPANI-N 내부에 추가하는 메서드(`FaultMonitor::add_dmiss`, `DeadlineMonitor` 생성자, 로그와 소유자 표를 `TimerMaster`에 넘겨주는 것)(OI-DM-03). 그리고 BPF 프로그램의 제거(OI-DM-05). (candidate)로 표시한 모든 수치는 P1에서 그대로 쓰며, 최종값은 OI-DM-06에서 정한다.
 - TT 릴리스 로그, 소유자 표, 모니터 상태는 TIMPANI-N의 전용 메모리이며 ABI가 아니다. TT 완료 객체가 유일한 새 인터페이스다. `libttsched`와 TIMPANI-N은 함께 빌드하고 함께 쓴다(D-DM-07). 필드나 규칙을 "이 문서의 세부 사항"이라고 부른 곳은 상위 문서가 정하지 않은 것이다. 검토에서 알아볼 수 있도록 그렇게 이름 붙였다.
 
@@ -39,7 +39,7 @@ Timer Master는 TT 릴리스마다 TT 릴리스 로그에 기록한다(D-DM-05) 
 | `seq_word` | uint64 | 8 | Timer Master | 로그 순서 번호 << 1. 항목을 쓰는 동안 최하위 비트가 설정된다. |
 | `counter` | uint32 | 4 | Timer Master | 그 릴리스의 릴리스 카운터. 페이로드다: 스캔은 완료 기록을 찾는 데에만 쓴다. |
 | `tt_gen` | uint32 | 4 | Timer Master | 그 릴리스의 TT 게시 세대. |
-| `t_dl_ns` | uint64 | 8 | Timer Master | `CLOCK_TAI` 기준 절대 마감 `t_dl`: 그 릴리스의 `deadline_ns`. 기준점: 주기 시작 (approved), OI-DM-14; [Current] 슬롯 시작. |
+| `t_dl_ns` | uint64 | 8 | Timer Master | `CLOCK_TAI` 기준 절대 마감 `t_dl`: 그 릴리스의 `deadline_ns`. 기준점: 주기 시작 (approved), OI-DM-14; TIMPANI-O가 이에 맞는 `deadline_us`를 보낸다(SRS-013-FR-O-001). [Current] 슬롯 시작. |
 | 항목 | — | 24 | — | 릴리스 하나. |
 | `ring[REL_LOG_DEPTH]` | 항목 x 16 (candidate) | 384 | Timer Master | 태스크의 최근 릴리스 16개. 위치 = 로그 순서 번호를 `REL_LOG_DEPTH`로 나눈 나머지. `REL_LOG_DEPTH`는 2의 거듭제곱이다(§4.3). |
 | `head_seq` | uint32 | 4 | Timer Master | 가장 최근에 완성된 항목의 로그 순서 번호. |
@@ -309,7 +309,7 @@ static void tt_job_end(void)          /* the one helper that replaces the three 
 | `phase0::arm_handover()` (Phase 0 모드, 조정자 단계, 릴리스 경로에 있지 않다) | 경계 전에 `ttsched_shm_begin_publish()`와 `write_shm_image()`를 호출한다. `RtEngine::apply()`는 경계에서 상주 스레드 안에서 `ttsched_shm_end_publish()`를 호출한다. `phase0::ShmOwners`는 각 인덱스의 태스크 해시를 담는다. | `RtEngine::apply()`가 게시하는 TT 게시 세대의 소유자 표를 `write_shm_image()` 옆에서 쓴다. `RtEngine::apply()`에는 아무것도 더하지 않는다. 전제 조건 검사는 Timer Master가 소유자 표의 내용을 만들 때, `arm_handover()` 앞에서 실행된다. 경계 앞의 시간이 빠듯한 구간에는 소유자 표의 저장만 더해진다. |
 | `TimerMaster::remove_workload()` (레거시 모드) | 슬롯 테이블에서 그 워크로드의 슬롯을 제거하고 스레드를 다시 시작한다. TT 게시를 시작하지 않으며 태스크 인덱스 맵을 바꾸지 않는다. | 그 워크로드가 소유한 인덱스마다 은퇴 표식을 저장한다(인덱스마다 저장 한 번, `schedule_mutex_` 아래에서, 릴리스 경로 밖에서). |
 
-- 릴리스 경로에는 `log_release()`의 저장들과 TT 게시 세대 로드 한 번이 더해진다. 락, 시스템 콜, 힙 할당은 더해지지 않는다(SRS-013-NFR-003). 두 릴리스 경로는 도우미 함수 하나, `tt_publish_release()`를 호출한다. 이 함수가 릴리스를 게시한 다음 로그에 기록하므로, 로그에는 항상 릴리스 기록의 카운터와 마감이 담긴다. 로그는 시작할 때 한 번 할당한다. 한 TT 게시 세대의 소유자 표는 그 TT 게시 세대가 `/timpani_ttsched`에서 안정되기 전에 완성된다. 따라서 새 TT 게시의 릴리스는 더 오래된 소유자 표를 만나는 일이 없다. 이 순서는 이 문서의 세부 사항이며, 도우미 함수도 그렇다. "not monitorable" 줄(§4.3)은 게시한 뒤에, Phase 0 모드에서는 `arm_handover()`가 반환한 뒤에 출력한다. 게시 단계는 테이블을 적용하는 스레드에서 실행된다. 이 스레드는 자체 스케줄링 정책을 설정하지 않으며 [Current], 결코 상주 실시간 스레드가 아니다.
+- 릴리스 경로에는 `log_release()`의 저장들과 TT 게시 세대 로드 한 번이 더해진다. 락, 시스템 콜, 힙 할당은 더해지지 않는다(SRS-013-NFR-003). 레거시 모드에서는 릴리스 스레드가 `wake_task()` 직전에 자신의 깨어남 지터도 기록한다. 이 기록은 이 설계에 속하지 않으며(PR [#137](https://github.com/eclipse-timpani/timpani26/pull/137)), 역시 락, 시스템 콜, 힙 할당을 쓰지 않는다. 두 릴리스 경로는 도우미 함수 하나, `tt_publish_release()`를 호출한다. 이 함수가 릴리스를 게시한 다음 로그에 기록하므로, 로그에는 항상 릴리스 기록의 카운터와 마감이 담긴다. 로그는 시작할 때 한 번 할당한다. 한 TT 게시 세대의 소유자 표는 그 TT 게시 세대가 `/timpani_ttsched`에서 안정되기 전에 완성된다. 따라서 새 TT 게시의 릴리스는 더 오래된 소유자 표를 만나는 일이 없다. 이 순서는 이 문서의 세부 사항이며, 도우미 함수도 그렇다. "not monitorable" 줄(§4.3)은 게시한 뒤에, Phase 0 모드에서는 `arm_handover()`가 반환한 뒤에 출력한다. 게시 단계는 테이블을 적용하는 스레드에서 실행된다. 이 스레드는 자체 스케줄링 정책을 설정하지 않으며 [Current], 결코 상주 실시간 스레드가 아니다.
 - `TimerMaster`는 TT 릴리스 로그와 소유자 표를, 기본값이 null인 추가 생성자 인자 두 개로 받는다 (approved)(OI-DM-03). null은 로그와 소유자 표가 없다는 뜻이다. 승인은 대신 추가 공개 메서드 하나를 쓰는 것도 허용한다. 생성자를 고른 것은 이 문서의 세부 사항이다. `TimerMaster`의 기존 공개 메서드는 하나도 삭제하거나 이름을 바꾸지 않는다. LLD-011은 자기 추가 사항에 대해 같은 승인 규칙을 기록한다. §7에는 같은 항목에 속하는 `add_dmiss`와 `DeadlineMonitor`의 생성자가 있다. 이슈 #60의 레거시 경합은 남는다: 옛 테이블의 스레드가 새 TT 게시 세대 아래에서 릴리스를 게시할 수 있다 [Current]. 그런 릴리스도 다른 릴리스와 똑같이 로그에 기록한다(OI-DM-13). 레거시 테이블 게시 전후의 릴리스를 클라이언트가 취득하지 않는 경우는 §11에 있다.
 
 ## 7. DeadlineMonitor, 보고 스레드, FaultMonitor
@@ -440,7 +440,7 @@ SRS-013의 모든 요구사항은 적어도 한 행에 나온다. 수용 기준�
 
 | 절 | SRS-013 ID |
 |:--|:--|
-| §2.1, §3.2 | SRS-013-FR-G-001, SRS-013-FR-N-005, SRS-013-FR-N-006, SRS-013-FR-N-007, SRS-013-NFR-003 |
+| §2.1, §3.2 | SRS-013-FR-G-001, SRS-013-FR-N-005, SRS-013-FR-N-006, SRS-013-FR-N-007, SRS-013-FR-O-001, SRS-013-NFR-003 |
 | §2.2, §2.4 | SRS-013-FR-N-008, SRS-013-FR-N-014, SRS-013-FR-G-005, SRS-013-FR-N-017, SRS-013-NFR-005 |
 | §2.3, §3.6 | SRS-013-IF-001, SRS-013-IF-002, SRS-013-IF-003, SRS-013-FR-L-004, SRS-013-FR-N-018 |
 | §3.3, §3.4, §3.5 | SRS-013-FR-L-003, SRS-013-FR-N-009, SRS-013-FR-N-010, SRS-013-FR-L-001, SRS-013-FR-L-002, SRS-013-FR-G-003, SRS-013-FR-G-004, SRS-013-FR-N-011, SRS-013-FR-N-012, SRS-013-NFR-004 |
@@ -466,3 +466,4 @@ SRS-013의 모든 요구사항은 적어도 한 행에 나온다. 수용 기준�
 | 0.1 | 2026-12-25 | 검토용 첫 초안 (이슈 #59). |
 | 0.2 | 2026-12-28 | OI-DM-01~OI-DM-14에 대한 프로젝트 리더 결정을 기록했다(REQ-013 §11). |
 | 0.3 | 2026-12-28 | 세부 사항을 PR #127의 구현에 맞췄다. |
+| 0.4 | 2026-12-30 | TT 마감 값을 TIMPANI-O가 정하는 것으로 고쳤다(주기 시작 + D, PR #134). 구현 상태를 갱신했다. |

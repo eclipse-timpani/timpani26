@@ -41,8 +41,9 @@ podman run -d --privileged --pid=host --ipc=host --name task_A \
 
 ### TT Deadline Reporting Upgrade
 
-TT deadline misses are measured from the planned slot start, even when the
-TimerMaster releases a task late. After each released job, call the existing
+The deadline of a TT job is the start of its period plus D (`deadline`). It does
+not move when the slot starts later in the period or when the TimerMaster
+releases the task late. After each released job, call the existing
 `ttsched_wait_next_period()` to end the job and wait for another release.
 Ordinary blocking calls do not end a job.
 
@@ -53,7 +54,8 @@ which `libttsched` writes. A job that never returns to
 `ttsched_wait_next_period()` is reported as a miss as well. A task is judged
 from the first release after its library has connected to the object. This
 behaviour ([#59](https://github.com/eclipse-timpani/timpani26/issues/59)) is
-covered by host tests only; it has not been run on a target yet.
+covered by host tests and by runs on three target devices. In these runs the
+slot started at the period start; a slot that starts later has host tests only.
 
 TT deadlines and completion times use `CLOCK_TAI`, so they stay comparable
 across nodes once PTP sets the kernel TAI offset. With NTP only, the offset is

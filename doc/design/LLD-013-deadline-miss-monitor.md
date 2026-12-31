@@ -5,9 +5,9 @@ SPDX-License-Identifier: MIT
 
 # LLD-013: Deadline Miss Monitor — Low-Level Design
 
-**Date:** 2026-12-28
-**Version:** 0.3
-**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). The design is implemented in PR [#127](https://github.com/eclipse-timpani/timpani26/pull/127), and the details here follow that code. The PR is not part of the baseline code: only a sentence with the marker [Current] describes `develop_1.0`.
+**Date:** 2026-12-30
+**Version:** 0.4
+**Status:** Draft for review. The Project Leader decided the items OI-DM-01 to OI-DM-14 (REQ-013 §11). PR [#127](https://github.com/eclipse-timpani/timpani26/pull/127) implements the P1 part, and the details here follow that code. PR [#134](https://github.com/eclipse-timpani/timpani26/pull/134) sets the TT deadline to period start + D (OI-DM-14). Missing from P1: the CPU list in the service unit (OI-DM-10). A sentence with the marker [Current] describes the baseline code, which is the code before these pull requests.
 **Author:** Human + AI
 **Related issue:** [Issue #59](https://github.com/eclipse-timpani/timpani26/issues/59)
 **Parent documents:** [REQ-013](REQ-013-deadline-miss-monitor.md), [SRS-013](SRS-013-deadline-miss-monitor.md), [DDR-013](DDR-013-deadline-miss-monitor.md), [HLD-013](HLD-013-deadline-miss-monitor.md)
@@ -16,7 +16,7 @@ SPDX-License-Identifier: MIT
 
 > This document gives the detail of the TT deadline source and of the parts around it. It covers data structures with sizes, who writes and who reads each field, the store and load order of each record, and the scan as pseudo-code. It also covers the changes in `libttsched`, Timer Master, `DeadlineMonitor`, `FaultMonitor` and the BPF scheduler, and the constants, races and test touchpoints. The decisions are in DDR-013 (D-DM-01 to D-DM-14) and are not argued again here. The requirements are in SRS-013.
 >
-> **Markers.** **[Current]** = the code of `develop_1.0` at `a912c6b` does this today. **(approved)** = approved by the Project Leader (REQ-013 §11); it states a decision, not that the code has it. **(candidate)** = a number that is not measured and not approved. **(open)** = left to P2 with the 009 owner (OI-DM-08).
+> **Markers.** **[Current]** = the code of `develop_1.0` at `a912c6b` does this; it is the code before the implementation of this set. **(approved)** = approved by the Project Leader (REQ-013 §11); it states a decision, not that the code has it. **(candidate)** = a number that is not measured and not approved. **(open)** = left to P2 with the 009 owner (OI-DM-08).
 >
 > **Sketches.** The code blocks are sketches. Names of new types, functions and constants are working names, except the names that SRS-013 uses (`add_dmiss`, the counter names, the working name `/timpani_ttjob`). Coding rules: the repository style and `.github/copilot-instructions.md`.
 
@@ -24,7 +24,7 @@ SPDX-License-Identifier: MIT
 
 This document covers P1 of the TT deadline source: the TT release log, the owner table, the TT completion object, the scan of one TT task, the TT miss reporter, and the monitor core with its list of deadline sources. The Event record and its rule are those of LLD-008 and do not change (D-DM-01); the EVT deadline source only calls them. A chain deadline source is P2 (D-DM-12) and has no detail here.
 
-- A sentence about today's code carries the marker [Current]. A sentence about TIMPANI code without this marker describes the proposed design. "Job" is used for TT and Event only, and the field `tt_gen` always holds a TT publication generation.
+- A sentence about the code before the implementation carries the marker [Current]. A sentence about TIMPANI code without this marker describes the design. "Job" is used for TT and Event only, and the field `tt_gen` always holds a TT publication generation.
 - §2.1, §2.3, §3, §5, §6 and §8 describe items that are (approved). So do three parts of §7: the start of the monitor in the 011 Phase 0 mode, the added method `FaultMonitor::add_dmiss` and the changed constructor of `DeadlineMonitor`. The items are the TT completion object and the change inside `libttsched` (OI-DM-02); the addition to the Timer Master release path, the monitor thread in the 011 Phase 0 mode and the added methods inside TIMPANI-N (`FaultMonitor::add_dmiss`, `DeadlineMonitor` constructor, hand-over of the log and the owner table to `TimerMaster`) (OI-DM-03); and the removal of the BPF program (OI-DM-05). Every number marked (candidate) is used in P1 and gets its final value under OI-DM-06.
 - The TT release log, the owner table and the monitor state are private memory of TIMPANI-N and not an ABI. The TT completion object is the only new interface; `libttsched` and TIMPANI-N are built and used together (D-DM-07). Where a field or a rule is called "a detail of this document", the higher documents do not fix it. It is named so that a review can see it.
 
@@ -39,7 +39,7 @@ Timer Master records each TT release in the TT release log (D-DM-05) (approved).
 | `seq_word` | uint64 | 8 | Timer Master | Log sequence number << 1. The low bit is set while the entry is written. |
 | `counter` | uint32 | 4 | Timer Master | Release counter of the release. It is payload: the scan uses it only to find the completion record. |
 | `tt_gen` | uint32 | 4 | Timer Master | TT publication generation of the release. |
-| `t_dl_ns` | uint64 | 8 | Timer Master | Absolute deadline `t_dl` on `CLOCK_TAI`: the `deadline_ns` of the release. Reference point: period start (approved), OI-DM-14; [Current] slot start. |
+| `t_dl_ns` | uint64 | 8 | Timer Master | Absolute deadline `t_dl` on `CLOCK_TAI`: the `deadline_ns` of the release. Reference point: period start (approved), OI-DM-14; TIMPANI-O sends the matching `deadline_us` (SRS-013-FR-O-001). [Current] Slot start. |
 | Entry | — | 24 | — | One release. |
 | `ring[REL_LOG_DEPTH]` | entry x 16 (candidate) | 384 | Timer Master | The last 16 releases of the task. Position = log sequence number modulo `REL_LOG_DEPTH`. `REL_LOG_DEPTH` is a power of two (§4.3). |
 | `head_seq` | uint32 | 4 | Timer Master | Log sequence number of the newest complete entry. |
@@ -309,7 +309,7 @@ The changes are in `timpani-n/src/timer_master.cpp` and `timpani-n/src/phase0_ha
 | `phase0::arm_handover()` (Phase 0 mode, coordinator step, not on the release path) | Calls `ttsched_shm_begin_publish()` and `write_shm_image()` before the boundary. `RtEngine::apply()` calls `ttsched_shm_end_publish()` at the boundary in the resident thread. `phase0::ShmOwners` holds the task hash of each index. | Writes the owner table next to `write_shm_image()`, for the TT publication generation that `RtEngine::apply()` publishes. Nothing is added to `RtEngine::apply()`. The precondition check runs before `arm_handover()`, when Timer Master builds the content of the owner table; the time-critical window before the boundary gains only the stores of the owner table. |
 | `TimerMaster::remove_workload()` (legacy mode) | Removes the slots of the workload from the slot table and restarts the threads. It starts no TT publication and does not change the task index map. | Stores the retire mark of each index that the workload owns (one store each, under `schedule_mutex_`, not in the release path). |
 
-- The release path gains the stores of `log_release()` and one load of the TT publication generation. It gains no lock, no system call and no heap allocation (SRS-013-NFR-003). Both release paths call one helper, `tt_publish_release()`, which publishes the release and then logs it, so the log always holds the counter and the deadline of the release record. The log is allocated once at start. The owner table for a TT publication generation is complete before that TT publication generation becomes stable in `/timpani_ttsched`. So a release of the new TT publication never meets an older owner table; this order is a detail of this document, and so is the helper. The "not monitorable" line (§4.3) is printed after the publication, in the Phase 0 mode after `arm_handover()` has returned. The publication step runs in the thread that applies the table. This thread sets no scheduling policy of its own [Current], and it is never the resident real-time thread.
+- The release path gains the stores of `log_release()` and one load of the TT publication generation. It gains no lock, no system call and no heap allocation (SRS-013-NFR-003). In the legacy mode the release thread also records its wake-up jitter, right before `wake_task()`; that record is not part of this design (PR [#137](https://github.com/eclipse-timpani/timpani26/pull/137)) and it, too, takes no lock, makes no system call and allocates no memory. Both release paths call one helper, `tt_publish_release()`, which publishes the release and then logs it, so the log always holds the counter and the deadline of the release record. The log is allocated once at start. The owner table for a TT publication generation is complete before that TT publication generation becomes stable in `/timpani_ttsched`. So a release of the new TT publication never meets an older owner table; this order is a detail of this document, and so is the helper. The "not monitorable" line (§4.3) is printed after the publication, in the Phase 0 mode after `arm_handover()` has returned. The publication step runs in the thread that applies the table. This thread sets no scheduling policy of its own [Current], and it is never the resident real-time thread.
 - `TimerMaster` gets the TT release log and the owner table as two added constructor arguments with the default null (approved), OI-DM-03; null means no log and no owner table. The approval also allows one added public method instead; the choice of the constructor is a detail of this document. No existing public method of `TimerMaster` is deleted or renamed. LLD-011 records the same approval rule for its own additions; §7 has `add_dmiss` and the constructor of `DeadlineMonitor`, which are under the same item. The legacy race of issue #60 stays: an old-table thread can publish a release under the new TT publication generation [Current]. Such a release is logged like any other (OI-DM-13). §11 has the case of a release around a legacy table publication that the client does not take.
 
 ## 7. DeadlineMonitor, Reporter and FaultMonitor
@@ -440,7 +440,7 @@ Every requirement of SRS-013 appears in at least one row. The acceptance criteri
 
 | Section | SRS-013 IDs |
 |:--|:--|
-| §2.1, §3.2 | SRS-013-FR-G-001, SRS-013-FR-N-005, SRS-013-FR-N-006, SRS-013-FR-N-007, SRS-013-NFR-003 |
+| §2.1, §3.2 | SRS-013-FR-G-001, SRS-013-FR-N-005, SRS-013-FR-N-006, SRS-013-FR-N-007, SRS-013-FR-O-001, SRS-013-NFR-003 |
 | §2.2, §2.4 | SRS-013-FR-N-008, SRS-013-FR-N-014, SRS-013-FR-G-005, SRS-013-FR-N-017, SRS-013-NFR-005 |
 | §2.3, §3.6 | SRS-013-IF-001, SRS-013-IF-002, SRS-013-IF-003, SRS-013-FR-L-004, SRS-013-FR-N-018 |
 | §3.3, §3.4, §3.5 | SRS-013-FR-L-003, SRS-013-FR-N-009, SRS-013-FR-N-010, SRS-013-FR-L-001, SRS-013-FR-L-002, SRS-013-FR-G-003, SRS-013-FR-G-004, SRS-013-FR-N-011, SRS-013-FR-N-012, SRS-013-NFR-004 |
@@ -466,3 +466,4 @@ The items OI-DM-01 to OI-DM-14 and their decisions are in REQ-013 §11. This doc
 | 0.1 | 2026-12-25 | First draft for review (issue #59). |
 | 0.2 | 2026-12-28 | Project Leader decisions on OI-DM-01 to OI-DM-14 recorded (REQ-013 §11). |
 | 0.3 | 2026-12-28 | Details aligned with the implementation in PR #127. |
+| 0.4 | 2026-12-30 | TT deadline value described as set by TIMPANI-O (period start + D, PR #134); state of the implementation updated. |

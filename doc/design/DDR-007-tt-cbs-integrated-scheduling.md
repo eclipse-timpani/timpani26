@@ -261,7 +261,8 @@ fn place_l1_tt_slots(
                 task_id:     task.task_id.clone(),
                 offset_us:   offset as u32,
                 duration_us: task.wcet_us,
-                deadline_us: task.deadline_us,
+                // From the slot start to period start + D (DDR-013 D-DM-04)
+                deadline_us: (preferred + task.deadline_us as u64 - offset) as u32,
                 cpu,
             });
         }
@@ -446,7 +447,7 @@ message CbsConfig {
       { "workload_id": "brake",         "task_id": "brake_ctrl",
         "offset_us": 10000, "duration_us": 2000, "deadline_us": 5000, "cpu": 2 },
       { "workload_id": "steer",         "task_id": "steer_ctrl",
-        "offset_us": 5000,  "duration_us": 2000, "deadline_us": 10000, "cpu": 2 }
+        "offset_us": 5000,  "duration_us": 2000, "deadline_us": 5000, "cpu": 2 }
     ],
     "cbs_entries": [
       { "workload_id": "lidar_proc",    "task_id": "lidar_main",

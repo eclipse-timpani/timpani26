@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # DDR-004: TIMPANI-O Resource Allocation Algorithm
 
-**Date:** 2026-04-24 (Last Updated: 2026-12-02)
+**Date:** 2026-04-24 (Last Updated: 2026-12-30)
 **Status:** Accepted
 **Author:** Human (Lead Architect) + AI
 
@@ -307,7 +307,8 @@ for each task in sorted_tasks:  // tasks sorted by RM/DM order
         // find non-overlapping offset
         slot.offset_us = find_non_overlapping_offset(base_offset, task.wcet_us)
         slot.duration_us = task.wcet_us
-        slot.deadline_us = base_offset + task.deadline_us
+        // from the slot start to period start + D (DDR-013 D-DM-04)
+        slot.deadline_us = base_offset + task.deadline_us - slot.offset_us
         slots.push(slot)
 ```
 
