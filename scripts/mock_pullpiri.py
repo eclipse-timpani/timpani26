@@ -48,6 +48,8 @@ TASK_KEYS = frozenset(
         "deadline",
         "node_id",
         "max_dmiss",
+        "temporal_class",
+        "predecessors",
     }
 )
 
@@ -131,6 +133,19 @@ def build_request(workload_cfg: dict, default_node_id: str) -> schedinfo_pb2.Sch
         task.deadline = int(task_cfg["deadline"])
         task.node_id = task_cfg.get("node_id", default_node_id)
         task.max_dmiss = int(task_cfg.get("max_dmiss", 0))
+        # DDR-009: without temporal_class the task takes the workload class.
+        if "temporal_class" in task_cfg:
+            require_stub_field(task, "temporal_class")
+            task.temporal_class = parse_temporal_class(
+                task_cfg["temporal_class"]
+            )
+        if "predecessors" in task_cfg:
+            require_stub_field(task, "predecessors")
+            predecessors = task_cfg["predecessors"]
+            if not isinstance(predecessors, list):
+                raise ValueError("'predecessors' must be a list of task names")
+            for name in predecessors:
+                task.predecessors.add(task_id=name)
 
     return req
 

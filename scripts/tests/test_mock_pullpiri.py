@@ -106,6 +106,52 @@ def test_unsupported_temporal_class_is_rejected() -> None:
         mock_pullpiri.build_request(workload, NODE_ID)
 
 
+def test_task_class_is_sent_only_when_given() -> None:
+    workload = make_workload(
+        tasks=[
+            make_task(name="inherits"),
+            make_task(name="explicit", temporal_class="TEMPORAL_PERIODIC"),
+        ]
+    )
+
+    inherits, explicit = mock_pullpiri.build_request(workload, NODE_ID).tasks
+
+    assert not inherits.HasField("temporal_class")
+    assert explicit.HasField("temporal_class")
+    assert explicit.temporal_class == schedinfo_pb2.TEMPORAL_PERIODIC
+
+
+def test_predecessors_must_be_a_list() -> None:
+    workload = make_workload(tasks=[make_task(predecessors="camera")])
+
+    with pytest.raises(ValueError, match="list of task names"):
+        mock_pullpiri.build_request(workload, NODE_ID)
+
+
+def test_pipeline_yaml_has_the_four_edge_kinds() -> None:
+    config = mock_pullpiri.load_config(
+        os.path.join(SCRIPTS_DIR, "mock_pullpiri_009.yaml")
+    )
+    request = mock_pullpiri.build_request(config["workloads"][0], NODE_ID)
+    sporadic = schedinfo_pb2.TEMPORAL_SPORADIC
+    classes = {
+        task.name: task.temporal_class
+        if task.HasField("temporal_class")
+        else request.temporal_class
+        for task in request.tasks
+    }
+
+    edges = {
+        (classes[predecessor.task_id] == sporadic,
+         classes[task.name] == sporadic)
+        for task in request.tasks
+        for predecessor in task.predecessors
+    }
+
+    assert edges == {(False, False), (False, True),
+                     (True, True), (True, False)}
+
+
 def test_stale_stub_fails_instead_of_skipping_the_field() -> None:
     class RequestWithoutTemporalClass:
         DESCRIPTOR = schedinfo_pb2.Response.DESCRIPTOR  # a message without the field
