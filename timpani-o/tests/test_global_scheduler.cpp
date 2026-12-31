@@ -228,6 +228,100 @@ TEST_F(GlobalSchedulerTest, DmOrderingShorterDeadlineFirst) {
     EXPECT_EQ(layer.tt_slots(1).offset_us(), 2000u);
 }
 
+// deadline_us of a TT slot counts from the slot start. The node adds it to the
+// slot start, so the deadline of a Job is period start + D, the deadline the
+// slot was admitted against (DDR-013 D-DM-04, OI-DM-14).
+TEST_F(GlobalSchedulerTest, TtSlotAtPeriodStartKeepsTheTaskDeadline)
+{
+    // Arrange: D is shorter than the period.
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl", "task", 10000, 2000, 7000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_TRUE(IsSuccess(result));
+    const auto& slot = GetTable(result).partitions(0).layers(0).tt_slots(0);
+    EXPECT_EQ(slot.offset_us(), 0u);
+    EXPECT_EQ(slot.deadline_us(), 7000u);
+}
+
+TEST_F(GlobalSchedulerTest, TtSlotAfterPeriodStartHasTheRestOfTheDeadline)
+{
+    // Arrange: "late" is placed behind "first", 8 ms after the period start.
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl", "first", 20000, 8000, 10000),
+        MakeTtTask("wl", "late", 20000, 1000, 15000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert: 15 ms after the period start is 7 ms after the slot start.
+    ASSERT_TRUE(IsSuccess(result));
+    const auto& layer = GetTable(result).partitions(0).layers(0);
+    ASSERT_EQ(layer.tt_slots_size(), 2);
+    EXPECT_EQ(layer.tt_slots(1).task_id(), "late");
+    EXPECT_EQ(layer.tt_slots(1).offset_us(), 8000u);
+    EXPECT_EQ(layer.tt_slots(1).deadline_us(), 7000u);
+}
+
+TEST_F(GlobalSchedulerTest, EveryTtSlotEndsAtPeriodStartPlusDeadline)
+{
+    // Arrange: the slots of "mid" and "slow" have different distances to the
+    // start of their period, "mid" also from one period to the next.
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl", "fast", 5000, 1000, 4000),
+        MakeTtTask("wl", "slow", 40000, 3500, 8000),
+        MakeTtTask("wl", "mid", 10000, 1500),
+    };
+    std::map<std::string, const ClassifiedTask*> by_name;
+    for (const auto& task : tasks) by_name[task.task_id] = &task;
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_TRUE(IsSuccess(result));
+    const auto& layer = GetTable(result).partitions(0).layers(0);
+    ASSERT_EQ(layer.tt_slots_size(), 8 + 1 + 4);
+    std::set<uint32_t> mid_deadlines;
+    for (const auto& slot : layer.tt_slots()) {
+        const ClassifiedTask& task = *by_name.at(slot.task_id());
+        const uint32_t period_start =
+            slot.offset_us() / task.period_us * task.period_us;
+        EXPECT_EQ(slot.offset_us() + slot.deadline_us(),
+                  period_start + task.deadline_us)
+            << slot.task_id() << " at " << slot.offset_us();
+        EXPECT_GE(slot.deadline_us(), slot.duration_us());
+        if (slot.task_id() == "mid") mid_deadlines.insert(slot.deadline_us());
+    }
+    EXPECT_GT(mid_deadlines.size(), 1u);
+}
+
+TEST_F(GlobalSchedulerTest, CbsDeadlineStaysTheTaskDeadline)
+{
+    // Arrange: an Event deadline counts from the arrival, not from a slot.
+    SetAvailableCpus("node1", {2});
+    const std::vector<ClassifiedTask> tasks = {
+        MakeTtTask("wl_tt", "tt_task", 20000, 4000),
+        MakeCbsTask("wl_cbs", "cbs_task", 18000, 2000, 5000),
+    };
+
+    // Act
+    auto result = scheduler_->generate_schedule("node1", tasks);
+
+    // Assert
+    ASSERT_TRUE(IsSuccess(result));
+    const auto& layer = GetTable(result).partitions(0).layers(0);
+    ASSERT_EQ(layer.cbs_entries_size(), 1);
+    EXPECT_EQ(layer.cbs_entries(0).deadline_us(), 5000u);
+}
+
 TEST_F(GlobalSchedulerTest, TtSlotConflictWhenDeadlineTightRejected)
 {
     SetAvailableCpus("node1", {2});

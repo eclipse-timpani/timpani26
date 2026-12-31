@@ -73,6 +73,7 @@ struct TtSlotPlacement {
     std::string task_id;
     uint32_t    offset_us;
     uint32_t    duration_us;
+    // From the slot start to period start + D, not the D of the task.
     uint32_t    deadline_us;
     uint32_t    max_dmiss;
     int         cpu;
