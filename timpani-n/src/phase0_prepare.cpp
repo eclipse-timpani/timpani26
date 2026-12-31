@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -131,7 +132,166 @@ bool is_live(const std::string& pid_dir)
     return state != 'Z' && state != 'X' && state != 'x';
 }
 
+// DDR-009: (workload_id_hash, task_id_hash) of a Pipeline member.
+using PipelineKey = std::pair<uint64_t, uint64_t>;
+
+PipelineKey pipeline_key(const timpani::node::v1::PipelineTaskKey& key)
+{
+    return {key.workload_id_hash(), key.task_id_hash()};
+}
+
+// LLD-009 4.2: the 009 slots of the table's Pipeline metadata at the 011 name
+// slot indexes of @tasks. Predecessor bits follow the key order.
+bool build_pipeline_image(const Table& table,
+                          const std::map<uint64_t, TaskRecord>& tasks,
+                          const std::map<uint64_t, size_t>& tt_repeats,
+                          PipelineImage& image, std::string& error)
+{
+    std::map<PipelineKey, std::set<PipelineKey>> predecessors;
+    std::set<PipelineKey> members;
+    for (const auto& config : table.pipeline_tasks()) {
+        const PipelineKey key = pipeline_key(config.task_key());
+        if (config.trigger_mode() != timpani::node::v1::PIPELINE_TRIGGER_ALL) {
+            return fail(error, "Pipeline trigger mode other than ALL");
+        }
+        auto [entry, added] =
+            predecessors.emplace(key, std::set<PipelineKey>());
+        if (!added) return fail(error, "duplicate Pipeline task config");
+        for (const auto& pred : config.predecessor_keys()) {
+            const PipelineKey from = pipeline_key(pred);
+            if (from == key) return fail(error, "Pipeline self dependency");
+            if (!entry->second.insert(from).second) {
+                return fail(error, "duplicate Pipeline predecessor");
+            }
+            members.insert(from);
+        }
+        if (entry->second.size() > 16) {
+            return fail(error, "more than 16 Pipeline predecessors");
+        }
+        members.insert(key);
+    }
+    for (const PipelineKey& key : members) {
+        const auto task = tasks.find(key.second);
+        if (task == tasks.end() || task->second.workload_id_hash != key.first) {
+            return fail(error,
+                        "Pipeline key without a TT slot or CBS entry of the "
+                        "same workload");
+        }
+    }
+    for (const auto& [hash, record] : tasks) {
+        if (record.cbs && members.count({record.workload_id_hash, hash}) == 0) {
+            return fail(error,
+                        "CBS entry outside the Pipeline: " + record.task_id);
+        }
+    }
+
+    PipelineImage built;
+    for (const PipelineKey& key : members) {
+        const TaskRecord& record = tasks.at(key.second);
+        timpani_data_slot& slot = built.slots[record.shm_index];
+        slot.workload_id_hash = key.first;
+        slot.task_id_hash = key.second;
+        slot.trigger_mode = TIMPANI_DATA_TRIG_ALL;
+        slot.execution_model =
+            record.cbs ? TIMPANI_DATA_EXEC_CBS : TIMPANI_DATA_EXEC_TT;
+        built.n_tasks = std::max(built.n_tasks, record.shm_index + 1);
+    }
+    for (const auto& [key, preds] : predecessors) {
+        const TaskRecord& successor = tasks.at(key.second);
+        uint16_t bit = 0;
+        for (const PipelineKey& from : preds) {
+            const TaskRecord& source = tasks.at(from.second);
+            // Matching occurrence k needs equal L1 repeat counts.
+            if (!successor.cbs && !source.cbs &&
+                tt_repeats.at(from.second) != tt_repeats.at(key.second)) {
+                return fail(error,
+                            "L1 predecessor with another repeat count: " +
+                                source.task_id + " -> " + successor.task_id);
+            }
+            timpani_data_slot& slot = built.slots[source.shm_index];
+            if (slot.num_out_edges >= TIMPANI_DATA_MAX_OUT_EDGES) {
+                return fail(error, "more than 8 Pipeline successors: " +
+                                       source.task_id);
+            }
+            slot.out_edges[slot.num_out_edges++] = {
+                static_cast<uint16_t>(successor.shm_index), bit};
+            built.slots[successor.shm_index].required_mask |= 1U << bit;
+            ++bit;
+        }
+    }
+    if (!validate_pipeline_image(built, error)) return false;
+    image = built;
+    return true;
+}
+
 }  // namespace
+
+bool validate_pipeline_image(const PipelineImage& image, std::string& error)
+{
+    const uint32_t n = image.n_tasks;
+    if (n == 0 || n > TIMPANI_DATA_MAX_TASKS) {
+        return fail(error, "Pipeline slot count out of range");
+    }
+    if (!timpani_data_slot_is_member(&image.slots[n - 1])) {
+        return fail(error, "Pipeline slot count is not the last member");
+    }
+    for (uint32_t i = 0; i < TIMPANI_DATA_MAX_TASKS; ++i) {
+        const timpani_data_slot& slot = image.slots[i];
+        if (i >= n || !timpani_data_slot_is_member(&slot)) {
+            if (timpani_data_slot_is_member(&slot) || slot.trigger_mode != 0 ||
+                slot.execution_model != 0 || slot.required_mask != 0 ||
+                slot.num_out_edges != 0) {
+                return fail(error, "metadata in a non-member Pipeline slot");
+            }
+            continue;
+        }
+        if (slot.trigger_mode != TIMPANI_DATA_TRIG_ALL ||
+            (slot.execution_model != TIMPANI_DATA_EXEC_TT &&
+             slot.execution_model != TIMPANI_DATA_EXEC_CBS) ||
+            (slot.required_mask & ~TIMPANI_DATA_READY_MASK) != 0 ||
+            slot.num_out_edges > TIMPANI_DATA_MAX_OUT_EDGES) {
+            return fail(error, "invalid Pipeline slot metadata");
+        }
+    }
+    std::array<uint32_t, TIMPANI_DATA_MAX_TASKS> incoming_mask{};
+    std::array<uint32_t, TIMPANI_DATA_MAX_TASKS> incoming_edges{};
+    for (uint32_t src = 0; src < n; ++src) {
+        const timpani_data_slot& slot = image.slots[src];
+        for (uint16_t e = 0; e < slot.num_out_edges; ++e) {
+            const uint16_t dst = slot.out_edges[e].dst_slot_idx;
+            const uint16_t bit_idx = slot.out_edges[e].bit_idx;
+            if (dst >= n || dst == src || bit_idx >= 16 ||
+                !timpani_data_slot_is_member(&image.slots[dst])) {
+                return fail(error, "invalid Pipeline edge");
+            }
+            for (uint16_t prior = 0; prior < e; ++prior) {
+                if (slot.out_edges[prior].dst_slot_idx == dst) {
+                    return fail(error, "duplicate Pipeline edge");
+                }
+            }
+            const uint32_t bit = 1U << bit_idx;
+            if ((image.slots[dst].required_mask & bit) == 0 ||
+                (incoming_mask[dst] & bit) != 0) {
+                return fail(error, "Pipeline edge bit not uniquely required");
+            }
+            incoming_mask[dst] |= bit;
+            ++incoming_edges[dst];
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        const timpani_data_slot& slot = image.slots[i];
+        if (!timpani_data_slot_is_member(&slot)) continue;
+        if (incoming_mask[i] != slot.required_mask ||
+            incoming_edges[i] !=
+                static_cast<uint32_t>(__builtin_popcount(slot.required_mask))) {
+            return fail(error, "required mask differs from incoming edges");
+        }
+        if (slot.required_mask == 0 && slot.num_out_edges == 0) {
+            return fail(error, "Pipeline member without an edge");
+        }
+    }
+    return true;
+}
 
 bool slot_fits_hyperperiod(uint32_t offset_us, uint32_t duration_us,
                            uint32_t hyperperiod_us)
@@ -294,8 +454,18 @@ uint64_t realtime_now_ns()
 
 bool prepare_table(const Table& table, const ActiveBaseline& active,
                    const NodeEnvironment& env, NPrepared& out,
-                   std::string& error)
+                   std::string& error, int* error_number)
 {
+    int ignored = 0;
+    int& err = error_number ? *error_number : ignored;
+    err = EINVAL;
+    if (active.pipeline_active) {
+        err = EBUSY;
+        return fail(error,
+                    "a 009 Pipeline is active; full tables are refused until "
+                    "timpani-n stops");
+    }
+    const bool pipeline = table.pipeline_tasks_size() > 0;
     if (table.table_id().empty()) return fail(error, "empty table_id");
     if (table.node_id() != env.node_id) {
         return fail(error, "node_id mismatch: expected '" + env.node_id +
@@ -319,10 +489,11 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
             if (layer.model() != timpani::node::v1::TIME_TRIGGERED) {
                 return fail(error, "non-TT layer is outside Phase 0");
             }
-            if (layer.cbs_entries_size() > 0) {
+            if (layer.cbs_entries_size() > 0 && !pipeline) {
                 return fail(error, "CBS entries are outside Phase 0");
             }
-            has_slots = has_slots || layer.tt_slots_size() != 0;
+            has_slots = has_slots || layer.tt_slots_size() != 0 ||
+                        layer.cbs_entries_size() != 0;
         }
         if (partition.cpuset().cpus_size() == 0 && !has_slots) continue;
         if (!partition.cpuset().isolated() ||
@@ -335,6 +506,7 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
         for (const auto& layer : partition.layers()) {
             slot_count += static_cast<size_t>(layer.tt_slots_size());
             if (slot_count > kMaxTtSlots) {
+                err = E2BIG;
                 return fail(error, "TT slot capacity exceeds 2048");
             }
         }
@@ -422,6 +594,57 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
         }
     }
 
+    // DDR-009 L2 Pipeline members: one CBS entry each, on its partition CPU.
+    std::map<uint64_t, TaskRecord> l2_tasks;
+    std::map<uint32_t, uint32_t> l2_per_cpu;
+    for (const auto& partition : table.partitions()) {
+        if (partition.cpuset().cpus_size() == 0) continue;
+        const uint32_t partition_cpu = partition.cpuset().cpus(0);
+        for (const auto& layer : partition.layers()) {
+            for (const auto& entry : layer.cbs_entries()) {
+                const std::string where = "CBS entry " + entry.task_id() + ": ";
+                if (!valid_identifier(entry.workload_id()) ||
+                    !valid_identifier(entry.task_id())) {
+                    return fail(error, where + "IDs must be 1..15-byte ASCII");
+                }
+                if (entry.budget_us() == 0 || entry.period_us() == 0) {
+                    return fail(error, where + "budget/period must be > 0");
+                }
+                if (!is_isolated(env.isolated_cpu_mask, partition_cpu)) {
+                    return fail(error, where + "CPU is not isolated");
+                }
+                if (!bind_identity(workload_by_id, workload_by_hash,
+                                   entry.workload_id(),
+                                   entry.workload_id_hash()) ||
+                    !bind_identity(task_by_id, task_by_hash, entry.task_id(),
+                                   entry.task_id_hash())) {
+                    return fail(error, where + "ID/hash conflict");
+                }
+                if (!task_workload
+                         .emplace(entry.task_id_hash(),
+                                  entry.workload_id_hash())
+                         .second) {
+                    return fail(
+                        error, where + "task has another TT slot or CBS entry");
+                }
+                task_cpu.emplace(entry.task_id_hash(), partition_cpu);
+                if (++l2_per_cpu[partition_cpu] > kMaxL2PerCpu) {
+                    err = E2BIG;
+                    return fail(error, where + "more than 16 L2 tasks per CPU");
+                }
+                TaskRecord record;
+                record.cbs = true;
+                record.layer_index = layer.layer_index();
+                record.budget_us = entry.budget_us();
+                record.period_us = entry.period_us();
+                record.deadline_us = entry.deadline_us();
+                record.current_limit = entry.current_limit();
+                l2_tasks.emplace(entry.task_id_hash(), record);
+                cpus.insert(partition_cpu);
+            }
+        }
+    }
+
     if (!cpus.empty()) {
         for (uint32_t cpu : cpus) {
             if (!is_isolated(env.isolated_cpu_mask, cpu)) {
@@ -438,6 +661,7 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
         prepared.cpu = active.cpu;
     }
     if (task_by_hash.size() > kMaxTasks) {
+        err = E2BIG;
         return fail(error, "unique TT task capacity exceeds 32");
     }
 
@@ -486,6 +710,7 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
     }
     prepared.shm.base_generation = env.shm_generation;
 
+    err = ESRCH;  // transient: the applications may still be starting
     std::map<std::string, std::vector<int32_t>> resolved;
     if (!task_by_id.empty()) {
         if (!env.resolve_pids) return fail(error, "PID resolver unavailable");
@@ -516,6 +741,17 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
             return fail(error, "retained task CPU changed: " + id);
         }
         TaskRecord record;
+        const auto l2 = l2_tasks.find(hash);
+        if (l2 != l2_tasks.end()) {
+            record = l2->second;
+            if (!env.allowed_cpus ||
+                env.allowed_cpus(pid).count(assigned_cpu) == 0) {
+                err = EPERM;
+                return fail(error, "L2 task may not run on CPU " +
+                                       std::to_string(assigned_cpu) + ": " +
+                                       id);
+            }
+        }
         record.task_id = id;
         record.workload_id_hash = task_workload.at(hash);
         record.workload_id = workload_by_hash.at(record.workload_id_hash);
@@ -545,10 +781,9 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
         task->second.shm_index = record.shm_index;
     }
     std::set<uint64_t> placed;
-    for (const auto& slot : prepared.slots) {
-        const uint64_t hash = slot.task_id_hash;
+    auto place = [&](uint64_t hash) {
         if (active.tasks.count(hash) != 0 || !placed.insert(hash).second) {
-            continue;
+            return true;
         }
         size_t index = kMaxTasks;
         for (bool avoid_removed : {true, false}) {
@@ -556,12 +791,23 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
                 if (!used[i] && !(avoid_removed && active_used[i])) index = i;
             }
         }
-        if (index == kMaxTasks) {
-            return fail(error, "unique TT task capacity exceeds 32");
-        }
+        if (index == kMaxTasks) return false;
         used[index] = true;
         prepared.tasks.at(hash).shm_index = static_cast<uint32_t>(index);
+        return true;
+    };
+    err = E2BIG;
+    for (const auto& slot : prepared.slots) {
+        if (!place(slot.task_id_hash)) {
+            return fail(error, "unique TT task capacity exceeds 32");
+        }
     }
+    for (const auto& item : l2_tasks) {
+        if (!place(item.first)) {
+            return fail(error, "unique TT task capacity exceeds 32");
+        }
+    }
+    err = EINVAL;
     for (const auto& [hash, record] : prepared.tasks) {
         ShmEntry& entry = prepared.shm.entries[record.shm_index];
         entry.occupied = true;
@@ -570,6 +816,19 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
                     record.task_id.size());
         prepared.shm.n_tasks =
             std::max(prepared.shm.n_tasks, record.shm_index + 1);
+    }
+
+    if (pipeline) {
+        std::map<uint64_t, size_t> tt_repeats;
+        for (const auto& slot : prepared.slots) ++tt_repeats[slot.task_id_hash];
+        if (!build_pipeline_image(table, prepared.tasks, tt_repeats,
+                                  prepared.pipeline, error)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < prepared.pipeline.n_tasks; ++i) {
+            prepared.shm.entries[i].pipeline_member =
+                timpani_data_slot_is_member(&prepared.pipeline.slots[i]);
+        }
     }
 
     for (const auto& [hash, record] : active.tasks) {
@@ -584,6 +843,7 @@ bool prepare_table(const Table& table, const ActiveBaseline& active,
     }
     prepared.workloads = std::move(workload_by_hash);
 
+    err = 0;
     out = std::move(prepared);
     return true;
 }
@@ -600,6 +860,7 @@ ActiveBaseline baseline_from(const NPrepared& prepared)
     active.slots = prepared.slots;
     active.tasks = prepared.tasks;
     active.workloads = prepared.workloads;
+    active.pipeline_active = prepared.pipeline.n_tasks > 0;
     return active;
 }
 

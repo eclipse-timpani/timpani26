@@ -132,7 +132,7 @@ docker run --rm -v "$PWD":/repo -w /repo rhysd/actionlint:1.7.12
 ### Running the C/C++ checks locally
 
 The workflows call scripts in `scripts/cpp/`, so the same commands work
-locally (Ubuntu 22.04 or newer):
+locally (Ubuntu 24.04 or newer; timpani-o needs protoc 3.15 or later):
 
 ```bash
 scripts/cpp/installdeps.sh timpani-o lint   # groups: timpani-o, libs, lint, all

@@ -255,6 +255,8 @@ set(TIMPANI_N_SOURCES
     src/phase0_prepare.cpp
     src/phase0_handover.cpp
     src/phase0_attempt.cpp
+    # DDR-009: /timpani_data owner
+    src/data_shm_owner.cpp
     # Feature 008 P1: L2 Event object /timpani_evt (daemon side)
     src/evt_shm_owner.cpp
     src/deadline_monitor.cpp
@@ -443,6 +445,50 @@ if(BUILD_TESTS)
 
     add_test(NAME TimerMasterTest COMMAND test_timer_master)
     set_tests_properties(TimerMasterTest PROPERTIES TIMEOUT 30)
+
+    # DDR-009: table pre-check, 009 owner, Timer Master gate and libttsched
+    # end to end. Futex-based, so Linux only. The object names are private to
+    # this test.
+    if(NOT APPLE)
+        add_library(ttsched_pipeline_e2e STATIC
+            ${CMAKE_SOURCE_DIR}/../sample-apps/src/libttsched.c
+        )
+        set_target_properties(ttsched_pipeline_e2e PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+        )
+        target_compile_definitions(ttsched_pipeline_e2e PUBLIC
+            TIMPANI_TTSCHED_SHM_NAME="/timpani_ttsched_e2e009"
+            TIMPANI_DATA_NAME="/timpani_data_e2e009"
+            TIMPANI_EVT_SHM_PATH="/timpani_evt_e2e009"
+            TIMPANI_TTJOB_SHM_NAME="/timpani_ttjob_e2e009"
+        )
+        target_compile_options(ttsched_pipeline_e2e PRIVATE
+            -Wall -Wextra -Werror)
+
+        add_executable(test_pipeline_e2e
+            tests/test_pipeline_e2e.cpp
+            src/data_shm_owner.cpp
+            src/phase0_handover.cpp
+            src/phase0_prepare.cpp
+            ${NODE_CONTROL_PROTO_SRC}
+        )
+        target_include_directories(test_pipeline_e2e PRIVATE
+            ${CMAKE_SOURCE_DIR}/src
+            ${CMAKE_BINARY_DIR}
+        )
+        target_link_libraries(test_pipeline_e2e
+            ttsched_pipeline_e2e
+            GTest::gtest
+            GTest::gtest_main
+            protobuf::libprotobuf
+            pthread
+            rt
+        )
+
+        add_test(NAME PipelineEndToEndTest COMMAND test_pipeline_e2e)
+        set_tests_properties(PipelineEndToEndTest PROPERTIES TIMEOUT 60)
+    endif()
 
     # Host tests of the CBS window rules (tests/); also builds stand-alone.
     add_subdirectory(tests)

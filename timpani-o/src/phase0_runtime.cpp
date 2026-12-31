@@ -261,9 +261,10 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
     uint32_t hyperperiod = 0;
     for (auto& [id, workload] : workloads) {
         if (!valid_identifier(id) || workload.tasks().empty() ||
-            workload.temporal_class() != TEMPORAL_PERIODIC) {
+            !TemporalClass_IsValid(workload.temporal_class())) {
             error =
-                "expected TT workload, tasks and 1..15-byte ASCII workload ID";
+                "expected tasks, a known temporal_class and a 1..15-byte "
+                "ASCII workload ID";
             return false;
         }
         if (!workload_hashes
@@ -277,6 +278,15 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
             error = "unique task capacity exceeds 32";
             return false;
         }
+        // DDR-009: task names with predecessors, and the names they list.
+        std::set<std::string> pipeline_members;
+        for (const auto& task : workload.tasks()) {
+            if (task.predecessors_size() == 0) continue;
+            pipeline_members.insert(task.name());
+            for (const auto& ref : task.predecessors()) {
+                pipeline_members.insert(ref.task_id());
+            }
+        }
         for (auto& task : *workload.mutable_tasks()) {
             if (!valid_identifier(task.name()) ||
                 !names.insert(task.name()).second ||
@@ -285,6 +295,19 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
                               task.name())
                      .second) {
                 error = "invalid, duplicate or colliding task ID";
+                return false;
+            }
+            const auto mechanism = ResolveMechanism(workload, task);
+            if (!mechanism) {
+                error = "unknown temporal_class of task " + task.name();
+                return false;
+            }
+            if (*mechanism == Mechanism::CBS &&
+                pipeline_members.count(task.name()) == 0) {
+                error =
+                    "only Pipeline members may be L2 with "
+                    "--runtime-table-update-phase0: " +
+                    task.name();
                 return false;
             }
             const auto owner = phase0_->task_workloads.find(task.name());
@@ -313,12 +336,17 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
             ClassifiedTask classified;
             classified.workload_id = id;
             classified.task_id = task.name();
-            classified.mechanism = Mechanism::TT;
+            classified.mechanism = *mechanism;
             classified.period_us = static_cast<uint32_t>(task.period());
             classified.wcet_us = static_cast<uint32_t>(task.runtime());
             classified.deadline_us = static_cast<uint32_t>(task.deadline());
             classified.max_dmiss = static_cast<uint32_t>(task.max_dmiss());
-            if (phase0_->confirmed) {
+            if (!AppendPredecessors(workload, task, classified)) {
+                error = "a predecessor of another workload is not supported: " +
+                        task.name();
+                return false;
+            }
+            if (phase0_->confirmed && *mechanism == Mechanism::TT) {
                 const auto retained = phase0_->confirmed->workloads.find(id);
                 if (retained != phase0_->confirmed->workloads.end()) {
                     int retained_cpu = -1;
@@ -330,10 +358,12 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
                     classified.assigned_cpu = retained_cpu;
                 }
             }
-            periods.push_back(classified.period_us);
+            if (*mechanism == Mechanism::TT) {
+                periods.push_back(classified.period_us);
+                hyperperiod =
+                    std::max(hyperperiod, static_cast<uint32_t>(task.period()));
+            }
             tasks.push_back(std::move(classified));
-            hyperperiod =
-                std::max(hyperperiod, static_cast<uint32_t>(task.period()));
         }
     }
     if (!node_periods_are_harmonic(std::move(periods))) {
@@ -342,7 +372,11 @@ bool SchedInfoServiceImpl::ValidatePhase0Workloads(
     }
     // For harmonic inputs H=max(period); all task periods divide the frame.
     uint64_t slots = 0;
-    for (const auto& task : tasks) slots += hyperperiod / task.period_us;
+    for (const auto& task : tasks) {
+        if (task.mechanism == Mechanism::TT) {
+            slots += hyperperiod / task.period_us;
+        }
+    }
     if (slots > kMaxTtSlots) {
         error = "TT slot capacity exceeds 2048";
         return false;
@@ -375,10 +409,18 @@ bool SchedInfoServiceImpl::ValidatePhase0Table(const Phase0Table& table,
             return false;
         }
         for (const auto& layer : partition.layers()) {
+            // CBS entries are generated only for Pipeline members.
             if (layer.model() != timpani::node::v1::TIME_TRIGGERED ||
-                !layer.cbs_entries().empty()) {
+                (!layer.cbs_entries().empty() &&
+                 table.pipeline_tasks().empty())) {
                 error = "generated table is not TT-only";
                 return false;
+            }
+            for (const auto& cbs : layer.cbs_entries()) {
+                if (cbs.budget_us() == 0 || cbs.period_us() == 0) {
+                    error = "generated CBS entry has no budget or period";
+                    return false;
+                }
             }
             for (const auto& slot : layer.tt_slots()) {
                 if (slot.duration_us() == 0 || slot.deadline_us() == 0 ||
@@ -405,6 +447,14 @@ bool SchedInfoServiceImpl::PreparePhase0Candidate(
     std::string& error)
 {
     auto& state = *phase0_;
+    // DDR-009 Phase 0 cannot rebind an active Pipeline: it is kept, and every
+    // later full table is refused, recovery STOP included.
+    if (state.confirmed && state.confirmed->table.pipeline_tasks_size() > 0) {
+        error =
+            "a Pipeline is active; full tables are refused until timpani-n "
+            "stops (009 Phase 0)";
+        return false;
+    }
     auto configured_cpus =
         node_config_manager_->GetAvailableCpus(state.node_id);
     std::sort(configured_cpus.begin(), configured_cpus.end());

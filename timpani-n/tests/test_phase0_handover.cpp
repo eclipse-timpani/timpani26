@@ -433,9 +433,47 @@ TEST(Phase0ShmImage, KeepsRetainedCountersAndResetsOnlyNewOwners)
     EXPECT_EQ(shm.generation, generation_before);  // publication is separate
 }
 
+// DDR-009: job token k is release counter k + 1, so a Pipeline member starts
+// over even when it keeps its slot.
+TEST(Phase0ShmImage, PipelineMembersRestartTheirReleaseCount)
+{
+    timpani_ttsched_shm shm;
+    std::memset(&shm, 0, sizeof(shm));
+    for (uint32_t i = 0; i < 2; ++i) {
+        shm.tasks[i].counter = 40;
+        ttsched_shm_publish_release(&shm, i, 1000);
+    }
+    p0::NPrepared a = make_prepared(kTableA, 2);
+    a.shm.entries[0].pipeline_member = true;
+
+    p0::write_shm_image(&shm, a.shm, p0::owners_from(a.shm));
+
+    EXPECT_EQ(shm.tasks[0].counter, 0u);
+    EXPECT_EQ(shm.releases[0].version, 0u);
+    EXPECT_EQ(shm.releases[0].counter, 0u);
+    EXPECT_EQ(shm.releases[0].deadline_ns, 0u);
+    EXPECT_EQ(shm.tasks[1].counter, 41u);  // ordinary TT: unchanged
+    EXPECT_EQ(shm.releases[1].counter, 41u);
+}
+
 // ---------------------------------------------------------------------------
 // Handover through the coordinator and the RT engine
 // ---------------------------------------------------------------------------
+
+// DDR-009: a Pipeline of only L2 tasks has no TT slot.
+TEST_F(HandoverTest, ATableWithoutTtSlotsAppliesAtItsBoundary)
+{
+    world_.run_until(kEpoch + 5 * kMs + kMs / 2);
+    p0::NPrepared table = prepared({});
+    table.cpus = {kCpu};
+
+    const Outcome out = apply(table);
+
+    ASSERT_TRUE(out.done.applied) << out.arm.error << out.done.error;
+    world_.run_until(out.arm.boundary_ns + 3 * kH);
+    EXPECT_TRUE(world_.fires.empty());
+    EXPECT_EQ(generation() & 1u, 0u);
+}
 
 TEST_F(HandoverTest, FirstTableAppliesAtTheFirstBoundaryAfterTheMargin)
 {

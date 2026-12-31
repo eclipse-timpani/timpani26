@@ -4,7 +4,8 @@
 #################################
 # === Build Stage ===
 #################################
-FROM ubuntu:22.04 AS builder
+# proto3 `optional` (schedinfo.proto) needs protoc 3.15 or later.
+FROM ubuntu:24.04 AS builder
 
 ARG TARGETARCH
 ENV TARGETARCH=${TARGETARCH}

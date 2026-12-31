@@ -172,6 +172,7 @@ development host:
 | `test_libttsched` | `/timpani_ttsched` even/odd generation publication and libttsched wake rules (P0-T05) |
 | `test_phase0_handover` | Boundary handover between the coordinator and the resident RT engine, and the SHM image written during the TT-free window (P0-T04) |
 | `test_phase0_attempt` | One Phase 0 attempt on the main loop: the checks and old-bank cleanup before a successful `TableApplied`, rejections without side effects, and trial failures (P0-T06) |
+| `test_pipeline_e2e` | DDR-009 (Linux only, built with the default `CONFIG_TRACE_BPF=ON`): table pre-checks, `/timpani_data`, the Timer Master gate and libttsched end to end on a five-task DAG with real SHM and futex |
 
 ```bash
 cmake -S . -B build-tests -DCONFIG_TRACE_BPF=OFF -DBUILD_TESTS=ON
@@ -345,19 +346,19 @@ Options:
 ```
 
 `--runtime-table-update-phase0` is opt-in and should be paired with the same
-flag on timpani-o. Without it, the existing table path is unchanged. With it:
+flag on timpani-o. Without it, the existing table path is unchanged, except that
+tables with Pipeline metadata or `DATA_FLOW` layers are rejected. With it:
 
-- a node started with `--runtime-table-update-phase0` cannot run L2 (CBS)
-  workloads at all: tables with CBS entries or non-TT layers are rejected, and
-  the legacy table-apply and `RecoverySignal` eviction callbacks are not
-  installed (any incoming `RecoverySignal` is rejected in favor of `full_table`
-  replacement);
+- L2 (CBS) tasks run only as members of a data-driven Pipeline (DDR-009, see
+  below): other CBS entries and non-TT layers are rejected, and the legacy
+  table-apply and `RecoverySignal` eviction callbacks are not installed (any
+  incoming `RecoverySignal` is rejected in favor of `full_table` replacement);
 - CBS runtime state in `cbs_map` is not carried over across BPF bank switches
   (the shadow CBS map is cleared during staging; CBS bank migration is deferred
   to later phases / DDR-008 follow-up work);
 - timpani-n checks each full table on the main non-RT loop before touching
-  active state (node ID, fixed epoch and hyperperiod, one isolated CPU from
-  the mask injected into BPF, TT only, slot range, ID/hash consistency, a
+  active state (node ID, fixed epoch and hyperperiod, isolated CPUs from the
+  mask injected into BPF, one per partition, slot range, ID/hash consistency, a
   single live main-process PID or DDR-005 worker-thread TID per task, at most
   32 tasks and 2048 slots) and rejects a failing table with
   `TableApplied(success=false)`;
@@ -403,6 +404,34 @@ timpani-n before the next trial. Each attempt logs one `[RTU-P0]` line with
 `shm_gen` and `result`/`reason`. The `-g` gpdata output does not follow Phase 0
 table changes. Linux target validation is still required; see
 [DDR-011](../doc/design/DDR-011-runtime-table-update.md) (§9–§10).
+
+### Data-driven Pipelines (DDR-009)
+
+A full table with `pipeline_tasks` (Phase 0 only) starts a data-driven Pipeline
+of L1 (TT) and L2 (CBS) tasks. timpani-n:
+
+- checks in addition that every Pipeline key has a TT slot or CBS entry, that
+  CBS entries are Pipeline members (at most 16 per CPU), that L1 predecessors
+  have the same repeat count as their L1 successor, and that the allowed CPU
+  set of each L2 thread includes its CPU (it does not change OS affinity);
+- creates `/timpani_data` (mode 0660, group `timpani-data-pub` if it exists)
+  hidden before the handover and publishes it only after the switch is
+  confirmed. Pipeline tasks need read/write access (Sinks read access), so run
+  them in that group;
+- releases an L1 successor at its slot only when its input is complete, skips a
+  Source release while the previous job is still open (logged), and lets the
+  client library wake L2 successors;
+- reports a refusal before the handover as `Pipeline inactive; errno=<n>;
+  retryable=<true|false>; instance_id=<hex|unallocated>; reason=<text>` in
+  `TableApplied.error`;
+- refuses every later full table while the Pipeline is active; restart
+  timpani-n to change it. On shutdown `/timpani_data` is retired, and waiting
+  tasks get `ESTALE`.
+
+Each task calls `ttsched_init()` before the first release and then uses the
+`ttsched_*` data API of `sample-apps/src/libttsched.h` with a thread name equal
+to its task name. See
+[the sample app guide](../sample-apps/GUIDE-009-data-driven-sample-apps.md).
 
 **Example:**
 ```bash

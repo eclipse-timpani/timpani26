@@ -132,9 +132,20 @@ class SchedInfoServiceImpl final : public SchedInfoService::Service
 
     static int SchedPolicyToInt(SchedPolicy policy);
 
-    // Convert gRPC TaskInfo → ClassifiedTask using TemporalClass
+    // DDR-009: TaskInfo.temporal_class when present, else the workload
+    // default. nullopt: unknown value.
+    static std::optional<Mechanism> ResolveMechanism(const SchedInfo& request,
+                                                     const TaskInfo& task);
+    // Appends the normalized predecessors of @task. False: a predecessor of
+    // another workload (not supported in Phase 0).
+    static bool AppendPredecessors(const SchedInfo& request,
+                                   const TaskInfo& task,
+                                   ClassifiedTask& classified);
+
+    // Convert gRPC TaskInfo → ClassifiedTask using TemporalClass. The caller
+    // has checked that every class resolves.
     std::vector<ClassifiedTask> ConvertToClassifiedTasks(
-        const SchedInfo* request, Mechanism mechanism);
+        const SchedInfo* request);
 
     // Regenerate schedule tables for all workloads on every target node.
     // Tables are replaced only on success; on failure `error` names the

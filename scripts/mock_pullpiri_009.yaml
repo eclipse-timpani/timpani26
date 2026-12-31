@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: Copyright 2026 LG Electronics Inc.
+# SPDX-License-Identifier: MIT
+
+# DDR-009 Phase 0 canonical Pipeline for timpani-o
+# --runtime-table-update-phase0 on the two-CPU node of
+# timpani-o/examples/phase0_node_two_cpu.yaml. It covers TT->TT, TT->CBS,
+# CBS->CBS and CBS->TT:
+#
+#   camera (TT source) -> detect (TT) --+
+#          |                            +-> fusion (CBS) -> brake (TT sink)
+#          +-----------> depth (CBS) ---+
+#
+# temporal_class selects the execution mechanism per task: without it a task
+# takes the workload class (TEMPORAL_PERIODIC -> TT).
+
+workloads:
+  - workload_id: wl_009
+    temporal_class: TEMPORAL_PERIODIC
+    tasks:
+      - name: camera
+        priority: 50
+        period: 100000
+        runtime: 3000
+        deadline: 100000
+        node_id: node1
+      - name: detect
+        priority: 50
+        period: 100000
+        runtime: 3000
+        deadline: 100000
+        node_id: node1
+        predecessors: [camera]
+      - name: depth
+        priority: 50
+        period: 100000
+        runtime: 5000
+        deadline: 100000
+        node_id: node1
+        temporal_class: TEMPORAL_SPORADIC
+        predecessors: [camera]
+      - name: fusion
+        priority: 50
+        period: 100000
+        runtime: 8000
+        deadline: 100000
+        node_id: node1
+        temporal_class: TEMPORAL_SPORADIC
+        predecessors: [detect, depth]
+      - name: brake
+        priority: 50
+        period: 100000
+        runtime: 2000
+        deadline: 100000
+        node_id: node1
+        predecessors: [fusion]

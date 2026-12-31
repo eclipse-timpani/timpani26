@@ -11,6 +11,7 @@
 #include <functional>
 #include <numeric>
 #include <set>
+#include <tuple>
 
 #include "tlog.h"
 
@@ -44,11 +45,23 @@ ScheduleResult GlobalScheduler::generate_schedule(
     TLOG_INFO("=== GlobalScheduler: generating schedule for node '",
               node_id, "' with ", tasks.size(), " tasks ===");
 
+    // DDR-009: validate the data-driven graph and rank it before placement.
+    const bool has_pipeline = std::any_of(
+        tasks.begin(), tasks.end(),
+        [](const ClassifiedTask& t) { return !t.predecessors.empty(); });
+    std::vector<ClassifiedTask> ranked = tasks;
+    if (has_pipeline) {
+        InfeasibleError graph_error;
+        if (!rank_pipeline(ranked, graph_error)) {
+            return graph_error;
+        }
+    }
+
     // ── Step 1: Separate by mechanism (already classified by caller) ──
     std::vector<ClassifiedTask> tt_tasks;
     std::vector<ClassifiedTask> cbs_tasks;
 
-    for (const auto& t : tasks) {
+    for (const auto& t : ranked) {
         if (t.mechanism == Mechanism::TT) {
             tt_tasks.push_back(t);
         } else {
@@ -89,6 +102,20 @@ ScheduleResult GlobalScheduler::generate_schedule(
         if (t.period_us > 0) all_periods.push_back(t.period_us);
     }
     uint64_t global_hp = all_periods.empty() ? 0 : calculate_hyperperiod(all_periods);
+
+    // DDR-009: a CBS-only Pipeline still needs a positive hyperperiod. Other
+    // CBS-only tables keep 0 (DDR-008 D-22).
+    if (global_hp == 0 && has_pipeline && !cbs_tasks.empty()) {
+        std::vector<uint64_t> cbs_periods;
+        for (const auto& t : cbs_tasks) {
+            if (t.period_us > 0) cbs_periods.push_back(t.period_us);
+        }
+        global_hp = calculate_hyperperiod(cbs_periods);
+        if (global_hp == 0) {
+            return InfeasibleError(InfeasibleReason::InvalidDag, -1, "",
+                                   "Pipeline without a positive period");
+        }
+    }
 
     // ── Hyperperiod must fit in 32-bit limit without loss (REQ-011 AC-16) ──
     if (global_hp > UINT32_MAX) {
@@ -179,6 +206,9 @@ ScheduleResult GlobalScheduler::generate_schedule(
 
     // ── Step 5: Build protobuf table ──
     auto table = build_table(node_id, cpu_schedules, global_hp);
+    if (has_pipeline) {
+        add_pipeline_tasks(ranked, table);
+    }
     return table;
 }
 
@@ -525,12 +555,16 @@ bool GlobalScheduler::place_tt_slots(
         return false;
     }
 
-    // Sort by deadline (DM ordering — shorter deadline first)
+    // DDR-009: predecessors first, then DM. The names make the order
+    // independent of the input order.
     std::vector<ClassifiedTask> sorted = tt_tasks;
-    std::stable_sort(sorted.begin(), sorted.end(),
-                     [](const ClassifiedTask& a, const ClassifiedTask& b) {
-                         return a.deadline_us < b.deadline_us;
-                     });
+    std::sort(sorted.begin(), sorted.end(),
+              [](const ClassifiedTask& a, const ClassifiedTask& b) {
+                  return std::tie(a.topo_rank, a.deadline_us, a.workload_id,
+                                  a.task_id) <
+                         std::tie(b.topo_rank, b.deadline_us, b.workload_id,
+                                  b.task_id);
+              });
 
     // Timeline occupancy tracking: set of occupied intervals [start, end)
     struct Interval {
@@ -560,6 +594,10 @@ bool GlobalScheduler::place_tt_slots(
         return -1;  // No free slot found
     };
 
+    // End of each placed occurrence k, for direct L1 -> L1 precedence. Ranks
+    // place every predecessor before its successors.
+    std::map<TaskKey, std::vector<uint32_t>> placed_end;
+
     for (const auto& task : sorted) {
         if (task.period_us == 0) continue;
 
@@ -571,13 +609,21 @@ bool GlobalScheduler::place_tt_slots(
                 frame_end = static_cast<uint32_t>(hyperperiod_us);
             }
 
-            int32_t offset = find_free_slot(frame_start, task.wcet_us, frame_end);
+            uint32_t min_start = frame_start;
+            for (const auto& pred : task.predecessors) {
+                const auto ends = placed_end.find(pred);
+                if (ends != placed_end.end() && k < ends->second.size()) {
+                    min_start = std::max(min_start, ends->second[k]);
+                }
+            }
+
+            int32_t offset = find_free_slot(min_start, task.wcet_us, frame_end);
             if (offset < 0) {
-                error = InfeasibleError(InfeasibleReason::TtSlotConflict, cpu,
-                    task.task_id,
-                    "TT slot conflict in frame [" + std::to_string(frame_start) +
-                    ", " + std::to_string(frame_end) + ") on CPU " +
-                    std::to_string(cpu));
+                error = InfeasibleError(
+                    InfeasibleReason::TtSlotConflict, cpu, task.task_id,
+                    "TT slot conflict in frame [" + std::to_string(min_start) +
+                        ", " + std::to_string(frame_end) + ") on CPU " +
+                        std::to_string(cpu));
                 return false;
             }
 
@@ -596,6 +642,8 @@ bool GlobalScheduler::place_tt_slots(
             schedule.tt_slots.push_back(slot);
             occupied.push_back({static_cast<uint32_t>(offset),
                                 static_cast<uint32_t>(offset) + task.wcet_us});
+            placed_end[{task.workload_id, task.task_id}].push_back(
+                static_cast<uint32_t>(offset) + task.wcet_us);
         }
     }
 
@@ -806,6 +854,150 @@ timpani::node::v1::HierarchicalScheduleTable GlobalScheduler::build_table(
               " hyperperiod=", hyperperiod_us, "us");
 
     return table;
+}
+
+// ---------------------------------------------------------------------------
+// DDR-009 data-driven Pipeline: graph validation and metadata
+// ---------------------------------------------------------------------------
+
+bool GlobalScheduler::rank_pipeline(std::vector<ClassifiedTask>& tasks,
+                                    InfeasibleError& error)
+{
+    auto fail = [&error](const std::string& task, const std::string& detail) {
+        error = InfeasibleError(InfeasibleReason::InvalidDag, -1, task, detail);
+        return false;
+    };
+
+    // Every task needs its own 011 name slot, ordinary TT tasks included.
+    if (tasks.size() > MAX_PIPELINE_NODE_TASKS) {
+        return fail("", "a node with a Pipeline holds at most " +
+                            std::to_string(MAX_PIPELINE_NODE_TASKS) + " tasks");
+    }
+    std::map<TaskKey, size_t> index;
+    std::set<std::string> names;
+    std::set<std::pair<uint64_t, uint64_t>> hashes;
+    for (size_t i = 0; i < tasks.size(); ++i) {
+        const ClassifiedTask& task = tasks[i];
+        const std::string& name = task.task_id;
+        if (name.empty() || name.size() > 15 ||
+            !std::all_of(name.begin(), name.end(),
+                         [](unsigned char c) { return c > 0 && c <= 0x7f; })) {
+            return fail(
+                name, "task name '" + name + "' must be 1..15 bytes of ASCII");
+        }
+        if (!names.insert(name).second) {
+            return fail(name,
+                        "task name '" + name + "' used twice on the node");
+        }
+        if (!hashes
+                 .emplace(fnv1a_hash(task.workload_id.c_str()),
+                          fnv1a_hash(name.c_str()))
+                 .second) {
+            return fail(name, "task hash collision: '" + name + "'");
+        }
+        index.emplace(TaskKey{task.workload_id, name}, i);
+    }
+
+    std::vector<size_t> waiting(tasks.size(), 0);
+    std::vector<std::vector<size_t>> successors(tasks.size());
+    for (size_t i = 0; i < tasks.size(); ++i) {
+        const ClassifiedTask& task = tasks[i];
+        const std::string where = "task '" + task.task_id + "': ";
+        std::set<TaskKey> seen;
+        for (const TaskKey& key : task.predecessors) {
+            const auto found = index.find(key);
+            if (found == index.end()) {
+                return fail(task.task_id,
+                            where + "unknown predecessor '" + key.second + "'");
+            }
+            if (found->second == i) {
+                return fail(task.task_id, where + "depends on itself");
+            }
+            if (!seen.insert(key).second) {
+                return fail(task.task_id, where + "predecessor '" + key.second +
+                                              "' listed twice");
+            }
+            // Phase 0 pairs occurrence k of both ends of a direct L1 -> L1
+            // edge, which needs equal repeat counts.
+            const ClassifiedTask& pred = tasks[found->second];
+            if (pred.mechanism == Mechanism::TT &&
+                task.mechanism == Mechanism::TT &&
+                pred.period_us != task.period_us) {
+                return fail(task.task_id, where + "L1 predecessor '" +
+                                              key.second +
+                                              "' has another period");
+            }
+            successors[found->second].push_back(i);
+        }
+        waiting[i] = seen.size();
+        if (seen.size() > MAX_PIPELINE_PREDECESSORS) {
+            return fail(task.task_id,
+                        where + "more than " +
+                            std::to_string(MAX_PIPELINE_PREDECESSORS) +
+                            " predecessors");
+        }
+    }
+
+    // Kahn's algorithm, ready tasks taken in key order.
+    std::set<std::pair<TaskKey, size_t>> ready;
+    for (size_t i = 0; i < tasks.size(); ++i) {
+        if (successors[i].size() > MAX_PIPELINE_SUCCESSORS) {
+            return fail(tasks[i].task_id,
+                        "task '" + tasks[i].task_id + "': more than " +
+                            std::to_string(MAX_PIPELINE_SUCCESSORS) +
+                            " successors");
+        }
+        tasks[i].topo_rank = 0;
+        if (waiting[i] == 0) {
+            ready.insert({{tasks[i].workload_id, tasks[i].task_id}, i});
+        }
+    }
+    size_t ordered = 0;
+    while (!ready.empty()) {
+        const size_t current = ready.begin()->second;
+        ready.erase(ready.begin());
+        ++ordered;
+        for (const size_t next : successors[current]) {
+            tasks[next].topo_rank =
+                std::max(tasks[next].topo_rank, tasks[current].topo_rank + 1);
+            if (--waiting[next] == 0) {
+                ready.insert(
+                    {{tasks[next].workload_id, tasks[next].task_id}, next});
+            }
+        }
+    }
+    if (ordered != tasks.size()) {
+        return fail("", "dependency cycle");
+    }
+    return true;
+}
+
+void GlobalScheduler::add_pipeline_tasks(
+    const std::vector<ClassifiedTask>& tasks,
+    timpani::node::v1::HierarchicalScheduleTable& table)
+{
+    std::map<TaskKey, std::set<TaskKey>> members;  // member → predecessors
+    for (const ClassifiedTask& task : tasks) {
+        if (task.predecessors.empty()) continue;
+        auto& preds = members[{task.workload_id, task.task_id}];
+        for (const TaskKey& key : task.predecessors) {
+            preds.insert(key);
+            members[key];
+        }
+    }
+
+    auto set_key = [](PipelineTaskKey* out, const TaskKey& key) {
+        out->set_workload_id_hash(fnv1a_hash(key.first.c_str()));
+        out->set_task_id_hash(fnv1a_hash(key.second.c_str()));
+    };
+    for (const auto& [member, preds] : members) {
+        PipelineTaskConfig* config = table.add_pipeline_tasks();
+        set_key(config->mutable_task_key(), member);
+        for (const TaskKey& pred : preds) {
+            set_key(config->add_predecessor_keys(), pred);
+        }
+        config->set_trigger_mode(PIPELINE_TRIGGER_ALL);
+    }
 }
 
 // ---------------------------------------------------------------------------

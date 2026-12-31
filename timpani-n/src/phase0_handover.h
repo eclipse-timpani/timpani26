@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "pipeline_gate.h"
 #include "tt_owner_table.h"
 
 extern "C" {
@@ -55,6 +56,9 @@ struct RtSlot {
     uint32_t cpu = 0;
     uint32_t slot_idx = 0;  // BPF tt_table key of the staged bank
     uint32_t shm_idx = 0;   // ttsched SHM slot of the task
+    // DDR-009 Pipeline member: the slot fires only through its 009 gate.
+    PipelineRole role = PipelineRole::kNone;
+    PipelineRuntime* pipeline = nullptr;
 };
 
 // Built off the RT path and immutable once handed to the RT thread.

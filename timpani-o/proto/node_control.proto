@@ -133,6 +133,25 @@ message HierarchicalScheduleTable {
   uint32 hyperperiod_us = 3;
   uint64 epoch_ns = 4;
   repeated PartitionConfig partitions = 5;
+  // DDR-009: the members of the data-driven Pipelines of this node, sources
+  // included. Each key is also exactly one TtSlot or CbsConfig task.
+  repeated PipelineTaskConfig pipeline_tasks = 6;
+}
+
+enum PipelineTriggerMode {
+  // Ready when every predecessor is ready. Phase 0 supports only this.
+  PIPELINE_TRIGGER_ALL = 0;
+}
+
+message PipelineTaskKey {
+  uint64 workload_id_hash = 1;
+  uint64 task_id_hash = 2;
+}
+
+message PipelineTaskConfig {
+  PipelineTaskKey task_key = 1;
+  repeated PipelineTaskKey predecessor_keys = 2;
+  PipelineTriggerMode trigger_mode = 3;
 }
 
 message PartitionConfig {

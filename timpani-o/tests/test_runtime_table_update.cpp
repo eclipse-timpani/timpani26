@@ -8,6 +8,7 @@
 #include <chrono>
 #include <future>
 #include <limits>
+#include <optional>
 #include <set>
 #include <thread>
 #include <tuple>
@@ -1357,6 +1358,196 @@ TEST(Phase0ConfigurationTest,
     // Same period with lexicographically earlier ID ("W3" < "W_15_bytes_max!")
     EXPECT_TRUE(Phase0TestPeer::Add(
         service, {workload("W3", "w3_task", 10000, 500, 5000)}));
+}
+
+// ---------------------------------------------------------------------------
+// DDR-009 data-driven Pipelines
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Canonical mixed DAG: TT->TT, TT->CBS, CBS->CBS and CBS->TT, with one
+// multi-input successor. camera -> {detect, depth} -> fusion -> brake.
+SchedInfo pipeline_workload(int period = 20000)
+{
+    SchedInfo result;
+    result.set_workload_id("pipe");
+    auto add = [&](const std::string& name, int runtime,
+                   const std::vector<std::string>& predecessors,
+                   std::optional<schedinfo::v1::TemporalClass> task_class) {
+        auto* task = result.add_tasks();
+        task->set_name(name);
+        task->set_period(period);
+        task->set_runtime(runtime);
+        task->set_deadline(period);
+        task->set_node_id("node1");
+        if (task_class) task->set_temporal_class(*task_class);
+        for (const auto& pred : predecessors) {
+            task->add_predecessors()->set_task_id(pred);
+        }
+    };
+    add("camera", 200, {}, std::nullopt);
+    add("detect", 200, {"camera"}, std::nullopt);
+    add("depth", 500, {"camera"}, TEMPORAL_SPORADIC);
+    add("fusion", 500, {"detect", "depth"}, TEMPORAL_SPORADIC);
+    add("brake", 100, {"fusion"}, TEMPORAL_PERIODIC);
+    return result;
+}
+
+std::set<std::string> task_ids(const Table& table, bool cbs)
+{
+    std::set<std::string> ids;
+    for (const auto& partition : table.partitions()) {
+        for (const auto& layer : partition.layers()) {
+            for (const auto& slot : layer.tt_slots()) {
+                if (!cbs) ids.insert(slot.task_id());
+            }
+            for (const auto& entry : layer.cbs_entries()) {
+                if (cbs) ids.insert(entry.task_id());
+            }
+        }
+    }
+    return ids;
+}
+
+}  // namespace
+
+TEST_F(Phase0Test, AcceptsAMixedClassPipelineAndSendsItsGraph)
+{
+    ASSERT_TRUE(Phase0TestPeer::Replace(Service(), {pipeline_workload()}));
+    const Table table = Send();
+    EXPECT_EQ(task_ids(table, false),
+              (std::set<std::string>{"camera", "detect", "brake"}));
+    EXPECT_EQ(task_ids(table, true),
+              (std::set<std::string>{"depth", "fusion"}));
+    EXPECT_EQ(table.pipeline_tasks_size(), 5);
+    Ack(table);
+    EXPECT_EQ(Confirmed().pipeline_tasks_size(), 5);
+}
+
+TEST_F(Phase0Test, AcceptsTheFirstPipelineAfterOrdinaryTables)
+{
+    Seed();
+    const auto retained = slots(Confirmed(), "W1");
+    ASSERT_EQ(Add(pipeline_workload()), 0);
+    const Table table = Send();
+    EXPECT_EQ(table.pipeline_tasks_size(), 5);
+    EXPECT_EQ(slots(table, "W1"), retained);
+    Ack(table);
+}
+
+TEST_F(Phase0Test, ARejectedPipelineKeepsTheModelAndCanBeRetried)
+{
+    Seed();
+    const std::string before = Confirmed().SerializeAsString();
+    ASSERT_EQ(Add(pipeline_workload()), 0);
+    Ack(Send(), false);
+    EXPECT_EQ(Confirmed().SerializeAsString(), before);
+    ASSERT_EQ(Add(pipeline_workload()), 0);
+    Ack(Send());
+    EXPECT_EQ(Confirmed().pipeline_tasks_size(), 5);
+}
+
+TEST_F(Phase0Test, RefusesEveryLaterTableWhileAPipelineIsActive)
+{
+    ASSERT_TRUE(
+        Phase0TestPeer::Replace(Service(), {w2(), pipeline_workload()}));
+    Ack(Send());
+    const std::string confirmed = Confirmed().SerializeAsString();
+    EXPECT_EQ(Add(w3()), -1);
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {w2()}));
+    EXPECT_FALSE(Phase0TestPeer::Clear(Service()));
+    EXPECT_FALSE(server_->RemoveWorkload("W2"));
+    EXPECT_FALSE(server_->RemoveWorkload("W2", nullptr, false));
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+    EXPECT_EQ(Confirmed().SerializeAsString(), confirmed);
+}
+
+TEST_F(Phase0Test, RejectsOrdinaryL2AndInvalidPipelines)
+{
+    auto ordinary = workload("W_cbs", "ordinary", 20000, 1000, 20000);
+    ordinary.set_temporal_class(TEMPORAL_SPORADIC);
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {ordinary}));
+
+    auto cycle = pipeline_workload();
+    cycle.mutable_tasks(0)->add_predecessors()->set_task_id("brake");
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {cycle}));
+
+    auto other_workload = pipeline_workload();
+    other_workload.mutable_tasks(1)->mutable_predecessors(0)->set_workload_id(
+        "W2");
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {w2(), other_workload}));
+
+    auto duplicate = pipeline_workload();
+    duplicate.mutable_tasks(1)->add_predecessors()->set_task_id("camera");
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {duplicate}));
+
+    auto unknown_class = pipeline_workload();
+    unknown_class.mutable_tasks(1)->set_temporal_class(
+        static_cast<schedinfo::v1::TemporalClass>(7));
+    EXPECT_FALSE(Phase0TestPeer::Replace(Service(), {unknown_class}));
+
+    EXPECT_FALSE(Phase0TestPeer::Pending(Service()));
+    // The same workload is valid without the faults.
+    EXPECT_TRUE(Phase0TestPeer::Replace(Service(), {pipeline_workload()}));
+}
+
+TEST_F(Phase0Test, ExplicitPeriodicOverridesASporadicWorkload)
+{
+    auto input = pipeline_workload();
+    input.set_temporal_class(TEMPORAL_SPORADIC);
+    for (auto& task : *input.mutable_tasks()) {
+        if (task.name() == "camera" || task.name() == "detect") {
+            task.set_temporal_class(TEMPORAL_PERIODIC);
+        }
+    }
+    ASSERT_TRUE(Phase0TestPeer::Replace(Service(), {input}));
+    const Table table = Send();
+    EXPECT_EQ(task_ids(table, false),
+              (std::set<std::string>{"camera", "detect", "brake"}));
+}
+
+TEST(LegacyCompatibilityTest, DefaultPathRejectsAPipelineAndKeepsTheTable)
+{
+    SchedInfoServiceImpl service;
+    grpc::ServerContext context;
+    Response response;
+    auto plain = workload("plain", "plain_task", 20000, 1000, 20000);
+    ASSERT_TRUE(service.AddSchedInfo(&context, &plain, &response).ok());
+    ASSERT_EQ(response.status(), 0);
+    const auto before =
+        service.GetScheduleTables().at("node1").SerializeAsString();
+
+    const auto input = pipeline_workload();
+    ASSERT_TRUE(service.AddSchedInfo(&context, &input, &response).ok());
+    EXPECT_EQ(response.status(), -1);
+    EXPECT_EQ(service.GetScheduleTables().at("node1").SerializeAsString(),
+              before);
+}
+
+TEST(LegacyCompatibilityTest, DefaultPathAppliesPerTaskClasses)
+{
+    SchedInfoServiceImpl service;
+    grpc::ServerContext context;
+    Response response;
+    auto input = workload("mixed", "periodic", 20000, 1000, 20000);
+    auto* sporadic = input.add_tasks();
+    *sporadic = workload("mixed", "sporadic", 20000, 1000, 20000).tasks(0);
+    sporadic->set_temporal_class(TEMPORAL_SPORADIC);
+    ASSERT_TRUE(service.AddSchedInfo(&context, &input, &response).ok());
+    ASSERT_EQ(response.status(), 0);
+    const Table table = service.GetScheduleTables().at("node1");
+    EXPECT_EQ(task_ids(table, false), (std::set<std::string>{"periodic"}));
+    EXPECT_EQ(task_ids(table, true), (std::set<std::string>{"sporadic"}));
+    EXPECT_EQ(table.pipeline_tasks_size(), 0);
+
+    // The L2 rules apply to the sporadic task only.
+    auto invalid = workload("bad", "periodic2", 20000, 1000, 20000);
+    auto* bad = invalid.add_tasks();
+    *bad = workload("bad", "sporadic2", 20000, 30000, 20000).tasks(0);
+    bad->set_temporal_class(TEMPORAL_SPORADIC);
+    ASSERT_TRUE(service.AddSchedInfo(&context, &invalid, &response).ok());
+    EXPECT_EQ(response.status(), -1);
 }
 
 int main(int argc, char** argv)

@@ -75,6 +75,16 @@ bool build_context(const NPrepared& prepared, uint64_t token, Context& out,
         rt.cpu = slot.cpu;
         rt.slot_idx = slot.slot_idx;
         rt.shm_idx = task->second.shm_index;
+        if (rt.shm_idx < prepared.pipeline.n_tasks) {
+            rt.role = pipeline_role(prepared.pipeline.slots[rt.shm_idx]);
+        }
+        if (rt.role != PipelineRole::kNone) {
+            if (!prepared.pipeline_runtime) {
+                error = "Pipeline TT slot without a 009 object";
+                return false;
+            }
+            rt.pipeline = prepared.pipeline_runtime;
+        }
         if (rt.end_ns > ctx.hyperperiod_ns) {
             error = "TT slot ends after the hyperperiod";
             return false;
@@ -127,8 +137,10 @@ void write_shm_image(volatile timpani_ttsched_shm* shm, const ShmImage& image,
             continue;
         }
         ttsched_shm_store_name(shm, i, entry.name.data());
-        if (!owners.occupied[i] ||
-            owners.task_id_hash[i] != entry.task_id_hash) {
+        if (entry.pipeline_member) {
+            ttsched_shm_reset_release(shm, i);
+        } else if (!owners.occupied[i] ||
+                   owners.task_id_hash[i] != entry.task_id_hash) {
             ttsched_shm_store_counter(shm, i, 0);
         }
     }
