@@ -460,6 +460,21 @@ TEST(Phase0ShmImage, PipelineMembersRestartTheirReleaseCount)
 // Handover through the coordinator and the RT engine
 // ---------------------------------------------------------------------------
 
+// DDR-009: a Pipeline of only L2 tasks has no TT slot.
+TEST_F(HandoverTest, ATableWithoutTtSlotsAppliesAtItsBoundary)
+{
+    world_.run_until(kEpoch + 5 * kMs + kMs / 2);
+    p0::NPrepared table = prepared({});
+    table.cpus = {kCpu};
+
+    const Outcome out = apply(table);
+
+    ASSERT_TRUE(out.done.applied) << out.arm.error << out.done.error;
+    world_.run_until(out.arm.boundary_ns + 3 * kH);
+    EXPECT_TRUE(world_.fires.empty());
+    EXPECT_EQ(generation() & 1u, 0u);
+}
+
 TEST_F(HandoverTest, FirstTableAppliesAtTheFirstBoundaryAfterTheMargin)
 {
     const uint32_t base = generation();

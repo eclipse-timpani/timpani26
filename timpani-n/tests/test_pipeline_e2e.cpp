@@ -196,6 +196,8 @@ void run_task(Task& task, bool source, std::atomic<bool>& stop)
 class PipelineEndToEnd : public ::testing::Test
 {
   protected:
+    virtual p0::Table table() const { return make_pipeline_table(); }
+
     void SetUp() override
     {
         shm_unlink(TIMPANI_TTSCHED_SHM_NAME);
@@ -222,8 +224,7 @@ class PipelineEndToEnd : public ::testing::Test
         };
         env.allowed_cpus = [](int32_t) { return std::set<uint32_t>{kCpu}; };
         std::string error;
-        ASSERT_TRUE(
-            p0::prepare_table(make_pipeline_table(), {}, env, prepared_, error))
+        ASSERT_TRUE(p0::prepare_table(table(), {}, env, prepared_, error))
             << error;
 
         // Stale counters and release records of an earlier table that had
@@ -434,6 +435,65 @@ TEST_F(PipelineEndToEnd, UnconsumedTtSuccessorRejectsTheNextSignal)
         EXPECT_EQ(ttsched_signal_ready(token), 0);
     })
         .join();
+}
+
+// A Pipeline of only L2 tasks: no TT slot, the hyperperiod is the LCM of the
+// CBS periods, and an external adapter releases the Source.
+class CbsOnlyPipelineEndToEnd : public PipelineEndToEnd
+{
+  protected:
+    p0::Table table() const override
+    {
+        p0::Table table = make_pipeline_table();
+        auto* layer = table.mutable_partitions(0)->mutable_layers(0);
+        layer->clear_tt_slots();
+        layer->clear_cbs_entries();
+        table.clear_pipeline_tasks();
+        for (const std::string task : {"radar", "track"}) {
+            auto* entry = layer->add_cbs_entries();
+            entry->set_workload_id("wl");
+            entry->set_task_id(task);
+            entry->set_budget_us(5000);
+            entry->set_period_us(kHyperperiodUs);
+            entry->set_deadline_us(kHyperperiodUs);
+            entry->set_workload_id_hash(fnv1a("wl"));
+            entry->set_task_id_hash(fnv1a(task));
+            set_key(table.add_pipeline_tasks()->mutable_task_key(), task);
+        }
+        set_key(table.mutable_pipeline_tasks(1)->add_predecessor_keys(),
+                "radar");
+        return table;
+    }
+};
+
+TEST_F(CbsOnlyPipelineEndToEnd, ExternalReleasesDriveTheL2Chain)
+{
+    EXPECT_TRUE(context_.slots.empty());
+    EXPECT_EQ(context_.cpus, std::set<uint32_t>{kCpu});
+
+    Task& track = tasks_["track"];
+    track.name = "track";
+    track.thread =
+        std::thread(run_task, std::ref(track), false, std::ref(stop_));
+    ASSERT_TRUE(wait_until([&] { return track.attached >= 0; }));
+    ASSERT_EQ(track.attached, 0);
+
+    std::thread([this] {
+        prctl(PR_SET_NAME, "radar", 0, 0, 0);
+        ttsched_init();
+        uint16_t model = 0;
+        ASSERT_EQ(ttsched_data_metadata(&model, nullptr), 0);
+        EXPECT_EQ(model, TIMPANI_DATA_EXEC_CBS);
+        for (uint32_t k = 0; k < 3; ++k) {
+            uint32_t token = UINT32_MAX;
+            ASSERT_EQ(ttsched_release_source("radar", k), 0) << errno;
+            ASSERT_EQ(ttsched_current_job_token(&token), 0);
+            ASSERT_EQ(token, k);
+            ASSERT_EQ(ttsched_signal_ready(token), 0);
+            ASSERT_TRUE(done("track", k + 1)) << errors();
+            EXPECT_EQ(tasks_.at("track").last_token, k);
+        }
+    }).join();
 }
 
 }  // namespace
