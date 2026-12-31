@@ -121,7 +121,7 @@ bool GetOptions(int argc, char* argv[], int& sinfo_port,
                     << "  -c, --node-config <file>\tNode configuration YAML "
                        "file\n"
                     << "  --runtime-table-update-phase0\tOpt-in single-node TT "
-                       "candidate/ACK updates\n"
+                       "candidate/ACK updates and DDR-009 Pipelines\n"
                     << "  -h\t\t\tShow this help message\n";
                 std::cerr
                     << "Example: " << argv[0]

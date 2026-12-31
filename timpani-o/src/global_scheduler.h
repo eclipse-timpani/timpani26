@@ -34,6 +34,11 @@ enum class Mechanism {
 };
 
 /**
+ * @brief (workload_id, task_id): identity of a task on a node (DDR-009).
+ */
+using TaskKey = std::pair<std::string, std::string>;
+
+/**
  * @brief Lightweight classified task for the scheduler pipeline.
  *
  * Produced by the service layer from gRPC TaskInfo + TemporalClass,
@@ -48,6 +53,12 @@ struct ClassifiedTask {
     uint32_t    deadline_us;
     uint32_t    max_dmiss;
     int         assigned_cpu;
+    // DDR-009 direct data predecessors. Empty for a Pipeline source and for
+    // a task outside any Pipeline.
+    std::vector<TaskKey> predecessors;
+    // Longest path from a Pipeline source (0 outside a Pipeline); set by
+    // generate_schedule().
+    uint32_t topo_rank = 0;
 
     ClassifiedTask()
         : mechanism(Mechanism::TT),
@@ -117,6 +128,8 @@ enum class InfeasibleReason {
     NodeUnknown,             // Node is not a key of the loaded node
                              // configuration (FR-O-004)
     NoNodeCpu,               // Node is configured with an empty CPU list
+    InvalidDag,              // Data-driven Pipeline graph or its declaration
+                             // is invalid (DDR-009)
 };
 
 /**
@@ -147,6 +160,8 @@ inline const char* infeasible_reason_code(InfeasibleReason reason)
             return "NODE_UNKNOWN";
         case InfeasibleReason::NonHarmonicPeriod:
             return "NON_HARMONIC";
+        case InfeasibleReason::InvalidDag:
+            return "INVALID_DAG";
     }
     return "UNKNOWN";
 }
@@ -226,6 +241,11 @@ public:
     // Must match PROMOTE_BUDGET in timpani-n/src/bpf/timpani.bpf.c: the BPF
     // side scans at most this many L2 servers per CPU (LLD-008).
     static constexpr size_t MAX_L2_PER_CPU = 16;
+    // DDR-009 limits of /timpani_data and of the 011 name slots it uses
+    // (sample-apps/src/timpani_data_shm.h, TIMPANI_MAX_TASKS).
+    static constexpr size_t MAX_PIPELINE_NODE_TASKS = 32;
+    static constexpr size_t MAX_PIPELINE_PREDECESSORS = 16;
+    static constexpr size_t MAX_PIPELINE_SUCCESSORS = 8;
     static uint64_t fnv1a_hash(const char* s);
 
     /**
@@ -295,6 +315,15 @@ private:
       const std::string& node_id,
       const std::map<int, PerCpuSchedule>& cpu_schedules,
       uint64_t hyperperiod_us);
+
+  // ── DDR-009 data-driven Pipeline ──
+  // Validates the graph of one node's tasks and sets topo_rank.
+  static bool rank_pipeline(std::vector<ClassifiedTask>& tasks,
+                            InfeasibleError& error);
+  // Adds one PipelineTaskConfig per Pipeline member, in key order.
+  static void add_pipeline_tasks(
+      const std::vector<ClassifiedTask>& tasks,
+      timpani::node::v1::HierarchicalScheduleTable& table);
 
   // ── Math utilities ──
   static uint64_t gcd(uint64_t a, uint64_t b);

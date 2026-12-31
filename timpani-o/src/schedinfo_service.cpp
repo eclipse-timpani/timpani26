@@ -47,13 +47,28 @@ std::optional<InfeasibleError> ValidateL2Task(const TaskInfo& task)
     return std::nullopt;
 }
 
-// Runs before the uint32 casts of ConvertToClassifiedTasks.
+// DDR-009: the explicit task class wins; absent, the workload default.
+TemporalClass task_class(const SchedInfo& request, const TaskInfo& task)
+{
+    return task.has_temporal_class() ? task.temporal_class()
+                                     : request.temporal_class();
+}
+
+bool is_l2(const SchedInfo& request, const TaskInfo& task)
+{
+    return task_class(request, task) == TemporalClass::TEMPORAL_SPORADIC;
+}
+
+// Runs before the uint32 casts of ConvertToClassifiedTasks. An L2 name must
+// not be used twice in the request.
 std::optional<InfeasibleError> ValidateL2Request(const SchedInfo& request)
 {
-    std::set<std::string> names;
+    std::map<std::string, size_t> uses;
+    for (const auto& task : request.tasks()) ++uses[task.name()];
     for (const auto& task : request.tasks()) {
+        if (!is_l2(request, task)) continue;
         if (auto error = ValidateL2Task(task)) return error;
-        if (!names.insert(task.name()).second) {
+        if (uses[task.name()] > 1) {
             return ParamInvalid(task.name(), "task name used twice");
         }
     }
@@ -141,17 +156,14 @@ Status SchedInfoServiceImpl::AddSchedInfo(ServerContext* context,
 
     // Schedule table generation logic remains below...
 
-    // ── Step 1: Classify workload by TemporalClass (DDR-007 §3.2) ──
+    // ── Step 1: Classify by TemporalClass (DDR-007 §3.2, DDR-009) ──
     const std::string& workload_id = request->workload_id();
-    Mechanism mechanism;
     switch (request->temporal_class()) {
         case TemporalClass::TEMPORAL_PERIODIC:
-            mechanism = Mechanism::TT;
             TLOG_INFO("Workload '", workload_id,
                       "' classified as L1 (TT — Time-Triggered)");
             break;
         case TemporalClass::TEMPORAL_SPORADIC:
-            mechanism = Mechanism::CBS;
             TLOG_INFO("Workload '", workload_id,
                       "' classified as L2 (CBS — Constant Bandwidth Server)");
             break;
@@ -160,25 +172,51 @@ Status SchedInfoServiceImpl::AddSchedInfo(ServerContext* context,
                                   ParamInvalid("", "unknown temporal_class"),
                                   workload_id, "");
     }
+    bool has_l2 = false;
+    bool has_predecessors = false;
+    for (const auto& task : request->tasks()) {
+        const auto mechanism = ResolveMechanism(*request, task);
+        if (!mechanism) {
+            return RejectWorkload(
+                reply, ParamInvalid(task.name(), "unknown temporal_class"),
+                workload_id, "");
+        }
+        has_l2 = has_l2 || *mechanism == Mechanism::CBS;
+        has_predecessors = has_predecessors || task.predecessors_size() > 0;
+        if (task.has_temporal_class() &&
+            task.temporal_class() != request->temporal_class()) {
+            TLOG_INFO("Task '", task.name(), "' overrides the class to ",
+                      *mechanism == Mechanism::CBS ? "L2 (CBS)" : "L1 (TT)");
+        }
+    }
 
     std::string node_id;
     if (auto error = ResolveWorkloadNode(*request, node_id)) {
         return RejectWorkload(reply, *error, workload_id, "");
     }
 
-    if (mechanism == Mechanism::CBS) {
+    // DDR-009: Pipelines are published only on the Phase 0 table path.
+    if (has_predecessors) {
+        return RejectWorkload(
+            reply,
+            InfeasibleError(InfeasibleReason::InvalidDag, -1, "",
+                            "a Pipeline (predecessors) requires "
+                            "--runtime-table-update-phase0"),
+            workload_id, node_id);
+    }
+
+    if (has_l2) {
         if (auto error = ValidateL2Request(*request)) {
             return RejectWorkload(reply, *error, workload_id, node_id);
         }
     }
 
-    std::vector<ClassifiedTask> classified =
-        ConvertToClassifiedTasks(request, mechanism);
+    std::vector<ClassifiedTask> classified = ConvertToClassifiedTasks(request);
 
     std::unique_lock<std::shared_mutex> lock(schedule_mutex_);
 
     // Names are compared with the stored map, so this needs the lock.
-    if (mechanism == Mechanism::CBS) {
+    if (has_l2) {
         if (auto error = FindNodeNameClash(*request, node_id)) {
             return RejectWorkload(reply, *error, workload_id, node_id);
         }
@@ -237,7 +275,7 @@ std::optional<InfeasibleError> SchedInfoServiceImpl::FindNodeNameClash(
 {
     std::set<std::string> names;
     for (const auto& task : request.tasks()) {
-        names.insert(task.name());
+        if (is_l2(request, task)) names.insert(task.name());
     }
 
     for (const auto& [wl_id, entry] : workload_tasks_) {
@@ -326,8 +364,35 @@ bool SchedInfoServiceImpl::RegenerateAllSchedules(InfeasibleError& error)
     return true;
 }
 
+std::optional<Mechanism> SchedInfoServiceImpl::ResolveMechanism(
+    const SchedInfo& request, const TaskInfo& task)
+{
+    switch (task_class(request, task)) {
+        case TemporalClass::TEMPORAL_PERIODIC:
+            return Mechanism::TT;
+        case TemporalClass::TEMPORAL_SPORADIC:
+            return Mechanism::CBS;
+        default:
+            return std::nullopt;
+    }
+}
+
+bool SchedInfoServiceImpl::AppendPredecessors(const SchedInfo& request,
+                                              const TaskInfo& task,
+                                              ClassifiedTask& classified)
+{
+    for (const auto& ref : task.predecessors()) {
+        const std::string& workload = ref.workload_id().empty()
+                                          ? request.workload_id()
+                                          : ref.workload_id();
+        if (workload != request.workload_id()) return false;
+        classified.predecessors.emplace_back(workload, ref.task_id());
+    }
+    return true;
+}
+
 std::vector<ClassifiedTask> SchedInfoServiceImpl::ConvertToClassifiedTasks(
-    const SchedInfo* request, Mechanism mechanism)
+    const SchedInfo* request)
 {
     std::vector<ClassifiedTask> tasks;
     tasks.reserve(request->tasks_size());
@@ -338,7 +403,7 @@ std::vector<ClassifiedTask> SchedInfoServiceImpl::ConvertToClassifiedTasks(
         ClassifiedTask ct;
         ct.workload_id = request->workload_id();
         ct.task_id     = grpc_task.name();
-        ct.mechanism   = mechanism;
+        ct.mechanism = *ResolveMechanism(*request, grpc_task);
         ct.period_us   = static_cast<uint32_t>(grpc_task.period());
         ct.wcet_us     = static_cast<uint32_t>(grpc_task.runtime());
         ct.deadline_us = static_cast<uint32_t>(grpc_task.deadline());

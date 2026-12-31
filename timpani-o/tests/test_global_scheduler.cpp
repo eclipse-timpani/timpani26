@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -1473,6 +1474,7 @@ TEST(InfeasibleReasonCodeTest, MapsEveryReasonToItsLld008Code)
         {InfeasibleReason::TtSlotCapacityExceeded, "NO_CPU"},
         {InfeasibleReason::NodeUnknown, "NODE_UNKNOWN"},
         {InfeasibleReason::NoNodeCpu, "NO_CPU"},
+        {InfeasibleReason::InvalidDag, "INVALID_DAG"},
     };
 
     for (const auto& [reason, expected] : rows) {
@@ -1482,4 +1484,199 @@ TEST(InfeasibleReasonCodeTest, MapsEveryReasonToItsLld008Code)
         // Assert
         EXPECT_EQ(code, expected) << static_cast<int>(reason);
     }
+}
+
+// ─── DDR-009 data-driven Pipelines ──────────────────────────────────────────
+
+class PipelineSchedulerTest : public GlobalSchedulerTest
+{
+  protected:
+    void SetUp() override
+    {
+        GlobalSchedulerTest::SetUp();
+        SetAvailableCpus("node1", {2, 3});
+    }
+
+    ClassifiedTask After(ClassifiedTask task,
+                         const std::vector<std::string>& predecessors)
+    {
+        for (const auto& name : predecessors) {
+            task.predecessors.emplace_back(task.workload_id, name);
+        }
+        return task;
+    }
+
+    ClassifiedTask Tt(const std::string& name,
+                      const std::vector<std::string>& predecessors = {},
+                      uint32_t period_us = 100000, uint32_t wcet_us = 2000,
+                      uint32_t deadline_us = 0)
+    {
+        return After(MakeTtTask("pipe", name, period_us, wcet_us, deadline_us),
+                     predecessors);
+    }
+
+    ClassifiedTask Cbs(const std::string& name,
+                       const std::vector<std::string>& predecessors = {},
+                       uint32_t period_us = 100000, uint32_t wcet_us = 2000)
+    {
+        return After(MakeCbsTask("pipe", name, period_us, wcet_us),
+                     predecessors);
+    }
+
+    static uint64_t Hash(const std::string& text)
+    {
+        return GlobalScheduler::fnv1a_hash(text.c_str());
+    }
+
+    // task hash → offsets of its TT slots, in order.
+    static std::map<uint64_t, std::vector<uint32_t>> Offsets(
+        const timpani::node::v1::HierarchicalScheduleTable& table)
+    {
+        std::map<uint64_t, std::vector<uint32_t>> offsets;
+        for (const auto& partition : table.partitions()) {
+            for (const auto& layer : partition.layers()) {
+                for (const auto& slot : layer.tt_slots()) {
+                    offsets[slot.task_id_hash()].push_back(slot.offset_us());
+                }
+            }
+        }
+        return offsets;
+    }
+
+    void ExpectInvalid(const std::vector<ClassifiedTask>& tasks,
+                       const std::string& detail)
+    {
+        const auto result = scheduler_->generate_schedule("node1", tasks);
+        ASSERT_FALSE(IsSuccess(result)) << detail;
+        EXPECT_EQ(GetError(result).reason, InfeasibleReason::InvalidDag)
+            << GetError(result).details;
+        EXPECT_NE(GetError(result).details.find(detail), std::string::npos)
+            << GetError(result).details;
+    }
+};
+
+TEST_F(PipelineSchedulerTest, PlacesL1SuccessorsAfterTheirPredecessors)
+{
+    // DM alone would place "b" (shorter deadline) before "a".
+    const auto result = scheduler_->generate_schedule(
+        "node1", {Tt("b", {"a"}, 100000, 2000, 50000), Tt("a")});
+    ASSERT_TRUE(IsSuccess(result));
+    const auto offsets = Offsets(GetTable(result));
+    EXPECT_GE(offsets.at(Hash("b")).at(0), offsets.at(Hash("a")).at(0) + 2000);
+}
+
+TEST_F(PipelineSchedulerTest, MatchesEveryOccurrenceOfAShortPeriodChain)
+{
+    const auto result = scheduler_->generate_schedule(
+        "node1",
+        {Tt("b", {"a"}, 10000, 1000, 5000), Tt("a", {}, 10000, 1000, 10000),
+         Tt("slow", {}, 100000, 2000, 100000)});
+    ASSERT_TRUE(IsSuccess(result));
+    const auto offsets = Offsets(GetTable(result));
+    ASSERT_EQ(offsets.at(Hash("a")).size(), 10u);
+    ASSERT_EQ(offsets.at(Hash("b")).size(), 10u);
+    for (size_t k = 0; k < 10; ++k) {
+        EXPECT_GE(offsets.at(Hash("b"))[k], offsets.at(Hash("a"))[k] + 1000)
+            << k;
+    }
+}
+
+TEST_F(PipelineSchedulerTest, EmitsOneSortedConfigPerMember)
+{
+    const auto result = scheduler_->generate_schedule(
+        "node1", {Tt("camera"), Tt("detect", {"camera"}),
+                  Cbs("depth", {"camera"}), Cbs("fusion", {"detect", "depth"}),
+                  Tt("brake", {"fusion"}), Tt("other")});
+    ASSERT_TRUE(IsSuccess(result));
+    const auto& table = GetTable(result);
+    ASSERT_EQ(table.pipeline_tasks_size(), 5);  // "other" is not a member
+    const std::vector<std::string> members = {"brake", "camera", "depth",
+                                              "detect", "fusion"};
+    for (int i = 0; i < 5; ++i) {
+        const auto& config = table.pipeline_tasks(i);
+        EXPECT_EQ(config.task_key().workload_id_hash(), Hash("pipe"));
+        EXPECT_EQ(config.task_key().task_id_hash(), Hash(members[i]));
+        EXPECT_EQ(config.trigger_mode(),
+                  timpani::node::v1::PIPELINE_TRIGGER_ALL);
+    }
+    EXPECT_EQ(table.pipeline_tasks(1).predecessor_keys_size(), 0);
+    const auto& fusion = table.pipeline_tasks(4);
+    ASSERT_EQ(fusion.predecessor_keys_size(), 2);
+    EXPECT_EQ(fusion.predecessor_keys(0).task_id_hash(), Hash("depth"));
+    EXPECT_EQ(fusion.predecessor_keys(1).task_id_hash(), Hash("detect"));
+    int cbs_entries = 0;
+    for (const auto& partition : table.partitions()) {
+        for (const auto& layer : partition.layers()) {
+            EXPECT_EQ(layer.model(), timpani::node::v1::TIME_TRIGGERED);
+            cbs_entries += layer.cbs_entries_size();
+        }
+    }
+    EXPECT_EQ(cbs_entries, 2);
+}
+
+TEST_F(PipelineSchedulerTest, OutputDoesNotDependOnInputOrder)
+{
+    std::vector<ClassifiedTask> tasks = {
+        Tt("a"),         Tt("b"),        Tt("c", {"a", "b"}),
+        Cbs("d", {"c"}), Tt("e", {"d"}), Tt("f")};
+    const auto first = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(first));
+    const std::string expected = GetTable(first).SerializeAsString();
+    std::sort(tasks.begin(), tasks.end(),
+              [](const ClassifiedTask& x, const ClassifiedTask& y) {
+                  return x.task_id > y.task_id;
+              });
+    const auto reversed = scheduler_->generate_schedule("node1", tasks);
+    ASSERT_TRUE(IsSuccess(reversed));
+    EXPECT_EQ(GetTable(reversed).SerializeAsString(), expected);
+}
+
+TEST_F(PipelineSchedulerTest, RejectsInvalidGraphs)
+{
+    ExpectInvalid({Tt("a", {"b"}), Tt("b", {"a"})}, "cycle");
+    ExpectInvalid({Tt("a", {"a"})}, "depends on itself");
+    ExpectInvalid({Tt("a", {"ghost"})}, "unknown predecessor");
+    ExpectInvalid({Tt("a"), Tt("b", {"a", "a"})}, "listed twice");
+    ExpectInvalid({Tt("a"), Tt("a"), Tt("b", {"a"})}, "used twice");
+    ExpectInvalid({Tt("a_name_longer_15"), Tt("b", {"a_name_longer_15"})},
+                  "1..15 bytes");
+    ExpectInvalid({Tt("a", {}, 10000), Tt("b", {"a"}, 100000)},
+                  "another period");
+
+    std::vector<ClassifiedTask> wide = {Tt("sink")};
+    for (int i = 0; i < 17; ++i) {
+        wide.push_back(Cbs("p" + std::to_string(i), {}, 100000, 100));
+        wide[0].predecessors.emplace_back("pipe", "p" + std::to_string(i));
+    }
+    ExpectInvalid(wide, "more than 16 predecessors");
+
+    std::vector<ClassifiedTask> fan = {Cbs("root", {}, 100000, 100)};
+    for (int i = 0; i < 9; ++i) {
+        fan.push_back(Cbs("c" + std::to_string(i), {"root"}, 100000, 100));
+    }
+    ExpectInvalid(fan, "more than 8 successors");
+
+    std::vector<ClassifiedTask> many = {Cbs("root", {}, 100000, 10)};
+    for (int i = 0; i < 32; ++i) {
+        many.push_back(Cbs("m" + std::to_string(i), {}, 100000, 10));
+    }
+    many[1].predecessors.emplace_back("pipe", "root");
+    ExpectInvalid(many, "at most 32 tasks");
+}
+
+TEST_F(PipelineSchedulerTest, CbsOnlyPipelineGetsTheLcmAsHyperperiod)
+{
+    const auto result = scheduler_->generate_schedule(
+        "node1", {Cbs("a", {}, 20000), Cbs("b", {"a"}, 40000)});
+    ASSERT_TRUE(IsSuccess(result));
+    EXPECT_EQ(GetTable(result).hyperperiod_us(), 40000u);
+    EXPECT_EQ(GetTable(result).pipeline_tasks_size(), 2);
+    EXPECT_TRUE(Offsets(GetTable(result)).empty());
+
+    // Without a Pipeline a CBS-only table keeps 0 (DDR-008 D-22).
+    const auto plain = scheduler_->generate_schedule(
+        "node1", {Cbs("a", {}, 20000), Cbs("b", {}, 40000)});
+    ASSERT_TRUE(IsSuccess(plain));
+    EXPECT_EQ(GetTable(plain).hyperperiod_us(), 0u);
+    EXPECT_EQ(GetTable(plain).pipeline_tasks_size(), 0);
 }
