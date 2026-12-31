@@ -462,6 +462,8 @@ timpani_add_dm_test(test_timpani_ttjob_shm TimpaniTtjobShmTest 30)
 timpani_add_dm_test(test_timpani_ttjob_race TimpaniTtjobRaceTest 120)
 timpani_add_dm_test(test_tt_release_log TtReleaseLogTest 60)
 timpani_add_dm_test(test_tt_owner_table TtOwnerTableTest 60)
+timpani_add_dm_test(test_tt_jitter_stats TtJitterStatsTest 60
+    ../src/tt_jitter_stats.cpp)
 timpani_add_dm_test(test_tt_monitor_stats TtMonitorStatsTest 60)
 timpani_add_dm_test(test_tt_release_publish TtReleasePublishTest 30)
 timpani_add_dm_test(test_tt_owner_image TtOwnerImageTest 30

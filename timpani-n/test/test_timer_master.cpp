@@ -10,8 +10,11 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <iostream>
 #include <mutex>
 #include <set>
+#include <streambuf>
 #include <string>
 #include <thread>
 #include <utility>
@@ -62,6 +65,15 @@ bool BpfLoader::update_next_tt_start(uint32_t cpu, uint64_t next_start_ns)
     return true;
 }
 
+// Used by the Phase 0 mode only, which these tests do not start.
+bool BpfLoader::stage_table(const phase0::NPrepared&) { return false; }
+::KernelControl* BpfLoader::kernel_control() { return nullptr; }
+bool BpfLoader::tt_runnable_count(uint32_t, uint64_t&) const { return false; }
+bool BpfLoader::reset_tt_hold_tracking() { return false; }
+bool BpfLoader::tt_hold_tracking_healthy() const { return false; }
+bool BpfLoader::drain_tt_held() { return false; }
+bool BpfLoader::select_staged_bank() { return false; }
+
 namespace {
 
 TimerMaster::SlotEntry MakeSlot(uint32_t cpu, uint32_t slot_idx,
@@ -109,6 +121,63 @@ void UnmapShm(const struct timpani_ttsched_shm* shm, int fd)
     }
 }
 
+/// Takes the place of std::cout and std::cerr. Keeps the text and counts the
+/// writes of every thread but the one that made it.
+class LogCapture : public std::streambuf
+{
+  public:
+    LogCapture()
+        : owner_(std::this_thread::get_id()),
+          cout_buf_(std::cout.rdbuf(this)),
+          cerr_buf_(std::cerr.rdbuf(this))
+    {
+    }
+    ~LogCapture() override
+    {
+        std::cout.rdbuf(cout_buf_);
+        std::cerr.rdbuf(cerr_buf_);
+    }
+
+    std::string text()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return text_;
+    }
+    size_t writes_of_other_threads()
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return foreign_writes_;
+    }
+
+  protected:
+    int_type overflow(int_type ch) override
+    {
+        const char c = traits_type::to_char_type(ch);
+        add(&c, 1);
+        return traits_type::not_eof(ch);
+    }
+    std::streamsize xsputn(const char* data, std::streamsize size) override
+    {
+        add(data, static_cast<size_t>(size));
+        return size;
+    }
+
+  private:
+    void add(const char* data, size_t size)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        text_.append(data, size);
+        if (std::this_thread::get_id() != owner_) ++foreign_writes_;
+    }
+
+    const std::thread::id owner_;
+    std::mutex mutex_;
+    std::string text_;
+    size_t foreign_writes_ = 0;
+    std::streambuf* const cout_buf_;
+    std::streambuf* const cerr_buf_;
+};
+
 class TimerMasterTest : public ::testing::Test
 {
   protected:
@@ -143,7 +212,7 @@ TEST_F(TimerMasterTest, ConstructAndDestructCreatesAndUnlinksShm)
         ASSERT_NE(shm, nullptr);
         EXPECT_EQ(shm->magic, 0u);
         EXPECT_EQ(shm->n_tasks, 0u);
-        EXPECT_EQ(shm->generation, 1u);
+        EXPECT_EQ(shm->generation, 2u);
         UnmapShm(shm, fd);
     }
 
@@ -173,7 +242,7 @@ TEST_F(TimerMasterTest, SetScheduleTablePublishesUniqueTasksToShm)
     ASSERT_NE(shm, nullptr);
     EXPECT_EQ(shm->magic, TIMPANI_TTSCHED_MAGIC);
     EXPECT_EQ(shm->n_tasks, 2u);
-    EXPECT_EQ(shm->generation, 2u);
+    EXPECT_EQ(shm->generation, 4u);
     EXPECT_STREQ(const_cast<const char*>(shm->tasks[0].name), "task_a");
     EXPECT_STREQ(const_cast<const char*>(shm->tasks[1].name), "task_b");
     UnmapShm(shm, fd);
@@ -205,7 +274,7 @@ TEST_F(TimerMasterTest, SetScheduleTablePreservesStableShmIndicesAcrossUpdates)
     ASSERT_NE(shm, nullptr);
     EXPECT_EQ(shm->magic, TIMPANI_TTSCHED_MAGIC);
     EXPECT_EQ(shm->n_tasks, 2u);
-    EXPECT_EQ(shm->generation, 3u);
+    EXPECT_EQ(shm->generation, 6u);
     EXPECT_STREQ(const_cast<const char*>(shm->tasks[0].name), "gamma");
     EXPECT_STREQ(const_cast<const char*>(shm->tasks[1].name), "beta");
     UnmapShm(shm, fd);
@@ -402,6 +471,50 @@ TEST_F(TimerMasterTest, PastEpochTriggersCatchUpAndDispatchesPromptly)
 
     ASSERT_TRUE(
         WaitUntil([]() { return !g_mock_bpf.current_slot_calls.empty(); }));
+    tm.stop();
+}
+
+// Issue #130: a log write that blocks must not be able to stop the releases.
+TEST_F(TimerMasterTest, TimerThreadWritesNoLogAndReportJitterPrintsForIt)
+{
+    LogCapture log;
+    BpfLoader bpf;
+    TimerMaster tm(bpf);
+    // 10 releases per ms, so that the 1000 samples of a report take 0.1 s.
+    std::vector<TimerMaster::SlotEntry> slots;
+    for (uint32_t i = 0; i < 10; ++i) {
+        slots.push_back(MakeSlot(4, i, i * 100000ULL, 50000ULL, 0x100 + i, 0x1,
+                                 "tt" + std::to_string(i)));
+    }
+    tm.set_schedule_table(slots, 1000 /* 1 ms hyperperiod */, 1);
+    tm.start();
+
+    ASSERT_TRUE(
+        WaitUntil([]() { return g_mock_bpf.current_slot_calls.size() > 1100; },
+                  std::chrono::milliseconds(10000)));
+    tm.stop();
+
+    EXPECT_EQ(log.writes_of_other_threads(), 0u);
+    EXPECT_EQ(log.text().find("Wakeup Jitter"), std::string::npos);
+    tm.report_jitter();
+    const std::string text = log.text();
+    EXPECT_NE(text.find("[TimerMaster:CPU4] Catch-up applied"),
+              std::string::npos);
+    EXPECT_NE(text.find("[CPU4] Timer Master Wakeup Jitter"),
+              std::string::npos);
+    EXPECT_NE(text.find("  Samples: 1000\n"), std::string::npos);
+}
+
+TEST_F(TimerMasterTest, ReportJitterPrintsNothingWithoutNewSamples)
+{
+    BpfLoader bpf;
+    TimerMaster tm(bpf);
+    tm.start();
+    LogCapture log;
+
+    tm.report_jitter();
+
+    EXPECT_EQ(log.text(), "");
     tm.stop();
 }
 

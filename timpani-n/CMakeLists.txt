@@ -245,6 +245,7 @@ endif()
 set(TIMPANI_N_SOURCES
     src/main.cpp
     src/timer_master.cpp
+    src/tt_jitter_stats.cpp
     src/bpf_loader.cpp
     src/fault_monitor.cpp
     src/replenisher.cpp
@@ -418,6 +419,30 @@ if(BUILD_TESTS)
 
     add_test(NAME Phase0AttemptTest COMMAND test_phase0_attempt)
     set_tests_properties(Phase0AttemptTest PROPERTIES TIMEOUT 30)
+
+    # TimerMaster with a mock BpfLoader.
+    add_executable(test_timer_master
+        test/test_timer_master.cpp
+        src/timer_master.cpp
+        src/tt_jitter_stats.cpp
+        src/tt_owner_image.cpp
+        src/phase0_handover.cpp
+        ${NODE_CONTROL_PROTO_SRC}
+    )
+    target_include_directories(test_timer_master PRIVATE
+        ${CMAKE_SOURCE_DIR}/src
+        ${CMAKE_BINARY_DIR}
+    )
+    target_link_libraries(test_timer_master
+        GTest::gtest
+        GTest::gtest_main
+        protobuf::libprotobuf
+        pthread
+        rt
+    )
+
+    add_test(NAME TimerMasterTest COMMAND test_timer_master)
+    set_tests_properties(TimerMasterTest PROPERTIES TIMEOUT 30)
 
     # Host tests of the CBS window rules (tests/); also builds stand-alone.
     add_subdirectory(tests)

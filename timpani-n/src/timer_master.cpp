@@ -18,6 +18,7 @@
 #include <climits>
 #include <csignal>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -29,6 +30,7 @@
 
 #include "../../sample-apps/src/ttsched_shm.h"
 #include "phase0_prepare.h"
+#include "tt_jitter_stats.h"
 #include "tt_owner_image.h"
 #include "tt_release_publish.h"
 
@@ -466,8 +468,9 @@ void TimerMaster::start()
     for (auto& [cpu, cpu_slots] : per_cpu_slots) {
         std::cout << "[TimerMaster] Spawning per-CPU thread for CPU " << cpu
                   << " with " << cpu_slots.size() << " slots" << std::endl;
-        cpu_threads_.emplace_back(&TimerMaster::cpu_thread_loop, this,
-                                  cpu, std::move(cpu_slots), hp_ns, ep_ns);
+        cpu_threads_.emplace_back(&TimerMaster::cpu_thread_loop, this, cpu,
+                                  std::move(cpu_slots), hp_ns, ep_ns,
+                                  std::ref(jitter_recorder(cpu)));
     }
 }
 
@@ -532,10 +535,13 @@ void TimerMaster::remove_workload(uint64_t workload_id_hash)
 
 void TimerMaster::cpu_thread_loop(uint32_t cpu,
                                   std::vector<SlotEntry> cpu_slots,
-                                  uint64_t hyperperiod_ns,
-                                  uint64_t epoch_ns)
+                                  uint64_t hyperperiod_ns, uint64_t epoch_ns,
+                                  TtJitterRecorder& jitter)
 {
-    /* "Per-CPU" here means each worker loop manages one partition of the slot
+    /* This thread writes no log: a write that blocks would stop every TT
+     * release of the CPU (issue #130). report_jitter() prints for it.
+     *
+     * "Per-CPU" here means each worker loop manages one partition of the slot
      * table for a specific CPU. The thread itself is not pinned to that CPU
      * with sched_setaffinity(), so this is a logical partitioning scheme rather
      * than an execution-affinity guarantee. */
@@ -543,18 +549,11 @@ void TimerMaster::cpu_thread_loop(uint32_t cpu,
     param.sched_priority = 99;
     sched_setscheduler(0, SCHED_FIFO, &param);
 
-    std::vector<long long> jitters;
-    jitters.reserve(1500);
-
     /* Sort per-CPU slots by offset_ns ascending */
     std::sort(cpu_slots.begin(), cpu_slots.end(),
               [](const SlotEntry& a, const SlotEntry& b) {
                   return a.offset_ns < b.offset_ns;
               });
-
-    std::cout << "[TimerMaster:CPU" << cpu << "] Thread started with "
-              << cpu_slots.size() << " slots, hyperperiod="
-              << (hyperperiod_ns / 1000ULL) << "us" << std::endl;
 
     while (running_) {
         if (table_pending_) break;
@@ -576,6 +575,7 @@ void TimerMaster::cpu_thread_loop(uint32_t cpu,
 
         size_t next_slot_idx = 0;
         uint64_t current_hyperperiod_start = epoch_ns;
+        uint64_t skipped_periods = 0;
         struct timespec now_ts;
         clock_gettime(CLOCK_REALTIME, &now_ts);
         uint64_t now_ns =
@@ -585,15 +585,11 @@ void TimerMaster::cpu_thread_loop(uint32_t cpu,
             current_hyperperiod_start = now_ns;
         } else if (epoch_ns < now_ns) {
             uint64_t elapsed_ns = now_ns - epoch_ns;
-            uint64_t periods = (elapsed_ns / hyperperiod_ns) + 1;
+            skipped_periods = (elapsed_ns / hyperperiod_ns) + 1;
             current_hyperperiod_start =
-                epoch_ns + periods * hyperperiod_ns;
-            std::cout << "[TimerMaster:CPU" << cpu << "] Catch-up applied: jumped "
-                      << periods << " periods into the future." << std::endl;
+                epoch_ns + skipped_periods * hyperperiod_ns;
         }
-        std::cout << "[TimerMaster:CPU" << cpu << "] Hyperperiod start time set: "
-                  << (current_hyperperiod_start / 1000ULL) << " us"
-                  << std::endl;
+        jitter.begin_run({current_hyperperiod_start, skipped_periods});
 
         while (running_ && !table_pending_) {
             const auto& slot = cpu_slots[next_slot_idx];
@@ -615,7 +611,7 @@ void TimerMaster::cpu_thread_loop(uint32_t cpu,
 
             long long actual_ns =
                 (long long)wakeup_ts.tv_sec * 1000000000LL + wakeup_ts.tv_nsec;
-            long long jitter = actual_ns - (long long)target_ns;
+            const int64_t jitter_ns = actual_ns - (long long)target_ns;
 
             const int64_t planned_deadline_ns = static_cast<int64_t>(target_ns) +
                                                tai_offset_ns +
@@ -636,53 +632,7 @@ void TimerMaster::cpu_thread_loop(uint32_t cpu,
                                                  now_mono_ns + next_delta_ns);
             }
 
-            jitters.push_back(jitter);
-
-            if (jitters.size() == 1000) {
-                long long sum = 0, min_j = jitters[0], max_j = jitters[0];
-                for (long long j : jitters) {
-                    sum += j;
-                    if (j < min_j) min_j = j;
-                    if (j > max_j) max_j = j;
-                }
-                std::sort(jitters.begin(), jitters.end());
-
-                std::cout
-                    << "\n[CPU" << cpu
-                    << "] Timer Master Wakeup Jitter (CLOCK_REALTIME ABSTIME):"
-                    << std::endl;
-                std::cout << "  Samples: 1000" << std::endl;
-                std::cout << "  Min: " << min_j << " ns" << std::endl;
-                std::cout << "  Max: " << max_j << " ns" << std::endl;
-                std::cout << "  Avg: " << sum / 1000 << " ns" << std::endl;
-                std::cout << "  P99: " << jitters[990] << " ns" << std::endl;
-                std::cout << "  P999: " << jitters[999] << " ns" << std::endl;
-
-                std::cout << "\n[CPU" << cpu
-                          << "] Histogram (10us buckets, absolute jitter):"
-                          << std::endl;
-                int buckets[10] = {0};
-                int outliers = 0;
-                for (long long j : jitters) {
-                    long long abs_j = j < 0 ? -j : j;
-                    int bucket_idx = (int)(abs_j / 10000);
-                    if (bucket_idx >= 0 && bucket_idx < 10)
-                        buckets[bucket_idx]++;
-                    else
-                        outliers++;
-                }
-                for (int i = 0; i < 10; ++i) {
-                    std::cout << "  " << (i * 10) << "us - " << ((i + 1) * 10)
-                              << "us: " << buckets[i] << std::endl;
-                }
-                std::cout << "  > 100us outliers: " << outliers << std::endl;
-
-                std::cout << "[CPU" << cpu
-                          << "] Measurement complete. Continuing..."
-                          << std::endl;
-                jitters.clear();
-                jitters.reserve(1500);
-            }
+            jitter.record(jitter_ns);
 
             wake_task(slot.task_id_hash, planned_deadline_ns > 0 ? planned_deadline_ns : 1);
 
@@ -693,8 +643,45 @@ void TimerMaster::cpu_thread_loop(uint32_t cpu,
             }
         }
     }
+}
 
-    std::cout << "[TimerMaster:CPU" << cpu << "] Thread exiting" << std::endl;
+void TimerMaster::report_jitter()
+{
+    /* Collected first: a write that blocks must not hold jitter_mutex_, or
+     * the next table could not start its threads. */
+    std::vector<std::pair<uint32_t, TtJitterRecorder*>> recorders;
+    {
+        std::lock_guard<std::mutex> lock(jitter_mutex_);
+        for (const auto& [cpu, recorder] : jitter_recorders_) {
+            recorders.emplace_back(cpu, recorder.get());
+        }
+    }
+
+    for (const auto& [cpu, recorder] : recorders) {
+        TtRunStart start;
+        if (recorder->take_run_start(&start)) {
+            std::cout << format_tt_run_start(cpu, start) << std::flush;
+        }
+        TtJitterBlock block;
+        for (size_t i = 0; i < TT_JITTER_BLOCKS && recorder->take_block(&block);
+             ++i) {
+            std::cout << format_tt_jitter_report(cpu, block) << std::flush;
+        }
+        const uint64_t dropped = recorder->take_dropped();
+        if (dropped != 0) {
+            std::cerr << "[TimerMaster:CPU" + std::to_string(cpu) + "] " +
+                             std::to_string(dropped) +
+                             " jitter sample(s) dropped: the report was late\n";
+        }
+    }
+}
+
+TtJitterRecorder& TimerMaster::jitter_recorder(uint32_t cpu)
+{
+    std::lock_guard<std::mutex> lock(jitter_mutex_);
+    std::unique_ptr<TtJitterRecorder>& recorder = jitter_recorders_[cpu];
+    if (!recorder) recorder = std::make_unique<TtJitterRecorder>();
+    return *recorder;
 }
 
 void TimerMaster::wake_task(uint64_t task_id_hash, uint64_t deadline_ns)

@@ -92,19 +92,5 @@ target_link_libraries(test_fault_monitor PRIVATE
 add_test(NAME FaultMonitorTest COMMAND test_fault_monitor)
 set_tests_properties(FaultMonitorTest PROPERTIES TIMEOUT 30)
 
-# 5. TimerMaster unit tests (with mock BpfLoader)
-add_executable(test_timer_master
-    test_timer_master.cpp
-    ../src/timer_master.cpp
-)
-target_include_directories(test_timer_master PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src
-)
-target_link_libraries(test_timer_master PRIVATE
-    GTest::gtest
-    GTest::gtest_main
-    pthread
-    rt
-)
-add_test(NAME TimerMasterTest COMMAND test_timer_master)
-set_tests_properties(TimerMasterTest PROPERTIES TIMEOUT 30)
+# 5. TimerMaster unit tests: defined in ../CMakeLists.txt, because they need the
+# generated node_control protobuf sources.
