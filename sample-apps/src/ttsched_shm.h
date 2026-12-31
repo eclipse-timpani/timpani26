@@ -73,6 +73,20 @@ static inline void ttsched_shm_store_counter(
     __atomic_store_n(&shm->tasks[idx].counter, value, __ATOMIC_RELAXED);
 }
 
+/* Restarts the release count of a slot: counter 0 and no release record.
+ * Only inside a publication. */
+static inline void ttsched_shm_reset_release(
+    volatile struct timpani_ttsched_shm* shm, uint32_t idx)
+{
+    volatile struct timpani_tt_release* release = &shm->releases[idx];
+
+    __atomic_store_n(&release->version, 1u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&release->counter, 0u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&release->deadline_ns, 0u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&release->version, 0u, __ATOMIC_SEQ_CST);
+    ttsched_shm_store_counter(shm, idx, 0);
+}
+
 static inline uint32_t ttsched_shm_publish_release(
     volatile struct timpani_ttsched_shm* shm, uint32_t idx,
     uint64_t deadline_ns)

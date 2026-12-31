@@ -8,6 +8,7 @@
 // and the ACK decision. TimerMaster, BPF, SHM and FaultMonitor access go
 // through AttemptPort so that the sequence can be host-tested.
 
+#include <cerrno>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -42,6 +43,23 @@ class AttemptPort
     virtual void update_tracking(const NPrepared& prepared) = 0;
     // Existing FaultMonitor rule for a new table: clear, then set limits.
     virtual void reset_faults(const FaultLimits& limits) = 0;
+
+    // DDR-009 (LLD-009 4.2), Pipeline tables only. prepare creates the hidden
+    // 009 candidate bound to prepared.shm.next_generation and sets
+    // prepared.pipeline_runtime; publish stores the final marker if the
+    // candidate matches the applied generation; discard retires it.
+    virtual bool prepare_pipeline(NPrepared&, uint64_t& /*instance_id*/,
+                                  std::string& error, int& error_number)
+    {
+        error = "the 009 object is unavailable";
+        error_number = ENOTSUP;
+        return false;
+    }
+    virtual bool publish_pipeline(uint32_t /*schedule_generation*/)
+    {
+        return false;
+    }
+    virtual void discard_pipeline() {}
 };
 
 enum class AttemptOutcome {
@@ -57,6 +75,11 @@ struct AttemptResult {
 };
 
 FaultLimits fault_limits(const NPrepared& prepared);
+
+// M-8 (SRS-009 OI-DD-10): the TableApplied error of a Pipeline table refused
+// before the handover. For logs; not a parsed wire format.
+std::string pipeline_inactive_error(int error_number, uint64_t instance_id,
+                                    const std::string& reason);
 
 AttemptResult rejected_attempt(const std::string& node_id,
                                const std::string& table_id,

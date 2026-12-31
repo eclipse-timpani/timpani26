@@ -466,6 +466,9 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
         const std::vector<phase0::PreparedSlot>* slots;
         std::vector<std::pair<uint64_t, const phase0::TaskRecord*>> tasks;
         std::map<uint64_t, const phase0::PreparedSlot*> slot_by_task;
+        int cbs_fd;
+        // DDR-009 L2 Pipeline members of @tasks.
+        std::vector<std::pair<uint64_t, const phase0::TaskRecord*>> cbs;
     };
 
     StageContext ctx;
@@ -473,6 +476,7 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
     ctx.shadow = shadow;
     ctx.tt_fd = tt_fd;
     ctx.meta_fd = meta_fd;
+    ctx.cbs_fd = cbs_fd;
     ctx.slots = &prepared.slots;
     for (const auto& slot : prepared.slots) {
         ctx.slot_by_task.emplace(slot.task_id_hash, &slot);
@@ -480,6 +484,7 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
     ctx.tasks.reserve(prepared.tasks.size());
     for (const auto& [task_hash, task] : prepared.tasks) {
         ctx.tasks.emplace_back(task_hash, &task);
+        if (task.cbs) ctx.cbs.emplace_back(task_hash, &task);
     }
 
     BankWriter writer = {};
@@ -511,25 +516,41 @@ bool BpfLoader::stage_table(const phase0::NPrepared& prepared) {
         meta.workload_id_hash = task_ptr->workload_id_hash;
         meta.task_id_hash = task_hash;
         meta.assigned_cpu = task_ptr->assigned_cpu;
-        meta.scheduling_type = SCHED_TYPE_TT;
+        meta.scheduling_type = task_ptr->cbs ? SCHED_TYPE_CBS : SCHED_TYPE_TT;
         meta.tt_runnable = 0;
         meta.activation_ns = 0;
         auto it = c->slot_by_task.find(task_hash);
         if (it != c->slot_by_task.end()) {
             meta.slot_duration_us = it->second->duration_us;
             meta.layer = static_cast<uint8_t>(it->second->layer_index);
+        } else if (task_ptr->cbs) {
+            meta.layer = static_cast<uint8_t>(task_ptr->layer_index);
         }
         uint32_t pid = static_cast<uint32_t>(task_ptr->pid);
         return bpf_map_update_elem(c->meta_fd, &pid, &meta, BPF_ANY) == 0 ? 0
                                                                           : -1;
     };
-    writer.write_cbs = [](void*, int) -> int { return 0; };
+    // As in the legacy apply: a full budget and no window until the first
+    // activation.
+    writer.write_cbs = [](void* raw, int i) -> int {
+        auto* c = static_cast<StageContext*>(raw);
+        const auto& [task_hash, task] = c->cbs[static_cast<size_t>(i)];
+        CbsState state = {};
+        state.task_id_hash = task_hash;
+        state.budget_us = task->budget_us;
+        state.period_us = task->period_us;
+        state.remaining_us = task->budget_us;
+        state.deadline_us = task->deadline_us;
+        const uint64_t key = task->workload_id_hash ^ task_hash;
+        return bpf_map_update_elem(c->cbs_fd, &key, &state, BPF_ANY) == 0 ? 0
+                                                                          : -1;
+    };
 
-    // CBS states: Phase 0 candidates never contain CBS entries (rejected at
-    // the P0-T02 pre-check), so n_cbs=0 leaves the cleared shadow CBS map
-    // empty. CBS staging is deferred to a later phase.
+    // CBS states exist only for DDR-009 L2 Pipeline members: Phase 0 refuses
+    // other CBS entries, and no later table replaces an active Pipeline.
     if (!stage_bank(writer, static_cast<int>(prepared.slots.size()),
-                    static_cast<int>(ctx.tasks.size()), 0)) {
+                    static_cast<int>(ctx.tasks.size()),
+                    static_cast<int>(ctx.cbs.size()))) {
         restore_sched_policies(switched_policies);
         return false;
     }

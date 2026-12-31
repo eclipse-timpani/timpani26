@@ -159,6 +159,29 @@ class FakePort : public p0::AttemptPort
         limits = value;
     }
 
+    bool prepare_pipeline(p0::NPrepared& prepared, uint64_t& instance_id,
+                          std::string& failure, int& error_number) override
+    {
+        calls.push_back("pipeline_prepare");
+        if (pipeline_errno != 0) {
+            failure = "shm_open failed";
+            error_number = pipeline_errno;
+            return false;
+        }
+        instance_id = 0xabcULL;
+        candidate_generation = prepared.shm.next_generation;
+        return true;
+    }
+
+    bool publish_pipeline(uint32_t generation) override
+    {
+        calls.push_back("pipeline_publish");
+        published_generation = generation;
+        return publish_ok;
+    }
+
+    void discard_pipeline() override { calls.push_back("pipeline_discard"); }
+
     size_t count(const std::string& call) const
     {
         return static_cast<size_t>(
@@ -184,6 +207,10 @@ class FakePort : public p0::AttemptPort
     std::string tracked_table;
     std::set<std::string> tracked_workloads;
     p0::FaultLimits limits;
+    int pipeline_errno = 0;
+    bool publish_ok = true;
+    uint32_t candidate_generation = 0;
+    uint32_t published_generation = 0;
 };
 
 class Phase0AttemptTest : public ::testing::Test
@@ -525,6 +552,132 @@ TEST_F(Phase0AttemptTest, FaultLimitsFollowTheLegacyRule)
     ASSERT_EQ(result.outcome, AttemptOutcome::kApplied) << result.log;
     const p0::FaultLimits expected = {{{fnv1a("W1"), fnv1a("taskA")}, 3u}};
     EXPECT_EQ(port_.limits, expected);
+}
+
+// ---------------------------------------------------------------------------
+// DDR-009 Pipeline tables
+// ---------------------------------------------------------------------------
+
+// taskA (TT Source) -> taskB (CBS), one Pipeline workload.
+Table pipeline_table(const std::string& table_id = "p1")
+{
+    Table table = make_table(table_id);
+    add_slot(table, "W1", "taskA", 0);
+    auto* entry =
+        table.mutable_partitions(0)->mutable_layers(0)->add_cbs_entries();
+    entry->set_workload_id("W1");
+    entry->set_task_id("taskB");
+    entry->set_budget_us(500);
+    entry->set_period_us(kHyperperiodUs);
+    entry->set_deadline_us(kHyperperiodUs);
+    entry->set_current_limit(5);
+    entry->set_workload_id_hash(fnv1a("W1"));
+    entry->set_task_id_hash(fnv1a("taskB"));
+    for (const char* task : {"taskA", "taskB"}) {
+        auto* config = table.add_pipeline_tasks();
+        config->mutable_task_key()->set_workload_id_hash(fnv1a("W1"));
+        config->mutable_task_key()->set_task_id_hash(fnv1a(task));
+    }
+    auto* predecessor = table.mutable_pipeline_tasks(1)->add_predecessor_keys();
+    predecessor->set_workload_id_hash(fnv1a("W1"));
+    predecessor->set_task_id_hash(fnv1a("taskA"));
+    return table;
+}
+
+class PipelineAttemptTest : public Phase0AttemptTest
+{
+  protected:
+    void SetUp() override
+    {
+        Phase0AttemptTest::SetUp();
+        env_.allowed_cpus = [](int32_t) { return std::set<uint32_t>{kCpu}; };
+    }
+};
+
+TEST_F(PipelineAttemptTest, PublishesTheCandidateAfterTheSwitch)
+{
+    const auto result = attempt(pipeline_table());
+
+    ASSERT_EQ(result.outcome, AttemptOutcome::kApplied) << result.log;
+    const std::vector<std::string> expected = {
+        "active_bank", "pipeline_prepare", "apply",  "shm_state",
+        "clear",       "tracking",         "faults", "pipeline_publish"};
+    EXPECT_EQ(port_.calls, expected);
+    EXPECT_EQ(port_.published_generation, port_.candidate_generation);
+    EXPECT_TRUE(baseline_.pipeline_active);
+    EXPECT_TRUE(contains(result.log, "instance_id=0xabc")) << result.log;
+    const p0::FaultLimits limits = {{{fnv1a("W1"), fnv1a("taskA")}, 3u},
+                                    {{fnv1a("W1"), fnv1a("taskB")}, 5u}};
+    EXPECT_EQ(port_.limits, limits);
+
+    // A later table is refused and the Pipeline stays active.
+    env_.shm_generation = port_.shm_generation;
+    port_.calls.clear();
+    const auto next = attempt(table_w1_w2("t2"));
+    EXPECT_EQ(next.outcome, AttemptOutcome::kRejected);
+    EXPECT_TRUE(contains(next.reason, "Pipeline is active")) << next.reason;
+    EXPECT_FALSE(contains(next.reason, "Pipeline inactive"));
+    EXPECT_TRUE(port_.calls.empty());
+}
+
+TEST_F(PipelineAttemptTest, ApplyRejectionRetiresTheCandidate)
+{
+    port_.reject = true;
+    port_.error = "no quiescent window";
+
+    const auto result = attempt(pipeline_table());
+
+    EXPECT_EQ(result.outcome, AttemptOutcome::kRejected);
+    EXPECT_EQ(result.reason,
+              "Pipeline inactive; errno=16; retryable=true; "
+              "instance_id=0x0000000000000abc; reason=no quiescent window");
+    EXPECT_EQ(port_.count("pipeline_discard"), 1u);
+    EXPECT_EQ(port_.count("pipeline_publish"), 0u);
+    EXPECT_FALSE(baseline_.pipeline_active);
+}
+
+TEST_F(PipelineAttemptTest, TrialFailuresRetireTheCandidate)
+{
+    port_.fail = true;
+    EXPECT_EQ(attempt(pipeline_table()).outcome, AttemptOutcome::kTrialFailed);
+    EXPECT_EQ(port_.count("pipeline_discard"), 1u);
+
+    port_.fail = false;
+    port_.publish_ok = false;
+    port_.calls.clear();
+    const auto result = attempt(pipeline_table("p2"));
+    EXPECT_EQ(result.outcome, AttemptOutcome::kTrialFailed);
+    EXPECT_EQ(port_.count("pipeline_publish"), 1u);
+    EXPECT_EQ(port_.count("pipeline_discard"), 1u);
+    EXPECT_FALSE(baseline_.pipeline_active);
+}
+
+TEST_F(PipelineAttemptTest, RefusalsBeforeTheHandoverUseTheM8Format)
+{
+    pids_.erase("taskB");
+    const auto missing = attempt(pipeline_table());
+    EXPECT_EQ(missing.outcome, AttemptOutcome::kRejected);
+    EXPECT_TRUE(contains(missing.reason,
+                         "Pipeline inactive; errno=3; retryable=true; "
+                         "instance_id=unallocated; reason="))
+        << missing.reason;
+    pids_["taskB"] = {102};
+
+    Table invalid = pipeline_table();
+    invalid.mutable_partitions(0)->mutable_cpuset()->set_isolated(false);
+    const auto refused = attempt(invalid);
+    EXPECT_TRUE(contains(refused.reason,
+                         "errno=22; retryable=false; instance_id=unallocated"))
+        << refused.reason;
+    EXPECT_EQ(port_.count("pipeline_prepare"), 0u);
+
+    port_.pipeline_errno = EEXIST;
+    port_.calls.clear();
+    const auto object = attempt(pipeline_table());
+    EXPECT_TRUE(contains(object.reason, "errno=17; retryable=true"))
+        << object.reason;
+    EXPECT_EQ(port_.count("apply"), 0u);
+    EXPECT_EQ(port_.count("pipeline_discard"), 0u);
 }
 
 }  // namespace

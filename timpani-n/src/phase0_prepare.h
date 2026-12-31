@@ -19,10 +19,7 @@
 #include <vector>
 
 #include "node_control.pb.h"
-
-extern "C" {
-#include "../../sample-apps/src/libttsched.h"
-}
+#include "pipeline_gate.h"
 
 namespace timpani {
 namespace node {
@@ -37,6 +34,10 @@ constexpr size_t kMaxTasks = TIMPANI_MAX_TASKS;
 constexpr size_t kMaxIdBytes = 15;
 // Width of the isolated CPU mask injected into the BPF scheduler.
 constexpr uint32_t kMaxCpus = 64;
+// L2 servers the BPF scan handles per CPU (PROMOTE_BUDGET, LLD-008).
+constexpr uint32_t kMaxL2PerCpu = 16;
+static_assert(kMaxTasks == TIMPANI_DATA_MAX_TASKS,
+              "/timpani_data slots use the 011 name slot indexes");
 
 struct PreparedSlot {
     uint32_t offset_us = 0;
@@ -59,12 +60,32 @@ struct TaskRecord {
     int32_t pid = -1;
     uint32_t assigned_cpu = 0;
     uint32_t shm_index = 0;
+    // DDR-009 L2 Pipeline member: a CBS server without TT slots.
+    bool cbs = false;
+    int32_t layer_index = 0;
+    uint32_t budget_us = 0;
+    uint32_t period_us = 0;
+    uint32_t deadline_us = 0;
+    uint32_t current_limit = 0;
 };
+
+// DDR-009: the /timpani_data slots of a Pipeline table, indexed like the 011
+// name slots. n_tasks is the highest member index + 1; 0: no Pipeline.
+struct PipelineImage {
+    uint32_t n_tasks = 0;
+    std::array<timpani_data_slot, TIMPANI_DATA_MAX_TASKS> slots{};
+};
+
+// The builder invariants of LLD-009 4.2 step 3 (incoming bits == required
+// mask, no self or duplicate edges, members only).
+bool validate_pipeline_image(const PipelineImage& image, std::string& error);
 
 struct ShmEntry {
     bool occupied = false;
     uint64_t task_id_hash = 0;
     std::array<char, sizeof(timpani_task_slot::name)> name{};
+    // DDR-009: job token k is release counter k + 1, so both start over.
+    bool pipeline_member = false;
 };
 
 // Names and n_tasks to publish. Counters are deliberately absent so the
@@ -95,6 +116,8 @@ struct ActiveBaseline {
     std::vector<PreparedSlot> slots;
     std::map<uint64_t, TaskRecord> tasks;       // task_id_hash -> task
     std::map<uint64_t, std::string> workloads;  // workload_id_hash -> ID
+    // DDR-009 Phase 0: a Pipeline is never replaced while the daemon runs.
+    bool pipeline_active = false;
 };
 
 struct NPrepared {
@@ -112,6 +135,9 @@ struct NPrepared {
     std::map<uint64_t, std::string> removed_workloads;
     ShmImage shm;
     Boundary boundary;
+    PipelineImage pipeline;
+    // Set by the attempt once the hidden 009 candidate exists.
+    PipelineRuntime* pipeline_runtime = nullptr;
 };
 
 // Returns every live PID whose comm equals each requested name.
@@ -124,13 +150,16 @@ struct NodeEnvironment {
     uint64_t now_ns = 0;  // CLOCK_REALTIME, the clock of epoch_ns
     uint32_t shm_generation = 0;
     PidResolver resolve_pids;
+    // Allowed CPU set of a thread; required for L2 Pipeline members.
+    std::function<std::set<uint32_t>(int32_t pid)> allowed_cpus;
 };
 
 // Checks node applicability without schedulability analysis. On success the
-// candidate is moved into @out; on failure only @error is written.
+// candidate is moved into @out; on failure only @error is written and, if
+// given, @error_number (EINVAL for an invalid table).
 bool prepare_table(const Table& table, const ActiveBaseline& active,
                    const NodeEnvironment& env, NPrepared& out,
-                   std::string& error);
+                   std::string& error, int* error_number = nullptr);
 
 ActiveBaseline baseline_from(const NPrepared& prepared);
 

@@ -22,13 +22,14 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "bpf_loader.h"
 #include "bpf_replenish_port.h"
+#include "data_shm_owner.h"
 #include "deadline_service.h"
 #include "evt_runtime.h"
 #include "fault_monitor.h"
@@ -339,6 +340,24 @@ timpani::node::v1::FaultInfo to_evt_fault_info(
     fault.set_current_limit(is_dmiss ? report.current_limit : 0);
     fault.set_count(report.count);
     return fault;
+}
+
+// DDR-009: Pipeline metadata is applied only on the Phase 0 path, and
+// DATA_FLOW layers are not supported. Empty: the table may be applied.
+std::string unsupported_table_content(
+    const timpani::node::v1::HierarchicalScheduleTable& table)
+{
+    if (table.pipeline_tasks_size() > 0) {
+        return "pipeline_tasks requires --runtime-table-update-phase0";
+    }
+    for (const auto& partition : table.partitions()) {
+        for (const auto& layer : partition.layers()) {
+            if (layer.model() == timpani::node::v1::DATA_FLOW) {
+                return "DATA_FLOW layers are not supported (EINVAL)";
+            }
+        }
+    }
+    return "";
 }
 
 // Sends a fault report to timpani-o and answers whether it was sent. A
@@ -761,6 +780,12 @@ int main(int argc, char** argv)
                       << "): TT and CBS run on, no TT deadline is judged"
                       << std::endl;
         }
+
+        // DDR-009: /timpani_data, created on the Phase 0 path for Pipeline
+        // tables. Declared before TimerMaster, whose RT thread uses it. An
+        // object of an earlier daemon could match a new 011 generation.
+        timpani::node::DataShmOwner data_owner;
+        data_owner.retire_stale();
 
         // 5. Initialize Timer Master (Time-Triggered / CBS Execution Thread)
         timpani::node::TimerMaster timer_master(bpf_loader, &tt_release_log,
@@ -1503,7 +1528,10 @@ int main(int argc, char** argv)
                        std::map<std::string, uint64_t>& hashes,
                        std::map<std::string, std::vector<uint64_t>>& cbs_keys,
                        std::map<uint64_t, std::string>& ids,
-                       timpani::node::TaskNameMap& task_names)
+                       timpani::node::TaskNameMap& task_names,
+                       timpani::node::DataShmOwner& data,
+                       timpani::node::Replenisher& replenisher,
+                       timpani::node::CbsServerCpus& cbs_cpus)
                 : timer_(timer),
                   bpf_(bpf),
                   faults_(faults),
@@ -1513,7 +1541,10 @@ int main(int argc, char** argv)
                   hashes_(hashes),
                   cbs_keys_(cbs_keys),
                   ids_(ids),
-                  task_names_(task_names)
+                  task_names_(task_names),
+                  data_(data),
+                  replenisher_(replenisher),
+                  cbs_cpus_(cbs_cpus)
             {
             }
 
@@ -1557,29 +1588,67 @@ int main(int argc, char** argv)
             void update_tracking(
                 const timpani::node::phase0::NPrepared& prepared) override
             {
-                std::lock_guard<std::mutex> lock(map_mutex_);
-                pids_.clear();
-                slots_.clear();
-                hashes_.clear();
-                cbs_keys_.clear();
-                ids_.clear();
-                task_names_.clear();
-                for (const auto& item : prepared.tasks) {
-                    const auto& task = item.second;
-                    pids_[task.workload_id].push_back(task.pid);
-                    hashes_[task.workload_id] = task.workload_id_hash;
-                    ids_[task.workload_id_hash] = task.workload_id;
-                    task_names_.set(item.first, task.task_id);
-                }
-                for (const auto& slot : prepared.slots) {
-                    const auto id =
-                        prepared.workloads.find(slot.workload_id_hash);
-                    if (id != prepared.workloads.end()) {
-                        slots_[id->second].push_back(
-                            TtSlotKey{slot.cpu, slot.slot_idx});
+                // DDR-009 L2 Pipeline members get the backup replenisher.
+                std::vector<timpani::node::ReplenishServer> servers;
+                {
+                    std::lock_guard<std::mutex> lock(map_mutex_);
+                    pids_.clear();
+                    slots_.clear();
+                    hashes_.clear();
+                    cbs_keys_.clear();
+                    cbs_cpus_.clear();
+                    ids_.clear();
+                    task_names_.clear();
+                    for (const auto& item : prepared.tasks) {
+                        const auto& task = item.second;
+                        pids_[task.workload_id].push_back(task.pid);
+                        hashes_[task.workload_id] = task.workload_id_hash;
+                        ids_[task.workload_id_hash] = task.workload_id;
+                        task_names_.set(item.first, task.task_id);
+                        if (!task.cbs) continue;
+                        const uint64_t key = task.workload_id_hash ^ item.first;
+                        cbs_keys_[task.workload_id].push_back(key);
+                        cbs_cpus_[key] = task.assigned_cpu;
+                        const auto server =
+                            timpani::node::make_replenish_server(
+                                key, task.assigned_cpu, task.period_us,
+                                bpf_.isolated_cpu_mask());
+                        if (server) servers.push_back(*server);
+                    }
+                    for (const auto& slot : prepared.slots) {
+                        const auto id =
+                            prepared.workloads.find(slot.workload_id_hash);
+                        if (id != prepared.workloads.end()) {
+                            slots_[id->second].push_back(
+                                TtSlotKey{slot.cpu, slot.slot_idx});
+                        }
                     }
                 }
+                replenisher_.set_servers(std::move(servers));
             }
+            bool prepare_pipeline(timpani::node::phase0::NPrepared& prepared,
+                                  uint64_t& instance_id, std::string& error,
+                                  int& error_number) override
+            {
+                if (!data_.create(prepared.pipeline,
+                                  prepared.shm.next_generation,
+                                  prepared.epoch_ns, prepared.hyperperiod_us,
+                                  error, error_number)) {
+                    return false;
+                }
+                instance_id = data_.instance_id();
+                prepared.pipeline_runtime = data_.runtime();
+                return true;
+            }
+            bool publish_pipeline(uint32_t schedule_generation) override
+            {
+                if (data_.schedule_generation() != schedule_generation) {
+                    return false;
+                }
+                data_.publish();
+                return true;
+            }
+            void discard_pipeline() override { data_.retire(); }
             void reset_faults(
                 const timpani::node::phase0::FaultLimits& limits) override
             {
@@ -1598,11 +1667,15 @@ int main(int argc, char** argv)
             std::map<std::string, std::vector<uint64_t>>& cbs_keys_;
             std::map<uint64_t, std::string>& ids_;
             timpani::node::TaskNameMap& task_names_;
+            timpani::node::DataShmOwner& data_;
+            timpani::node::Replenisher& replenisher_;
+            timpani::node::CbsServerCpus& cbs_cpus_;
         };
         Phase0Port phase0_port(
             timer_master, bpf_loader, fault_monitor, workload_map_mutex,
             workload_to_pids, workload_to_slots, workload_to_hash,
-            workload_to_cbs_keys, workload_hash_to_id, task_hash_to_name);
+            workload_to_cbs_keys, workload_hash_to_id, task_hash_to_name,
+            data_owner, replenisher, cbs_key_to_cpu);
 
         // Phase 0 attempt on the main non-RT loop: pre-check, boundary
         // handover, completion checks and cleanup before the ACK decision.
@@ -1617,6 +1690,7 @@ int main(int argc, char** argv)
             env.isolated_cpu_mask = phase0_isolated_mask;
             env.now_ns = phase0::realtime_now_ns();
             env.resolve_pids = phase0::scan_proc_pids;
+            env.allowed_cpus = timpani::node::read_allowed_cpus;
             if (!phase0::read_shm_generation(env.shm_generation)) {
                 return phase0::rejected_attempt(phase0_node_id,
                                                 table.table_id(),
@@ -1683,6 +1757,15 @@ int main(int argc, char** argv)
         if (!phase0_enabled) {
             node_client.set_table_callback(
                 [&node_client, &apply_table_from_o](const auto& table) {
+                    const std::string unsupported =
+                        unsupported_table_content(table);
+                    if (!unsupported.empty()) {
+                        std::cerr << "[main] Table " << table.table_id()
+                                  << " rejected: " << unsupported << std::endl;
+                        node_client.send_table_applied(table.table_id(), false,
+                                                       unsupported);
+                        return;
+                    }
                     const auto result = apply_table_from_o(table);
                     node_client.send_table_applied(
                         table.table_id(), result.success, result.error);
@@ -1723,9 +1806,19 @@ int main(int argc, char** argv)
         } else {
             namespace phase0 = timpani::node::phase0;
             timpani::node::v1::HierarchicalScheduleTable phase0_table;
+            uint64_t reported_overruns = 0;
             while (!g_shutdown) {
                 report_kick_failures();
                 report_replenish_stats(/*is_final=*/false);
+                const uint64_t overruns =
+                    data_owner.runtime()->source_overruns.load();
+                if (overruns != reported_overruns) {
+                    std::cerr << "[main] 009 Pipeline: " << overruns
+                              << " Source release(s) skipped since start, the "
+                                 "previous job was still open"
+                              << std::endl;
+                    reported_overruns = overruns;
+                }
                 if (!phase0_attempt.wait_take(phase0_table,
                                               std::chrono::milliseconds(500))) {
                     continue;
@@ -1758,6 +1851,7 @@ int main(int argc, char** argv)
 
         timer_master.stop();
         timer_master.report_jitter();
+        data_owner.retire();  // after the last release, before 011 goes
         replenisher.stop();
         report_replenish_stats(/*is_final=*/true);
         fault_monitor.stop();

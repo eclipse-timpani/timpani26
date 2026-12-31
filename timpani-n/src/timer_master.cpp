@@ -100,7 +100,11 @@ class Phase0RtPort final : public phase0::RtPlatform
     void fire(const phase0::RtSlot& slot, uint64_t target_ns,
               uint64_t next_start_ns) override
     {
-        bpf_.update_current_slot(slot.cpu, slot.slot_idx);
+        // Pipeline members update the BPF slot only when they are released.
+        if (slot.role == phase0::PipelineRole::kNone) {
+            bpf_.update_current_slot(slot.cpu, slot.slot_idx);
+        }
+        // Updated for every scheduled slot, released or skipped.
         if (next_start_ns > target_ns) {
             bpf_.update_next_tt_start(
                 slot.cpu,
@@ -109,10 +113,23 @@ class Phase0RtPort final : public phase0::RtPlatform
         if (!shm_) return;
         const uint64_t deadline_ns =
             target_ns + tai_offset_ns_ + slot.deadline_ns;
-        tt_publish_release(shm_, release_log_, slot.shm_idx, deadline_ns);
-        uint32_t* counter =
-            const_cast<uint32_t*>(&shm_->tasks[slot.shm_idx].counter);
-        syscall(SYS_futex, counter, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+        if (slot.role == phase0::PipelineRole::kNone) {
+            tt_publish_release(shm_, release_log_, slot.shm_idx, deadline_ns);
+            wake(slot.shm_idx);
+            return;
+        }
+        // DDR-009 gate: a Source gets a new job token, a Successor runs only
+        // when all predecessors are ready. A Successor waits on its 009
+        // counter, so only a Source is woken on the 011 counter.
+        phase0::pipeline_fire(
+            *slot.pipeline, shm_, slot.role, slot.shm_idx, [&]() {
+                bpf_.update_current_slot(slot.cpu, slot.slot_idx);
+                tt_publish_release(shm_, release_log_, slot.shm_idx,
+                                   deadline_ns);
+                if (slot.role == phase0::PipelineRole::kSource) {
+                    wake(slot.shm_idx);
+                }
+            });
     }
 
     void open_tt_gate() override
@@ -123,6 +140,13 @@ class Phase0RtPort final : public phase0::RtPlatform
     }
 
   private:
+    void wake(uint32_t shm_idx)
+    {
+        uint32_t* counter =
+            const_cast<uint32_t*>(&shm_->tasks[shm_idx].counter);
+        syscall(SYS_futex, counter, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+    }
+
     BpfLoader& bpf_;
     volatile struct timpani_ttsched_shm* shm_;
     ::KernelControl* control_;

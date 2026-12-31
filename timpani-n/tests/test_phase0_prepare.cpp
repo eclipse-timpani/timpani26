@@ -1362,4 +1362,247 @@ TEST_F(Phase0PrepareTest,
         << "duration_us > deadline_us should be rejected";
 }
 
+// ---------------------------------------------------------------------------
+// DDR-009 Pipeline tables
+// ---------------------------------------------------------------------------
+
+void add_cbs(Table& table, const std::string& task, uint32_t budget_us = 500)
+{
+    auto* entry =
+        table.mutable_partitions(0)->mutable_layers(0)->add_cbs_entries();
+    entry->set_workload_id("wl");
+    entry->set_task_id(task);
+    entry->set_budget_us(budget_us);
+    entry->set_period_us(kHyperperiodUs);
+    entry->set_deadline_us(kHyperperiodUs);
+    entry->set_workload_id_hash(fnv1a("wl"));
+    entry->set_task_id_hash(fnv1a(task));
+}
+
+void set_key(timpani::node::v1::PipelineTaskKey* key, const std::string& task)
+{
+    key->set_workload_id_hash(fnv1a("wl"));
+    key->set_task_id_hash(fnv1a(task));
+}
+
+timpani::node::v1::PipelineTaskConfig* add_member(
+    Table& table, const std::string& task,
+    const std::vector<std::string>& predecessors = {})
+{
+    auto* config = table.add_pipeline_tasks();
+    set_key(config->mutable_task_key(), task);
+    for (const auto& predecessor : predecessors) {
+        set_key(config->add_predecessor_keys(), predecessor);
+    }
+    return config;
+}
+
+// camera (TT) -> detect (TT) and depth (CBS) -> fusion (CBS) -> brake (TT),
+// plus the ordinary TT task "other".
+Table make_pipeline_table()
+{
+    Table table = make_table("t-009");
+    add_slot(table, "wl", "camera", 0);
+    add_slot(table, "wl", "other", 500);
+    add_slot(table, "wl", "detect", 1000);
+    add_slot(table, "wl", "brake", 8000);
+    add_cbs(table, "depth");
+    add_cbs(table, "fusion", 700);
+    add_member(table, "camera");
+    add_member(table, "detect", {"camera"});
+    add_member(table, "depth", {"camera"});
+    add_member(table, "fusion", {"detect", "depth"});
+    add_member(table, "brake", {"fusion"});
+    return table;
+}
+
+class PipelinePrepareTest : public Phase0PrepareTest
+{
+  protected:
+    void SetUp() override
+    {
+        Phase0PrepareTest::SetUp();
+        pids_ = {{"camera", {201}}, {"other", {202}}, {"detect", {203}},
+                 {"brake", {204}},  {"depth", {205}}, {"fusion", {206}}};
+        env_.allowed_cpus = [](int32_t) { return std::set<uint32_t>{kCpu}; };
+    }
+
+    void expect_errno(const Table& table, int expected,
+                      const std::string& reason)
+    {
+        p0::NPrepared out;
+        std::string error;
+        int error_number = 0;
+        EXPECT_FALSE(
+            p0::prepare_table(table, active_, env_, out, error, &error_number));
+        EXPECT_NE(error.find(reason), std::string::npos) << error;
+        EXPECT_EQ(error_number, expected) << error;
+        EXPECT_TRUE(out.tasks.empty());
+    }
+};
+
+TEST_F(PipelinePrepareTest, BuildsTheImageAtTheNameSlotIndexes)
+{
+    const p0::NPrepared prepared = accept(make_pipeline_table());
+    auto record = [&](const std::string& task) {
+        return prepared.tasks.at(fnv1a(task));
+    };
+    auto slot = [&](const std::string& task) -> const timpani_data_slot& {
+        return prepared.pipeline.slots[record(task).shm_index];
+    };
+    auto feeds = [&](const std::string& from, const std::string& to) {
+        const timpani_data_slot& source = slot(from);
+        for (uint16_t e = 0; e < source.num_out_edges; ++e) {
+            const auto& edge = source.out_edges[e];
+            if (edge.dst_slot_idx == record(to).shm_index) {
+                return (slot(to).required_mask & (1U << edge.bit_idx)) != 0;
+            }
+        }
+        return false;
+    };
+
+    ASSERT_EQ(prepared.tasks.size(), 6u);
+    EXPECT_TRUE(feeds("camera", "detect"));
+    EXPECT_TRUE(feeds("camera", "depth"));
+    EXPECT_TRUE(feeds("detect", "fusion"));
+    EXPECT_TRUE(feeds("depth", "fusion"));
+    EXPECT_TRUE(feeds("fusion", "brake"));
+    EXPECT_EQ(slot("fusion").required_mask, 0x3u);
+    EXPECT_EQ(slot("camera").required_mask, 0u);
+    EXPECT_EQ(slot("brake").num_out_edges, 0u);
+    for (const char* task : {"camera", "detect", "depth", "fusion", "brake"}) {
+        EXPECT_EQ(slot(task).workload_id_hash, fnv1a("wl")) << task;
+        EXPECT_EQ(slot(task).task_id_hash, fnv1a(task)) << task;
+        EXPECT_TRUE(
+            prepared.shm.entries[record(task).shm_index].pipeline_member);
+    }
+    EXPECT_EQ(slot("camera").execution_model, TIMPANI_DATA_EXEC_TT);
+    EXPECT_EQ(slot("depth").execution_model, TIMPANI_DATA_EXEC_CBS);
+    EXPECT_FALSE(timpani_data_slot_is_member(&slot("other")));
+    EXPECT_FALSE(
+        prepared.shm.entries[record("other").shm_index].pipeline_member);
+
+    EXPECT_FALSE(record("camera").cbs);
+    EXPECT_TRUE(record("fusion").cbs);
+    EXPECT_EQ(record("fusion").budget_us, 700u);
+    EXPECT_EQ(record("fusion").period_us, kHyperperiodUs);
+    EXPECT_EQ(record("fusion").assigned_cpu, kCpu);
+    EXPECT_TRUE(p0::baseline_from(prepared).pipeline_active);
+}
+
+TEST_F(PipelinePrepareTest, RejectsInvalidPipelineMetadata)
+{
+    Table table = make_pipeline_table();
+    add_member(table, "camera");
+    expect_errno(table, EINVAL, "duplicate Pipeline task config");
+
+    table = make_pipeline_table();
+    set_key(table.mutable_pipeline_tasks(1)->add_predecessor_keys(), "detect");
+    expect_errno(table, EINVAL, "self dependency");
+
+    table = make_pipeline_table();
+    set_key(table.mutable_pipeline_tasks(3)->add_predecessor_keys(), "depth");
+    expect_errno(table, EINVAL, "duplicate Pipeline predecessor");
+
+    table = make_pipeline_table();
+    set_key(table.mutable_pipeline_tasks(4)->add_predecessor_keys(), "ghost");
+    expect_errno(table, EINVAL, "without a TT slot or CBS entry");
+
+    table = make_pipeline_table();
+    table.mutable_pipeline_tasks(1)->set_trigger_mode(
+        static_cast<timpani::node::v1::PipelineTriggerMode>(1));
+    expect_errno(table, EINVAL, "trigger mode");
+
+    table = make_pipeline_table();
+    add_cbs(table, "lonely");
+    pids_["lonely"] = {207};
+    expect_errno(table, EINVAL, "CBS entry outside the Pipeline");
+
+    table = make_pipeline_table();
+    add_cbs(table, "detect");
+    expect_errno(table, EINVAL, "another TT slot or CBS entry");
+
+    table = make_pipeline_table();
+    add_cbs(table, "zero", 0);
+    expect_errno(table, EINVAL, "budget/period");
+
+    table = make_pipeline_table();
+    add_slot(table, "wl", "camera", 5000);
+    expect_errno(table, EINVAL, "another repeat count");
+
+    table = make_pipeline_table();
+    auto* layer = table.mutable_partitions(0)->add_layers();
+    layer->set_layer_index(2);
+    layer->set_model(timpani::node::v1::DATA_FLOW);
+    expect_errno(table, EINVAL, "non-TT layer");
+}
+
+TEST_F(PipelinePrepareTest, ReportsNodeResourceErrnos)
+{
+    Table table = make_pipeline_table();
+    env_.allowed_cpus = [](int32_t) { return std::set<uint32_t>{kCpu + 1}; };
+    expect_errno(table, EPERM, "may not run on CPU");
+    env_.allowed_cpus = [](int32_t) { return std::set<uint32_t>{kCpu}; };
+
+    pids_.erase("depth");
+    expect_errno(table, ESRCH, "task not found: depth");
+    pids_["depth"] = {205};
+
+    table = make_table("t-009-l2");
+    for (size_t i = 0; i <= p0::kMaxL2PerCpu; ++i) add_cbs(table, task_name(i));
+    add_member(table, task_name(0));
+    expect_errno(table, E2BIG, "more than 16 L2 tasks per CPU");
+
+    active_.pipeline_active = true;
+    expect_errno(make_pipeline_table(), EBUSY, "Pipeline is active");
+}
+
+// LLD-009 4.2 step 3: the builder invariants, checked with faults injected
+// into a valid image.
+TEST_F(PipelinePrepareTest, ValidatorRejectsCorruptImages)
+{
+    const p0::NPrepared prepared = accept(make_pipeline_table());
+    const uint32_t camera = prepared.tasks.at(fnv1a("camera")).shm_index;
+    const uint32_t fusion = prepared.tasks.at(fnv1a("fusion")).shm_index;
+    const uint32_t other = prepared.tasks.at(fnv1a("other")).shm_index;
+    std::string error;
+    ASSERT_TRUE(p0::validate_pipeline_image(prepared.pipeline, error)) << error;
+
+    auto expect_invalid =
+        [&](const std::function<void(p0::PipelineImage&)>& corrupt) {
+            p0::PipelineImage image = prepared.pipeline;
+            corrupt(image);
+            EXPECT_FALSE(p0::validate_pipeline_image(image, error));
+        };
+    expect_invalid([&](auto& image) { image.n_tasks = 33; });
+    expect_invalid([&](auto& image) { --image.n_tasks; });
+    expect_invalid(
+        [&](auto& image) { image.slots[fusion].required_mask |= 1U << 20; });
+    expect_invalid(
+        [&](auto& image) { image.slots[fusion].required_mask |= 1U << 7; });
+    expect_invalid([&](auto& image) { image.slots[fusion].required_mask = 1; });
+    expect_invalid([&](auto& image) {
+        image.slots[camera].out_edges[0].dst_slot_idx = camera;
+    });
+    expect_invalid([&](auto& image) {
+        image.slots[camera].out_edges[0].dst_slot_idx = other;
+    });
+    expect_invalid(
+        [&](auto& image) { image.slots[camera].out_edges[0].bit_idx = 16; });
+    expect_invalid([&](auto& image) {
+        image.slots[camera].out_edges[1] = image.slots[camera].out_edges[0];
+    });
+    expect_invalid([&](auto& image) { image.slots[other].required_mask = 1; });
+    expect_invalid([&](auto& image) { image.slots[camera].trigger_mode = 1; });
+    expect_invalid(
+        [&](auto& image) { image.slots[camera].execution_model = 2; });
+    // Two predecessors of fusion on one bit.
+    const uint32_t detect = prepared.tasks.at(fnv1a("detect")).shm_index;
+    const uint32_t depth = prepared.tasks.at(fnv1a("depth")).shm_index;
+    expect_invalid([&](auto& image) {
+        image.slots[depth].out_edges[0].bit_idx =
+            image.slots[detect].out_edges[0].bit_idx;
+    });
+}
+
 }  // namespace
