@@ -93,6 +93,9 @@ cmake .. && make
 sudo apt install -y libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc
 ```
 
+`schedinfo.proto` uses proto3 `optional`, so protoc 3.15 or later is required
+(Ubuntu 24.04 ships 3.21; Ubuntu 22.04 ships 3.12).
+
 **CentOS:**
 ```bash
 sudo dnf install -y protobuf-devel protobuf-compiler epel-release
@@ -260,10 +263,10 @@ behavior remain available. Enable the separate Phase 0 path explicitly:
 ```
 
 Phase 0 requires one configured node, a fixed non-empty set of already isolated
-CPUs, L1 TT only, and an ACK-confirmed fixed epoch/hyperperiod. Each task stays
-on one CPU; retained tasks keep their existing CPU. Phase 0 does not configure
-OS affinity. Connect N and pre-register trial processes before submitting the
-baseline.
+CPUs, L1 TT tasks (L2 only inside a data-driven Pipeline, below), and an
+ACK-confirmed fixed epoch/hyperperiod. Each task stays on one CPU; retained
+tasks keep their existing CPU. Phase 0 does not configure OS affinity. Connect N
+and pre-register trial processes before submitting the baseline.
 
 - `AddSchedInfo.status=0` means candidate acceptance, not application. The
   existing non-RT main loop sends the candidate once through `full_table`.
@@ -279,14 +282,12 @@ baseline.
   A multiple or non-divisor H is rejected. CLEAR preserves E/H for later ADDs.
 - Limits: 32 unique tasks, 2048 slots, ASCII workload/task IDs of 1..15 bytes.
   Multiple CPUs are supported when they belong to the configured isolated CPU
-  set. A node started with `--runtime-table-update-phase0` cannot run L2 (CBS)
-  workloads at all (tables containing CBS entries or non-TT layers are rejected
-  and legacy apply callbacks are not installed), and CBS runtime state in
-  `cbs_map` is not carried over across BPF bank switches on `timpani-n` (shadow
-  CBS maps are cleared during staging; CBS bank migration is deferred to later
-  phases / DDR-008 follow-up work). MODIFY, multiple nodes, cross-core
-  migration, changed E/H/CPU and reused task identities across workloads are
-  also outside Phase 0.
+  set. Outside a Pipeline, L2 (CBS) tasks and non-TT layers are rejected, and
+  CBS runtime state in `cbs_map` is not carried over across BPF bank switches on
+  `timpani-n` (the shadow CBS map is cleared during staging; CBS bank migration
+  is deferred to later phases / DDR-008 follow-up work). MODIFY, multiple nodes,
+  cross-core migration, changed E/H/CPU and reused task identities across
+  workloads are also outside Phase 0.
 - Write failure, disconnect, unexpected ACK, or recovery STOP ACK timeout stops
   the trial and rejects subsequent submissions until an externally
   re-established fresh trial. Existing fault reporting and STOP forwarding stay
@@ -300,6 +301,34 @@ The two opt-in C++ connection methods are `SchedInfoServer::EnablePhase0` and
 `PushPendingTables`. Enable before either gRPC server starts; the orchestrator
 must outlive the SchedInfo server. No existing public method, proto or SHM ABI is
 removed or changed. Default container/Compose configuration is unchanged.
+
+### Data-driven Pipelines (DDR-009)
+
+A task with `TaskInfo.predecessors`, or named by one, is a Pipeline member. It
+becomes ready once all predecessors signalled the same job (trigger `ALL`).
+`TaskInfo.temporal_class` (optional) sets the mechanism per task: PERIODIC is L1
+(TT), SPORADIC is L2 (CBS); without it the workload `temporal_class` applies.
+Predecessors must be tasks of the same workload. timpani-o rejects with
+`INVALID_DAG` an unknown, duplicate or self predecessor, a cycle, more than 16
+predecessors or 8 successors, a node with a Pipeline holding more than 32 tasks,
+names that are not unique 1..15-byte ASCII, and a direct L1 -> L1 edge between
+different periods. L1 successor slots are placed after their L1 predecessors in
+every period; an L1 successor of an L2 task runs at its first slot after its
+input is complete.
+
+Pipelines require `--runtime-table-update-phase0` on timpani-o and timpani-n;
+the default path rejects predecessors. After a Pipeline table is confirmed,
+every later full table (recovery STOP included) is refused until timpani-n is
+restarted. An example DAG is `scripts/mock_pullpiri_009.yaml`:
+
+```bash
+./build/timpani-o --runtime-table-update-phase0 -c examples/phase0_node_two_cpu.yaml
+# from the repository root, after timpani-n and the tasks are running:
+.venv/bin/python scripts/mock_pullpiri.py --config scripts/mock_pullpiri_009.yaml
+```
+
+See [the sample app guide](../sample-apps/GUIDE-009-data-driven-sample-apps.md)
+for the matching processes.
 
 Run the focused suite with
 `ctest --test-dir build -R '^RuntimeTableUpdateTest$' --output-on-failure`.

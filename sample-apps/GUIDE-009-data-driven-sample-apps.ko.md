@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 | 구현 기준 | 009 sample-apps 구현 계획과 008 PR #87 (`581bb2e`) 후속 baseline |
 | 적용 범위 | `datatask` PoC 실행, 011/009 SHM 확인, TT/CBS 4개 체인 검증, 실패 원인 분리 |
 
-> **현재 상태:** 이 가이드는 009 sample-apps 구현 계획에 따라 추가될 `datatask`와 009 client API의 실행 방법을 먼저 정의한다. 현재 작업 트리의 `sample-apps`에 `datatask`가 아직 없다면 구현 PR과 008 final baseline이 반영된 후 아래 명령을 사용한다.
+> **현재 상태:** `datatask`, 009 client API, Timpani-O/N의 Phase 0 Pipeline 지원(`--runtime-table-update-phase0`)은 구현되어 있다. target 결과는 아직 필요하다. 7.1절이 canonical Phase 0 실행 절차다.
 
 > 009는 011 `/timpani_ttsched`를 확장하지 않는다. 008 `/timpani_evt`, 011 `/timpani_ttsched`, 009 `/timpani_data`는 서로 다른 POSIX SHM object다. `datatask`는 세 object를 서로 대체하거나 병합하지 않는다.
 
@@ -167,6 +167,8 @@ timpani-data-sub  # terminal read-only Consumer
 
 `/timpani_data`의 RW 권한이 `/timpani_evt` 또는 `/timpani_ttsched` write 권한을 자동으로 부여하지 않아야 한다.
 
+Timpani-N은 `/timpani_data`를 mode `0660`, group `timpani-data-pub`(group이 있을 때)으로 만들며 `timpani-data-sub`에는 아무 권한도 주지 않는다. 다른 group의 sink는 게시 후 ACL을 추가해야 한다.
+
 ## 6. `datatask` 실행 방식
 
 아래 option은 구현된 009 sample interface다.
@@ -239,6 +241,45 @@ sudo ./datatask \
 ```
 
 실제 Task class와 배치는 Timpani-O가 생성한 schedule table에서 확인한다. CLI의 `--expect-class`가 schedule과 다르면 `datatask`는 시작하지 않고 configuration mismatch로 종료해야 한다.
+
+### 7.1 Phase 0 canonical 실행: 5 Task, 4개 edge 조합
+
+`scripts/mock_pullpiri_009.yaml`은 네 조합을 모두 포함한 DAG 하나를 제출한다.
+
+```text
+camera (TT source) → detect (TT) ──┐
+       │                           ├→ fusion (CBS) → brake (TT sink)
+       └───────────→ depth (CBS) ──┘
+```
+
+다음 순서로 시작한다. target에서 CPU 2, 3은 격리되어 있어야 한다(`timpani-o/examples/phase0_node_two_cpu.yaml`).
+
+```bash
+# 1. timpani-o (timpani-o 디렉터리에서)
+./build/timpani-o --runtime-table-update-phase0 -c examples/phase0_node_two_cpu.yaml
+
+# 2. timpani-n
+sudo ./timpani-n --runtime-table-update-phase0 -n node1 <timpani-o host>
+
+# 3. Task (sample-apps/build에서). schedule 게시를 기다린다
+P="--payload-producer 1 --payload-producer 2 --payload-producer 3 --payload-producer 4"
+C="--period-us 100000 --duration-s 60 --startup-timeout-s 120"
+sudo taskset -c 2,3 ./datatask --name camera --role source --expect-class tt --work-us 2000 \
+    --source-id 1 --expect-deadline-us 100000 $P $C &
+sudo taskset -c 2,3 ./datatask --name detect --role successor --expect-class tt --work-us 2000 \
+    --source-id 2 --expect-payload-source 1 $P $C &
+sudo taskset -c 2,3 ./datatask --name depth --role successor --expect-class cbs --work-us 3000 \
+    --source-id 3 --expect-payload-source 1 $P $C &
+sudo taskset -c 2,3 ./datatask --name fusion --role successor --expect-class cbs --work-us 6000 \
+    --source-id 4 --expect-payload-source 2 --expect-payload-source 3 $P $C &
+sudo taskset -c 2,3 ./datatask --name brake --role sink --expect-class tt --work-us 1000 \
+    --expect-deadline-us 100000 --expect-payload-source 4 $P $C &
+
+# 4. DAG 제출 (repository root에서)
+.venv/bin/python scripts/mock_pullpiri.py --config scripts/mock_pullpiri_009.yaml
+```
+
+기대 결과: 모든 process가 duplicate, stale, future, overflow, payload 오류 없이 `0`으로 종료한다. `brake`는 `fusion`이 job `k`를 끝낸 다음 주기에 `k`를 처리한다. TT slot(6 ms)이 `fusion`의 완료보다 앞서므로 `CBS → TT` edge는 다음 slot을 기다린다. `camera` 종료 뒤에는 timpani-n이 Source release 건너뜀을 기록한다. 새 DAG를 적용하려면 timpani-n을 재시작한다. Task를 root로 실행하지 않으면 사용자를 `timpani-data-pub` group에 추가한다.
 
 ## 8. TT/CBS 4개 조합 실행
 

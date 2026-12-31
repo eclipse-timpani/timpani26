@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 | Implementation baseline | The 009 sample-apps implementation plan and the follow-up baseline from 008 PR #87 (`581bb2e`) |
 | Scope | `datatask` PoC execution, 011/009 SHM checks, four TT/CBS chain combinations, and failure-cause isolation |
 
-> **Current status:** This guide defines how to run the planned `datatask` and 009 client API before they are implemented. If `datatask` is not present in the current `sample-apps` tree, use the commands below only after the implementation PR and the final 008 baseline are available.
+> **Current status:** `datatask`, the 009 client APIs and Phase 0 Pipeline support in Timpani-O/N (`--runtime-table-update-phase0`) are implemented. Target results are still required. Section 7.1 is the canonical Phase 0 run.
 
 > 009 does not extend 011 `/timpani_ttsched`. The 008 `/timpani_evt`, 011 `/timpani_ttsched`, and 009 `/timpani_data` POSIX SHM objects are independent. `datatask` must not substitute or merge these objects.
 
@@ -167,6 +167,8 @@ timpani-data-sub  # terminal read-only Consumer
 
 Read/write permission on `/timpani_data` must not automatically grant write permission on `/timpani_evt` or `/timpani_ttsched`.
 
+Timpani-N creates `/timpani_data` with mode `0660` and group `timpani-data-pub` (when the group exists) and grants nothing to `timpani-data-sub`: a sink in another group needs an ACL added after publication.
+
 ## 6. Running `datatask`
 
 The following is the implemented sample-app interface.
@@ -239,6 +241,45 @@ sudo ./datatask \
 ```
 
 Confirm the actual Task class and placement from the Timpani-O schedule table. If `--expect-class` does not match the schedule, `datatask` must exit without starting and report a configuration mismatch.
+
+### 7.1 Canonical Phase 0 run: five Tasks, all four edges
+
+`scripts/mock_pullpiri_009.yaml` submits one DAG with all four combinations:
+
+```text
+camera (TT source) → detect (TT) ──┐
+       │                           ├→ fusion (CBS) → brake (TT sink)
+       └───────────→ depth (CBS) ──┘
+```
+
+Start the processes in this order. CPUs 2 and 3 must be isolated on the target (`timpani-o/examples/phase0_node_two_cpu.yaml`).
+
+```bash
+# 1. timpani-o (from the timpani-o directory)
+./build/timpani-o --runtime-table-update-phase0 -c examples/phase0_node_two_cpu.yaml
+
+# 2. timpani-n
+sudo ./timpani-n --runtime-table-update-phase0 -n node1 <timpani-o host>
+
+# 3. the Tasks (from sample-apps/build); they wait for the schedule
+P="--payload-producer 1 --payload-producer 2 --payload-producer 3 --payload-producer 4"
+C="--period-us 100000 --duration-s 60 --startup-timeout-s 120"
+sudo taskset -c 2,3 ./datatask --name camera --role source --expect-class tt --work-us 2000 \
+    --source-id 1 --expect-deadline-us 100000 $P $C &
+sudo taskset -c 2,3 ./datatask --name detect --role successor --expect-class tt --work-us 2000 \
+    --source-id 2 --expect-payload-source 1 $P $C &
+sudo taskset -c 2,3 ./datatask --name depth --role successor --expect-class cbs --work-us 3000 \
+    --source-id 3 --expect-payload-source 1 $P $C &
+sudo taskset -c 2,3 ./datatask --name fusion --role successor --expect-class cbs --work-us 6000 \
+    --source-id 4 --expect-payload-source 2 --expect-payload-source 3 $P $C &
+sudo taskset -c 2,3 ./datatask --name brake --role sink --expect-class tt --work-us 1000 \
+    --expect-deadline-us 100000 --expect-payload-source 4 $P $C &
+
+# 4. submit the DAG (from the repository root)
+.venv/bin/python scripts/mock_pullpiri.py --config scripts/mock_pullpiri_009.yaml
+```
+
+Expected: every process exits `0` with no duplicate, stale, future, overflow or payload errors. `brake` handles job `k` in the period after `fusion` completes it: its TT slot (6 ms) comes before `fusion` can finish, so a `CBS → TT` edge waits for the next slot. After `camera` exits, timpani-n logs skipped Source releases. A new DAG needs a timpani-n restart. If the Tasks do not run as root, add their user to the `timpani-data-pub` group.
 
 ## 8. Four TT/CBS Combinations
 

@@ -27,6 +27,8 @@ sudo apt install -y pkg-config libsystemd-dev libyaml-dev
 sudo apt install -y libgrpc++-dev libprotobuf-dev protobuf-compiler-grpc
 ```
 
+TIMPANI-O needs protoc 3.15 or later (Ubuntu 24.04 or newer).
+
 ### For CentOS
 
 See the detailed instructions in:
