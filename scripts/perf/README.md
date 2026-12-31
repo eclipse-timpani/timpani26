@@ -36,6 +36,9 @@ state (TIM-001) from TT occupation (TIM-002).
 | `L2` | `TT` plus one L2 task on the same CPU, 1 ms of work, budget 2 ms |
 | `L2-OVER` | `TT` plus the L2 task with 25 ms of work, so it overruns its budget |
 
+The L2 task gets an Event every 20 ms, while its MIT is 18 ms. The difference is
+on purpose: a post that is a little early is then not an MIT violation.
+
 `stress-ng` loads the non-isolated CPUs in every case. A `timing` run has no
 tracing and is the only one that is judged. An `observe` run adds bpftrace,
 which itself adds a few microseconds.

@@ -80,9 +80,18 @@ wait_for() {  # seconds, description, command...
     return 1
 }
 
+# Start time in clock ticks: with the PID it names one process. An exec keeps it.
+start_time() {  # pid
+    sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20
+}
+
+# PIDFILE.start holds the start time and is written before PIDFILE. A later
+# process with the same PID is not ours and must not be stopped.
 alive() {  # pidfile
-    local pid
-    pid=$(cat "$1" 2>/dev/null) && [[ -n $pid && -d /proc/$pid ]]
+    local pid start
+    pid=$(cat "$1" 2>/dev/null) && [[ -n $pid ]] || return 1
+    start=$(start_time "$pid")
+    [[ -n $start && $start == "$(cat "$1.start" 2>/dev/null)" ]]
 }
 
 stop_pidfile() {  # pidfile seconds
@@ -287,7 +296,7 @@ start_stuck_reader() {
 }
 
 start_timpani_n() {
-    local n_cmd=("$BLD/n/timpani-n" -n "$NODE" 127.0.0.1)
+    local pid n_cmd=("$BLD/n/timpani-n" -n "$NODE" 127.0.0.1)
     case $N_STDOUT in
         file) : > "$OUT/n.log"
             n_cmd=("$TOOLS/n_out.sh" "$OUT/n.log" "${n_cmd[@]}") ;;
@@ -305,7 +314,9 @@ start_timpani_n() {
         STARTED+=($!)
     fi
     wait_for 10 timpani-n unit_running || return 1
-    unit_value MainPID > "$OUT/n.pid"
+    pid=$(unit_value MainPID)
+    start_time "$pid" > "$OUT/n.pid.start"
+    echo "$pid" > "$OUT/n.pid"
     wait_for 30 sched_ext scx_enabled
 }
 
@@ -323,7 +334,8 @@ record_usage() {  # start|end
 window_open() {
     record_usage start
     if [[ $MODE == observe ]]; then
-        sudo -n sh -c "echo \$\$ > '$OUT/observe.pid'; exec taskset -c '$OBS_CPU' \
+        sudo -n sh -c "cut -d' ' -f22 /proc/\$\$/stat > '$OUT/observe.pid.start'; \
+            echo \$\$ > '$OUT/observe.pid'; exec taskset -c '$OBS_CPU' \
             env BPFTRACE_MAX_MAP_KEYS=65536 bpftrace -f json '$TOOLS/tt_metrics.bt'" \
             > "$OUT/observe.json" 2> "$OUT/observe.err" &
         STARTED+=($!)

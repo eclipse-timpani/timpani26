@@ -8,6 +8,8 @@ set -e
 cgroup=$1 pidfile=$2 uid=$3 gid=$4 cpus=$5
 shift 5
 echo $$ > "$cgroup/cgroup.procs"
+# First the start time (field 22): PID and start time name one process.
+cut -d' ' -f22 "/proc/$$/stat" > "$pidfile.start"
 echo $$ > "$pidfile"
 # The programs lock their memory; the limit is inherited across setpriv.
 ulimit -l unlimited
